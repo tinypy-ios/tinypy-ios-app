@@ -243,15 +243,19 @@ public class ViewModel: ObservableObject {
     showContextMenu(
       frame,
       [
-        MenuItem(text: "Unicode", action: {
-          client.resetInput()
-          client.triggerUnicode()
-        }),
+        MenuItem(
+          text: "Unicode",
+          action: {
+            client.resetInput()
+            client.triggerUnicode()
+          }),
         MenuItem(text: "表情符号", action: { client.globe() }),
-        MenuItem(text: "快速短语", action: {
-          client.resetInput()
-          client.triggerQuickPhrase()
-        }),
+        MenuItem(
+          text: "快速短语",
+          action: {
+            client.resetInput()
+            client.triggerQuickPhrase()
+          }),
       ])
   }
 
