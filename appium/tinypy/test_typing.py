@@ -1,17 +1,22 @@
 import json
 import os
 import re
+import time
 from collections.abc import Generator
 from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid4
+from xml.etree import ElementTree
 
 import pytest
 from appium.options.ios import XCUITestOptions
 from appium.webdriver.common.appiumby import AppiumBy
 from appium.webdriver.webdriver import WebDriver
-from selenium.common.exceptions import StaleElementReferenceException
+from selenium.common.exceptions import (
+    StaleElementReferenceException,
+    TimeoutException,
+)
 from selenium.webdriver.common.actions import interaction
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.actions.pointer_input import PointerInput
@@ -79,19 +84,19 @@ def element(driver: WebDriver, identifier: str, seconds: float = 15) -> WebEleme
 
 
 def keyboard_setting(driver: WebDriver) -> WebElement:
-    return wait(driver).until(
-        lambda _: next(
-            iter(
-                visible(
-                    driver,
-                    AppiumBy.IOS_PREDICATE,
-                    f'type == "XCUIElementTypeStaticText" AND label BEGINSWITH "{KEYBOARD_NAME}"',
-                )
-            ),
-            False,
-        ),
-        message="TinyPY is not listed in Settings > General > Keyboard > Keyboards",
+    # In Add New Keyboard the third-party section is below about twenty suggested
+    # languages, so the row has to be scrolled into view.
+    predicate = (
+        '(type == "XCUIElementTypeCell" OR type == "XCUIElementTypeStaticText") '
+        f'AND label BEGINSWITH "{KEYBOARD_NAME}"'
     )
+    for _ in range(12):
+        matches = visible(driver, AppiumBy.IOS_PREDICATE, predicate)
+        if matches:
+            return matches[0]
+        driver.execute_script("mobile: swipe", {"direction": "up"})
+    dump_step(driver, "missing-tinypy")
+    pytest.fail("TinyPY is not listed in Settings > General > Keyboard > Keyboards")
 
 
 def settings_row(driver: WebDriver, *labels: str) -> WebElement:
@@ -104,17 +109,47 @@ def settings_row(driver: WebDriver, *labels: str) -> WebElement:
     pytest.fail(f"Missing Settings row {labels!r}")
 
 
+def dump_step(driver: WebDriver, name: str) -> None:
+    folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
+    with suppress(Exception):
+        driver.get_screenshot_as_file(str(folder / f"step-{name}.png"))
+    with suppress(Exception):
+        (folder / f"settings-{name}.xml").write_text(
+            driver.page_source, encoding="utf-8"
+        )
+
+
+def settings_cell(driver: WebDriver, *names: str) -> WebElement:
+    # Rows are matched as cells: on iOS 27 the Keyboard page is itself titled
+    # "Keyboards", so a bare accessibility id finds the title, not the row.
+    match = " OR ".join(
+        f'name ==[c] "{name}" OR label ==[c] "{name}" OR label BEGINSWITH[c] "{name}"'
+        for name in names
+    )
+    predicate = f'type == "XCUIElementTypeCell" AND ({match})'
+    for _ in range(6):
+        matches = visible(driver, AppiumBy.IOS_PREDICATE, predicate)
+        if matches:
+            return matches[0]
+        driver.execute_script("mobile: swipe", {"direction": "up"})
+    dump_step(driver, "missing-cell")
+    pytest.fail(f"Missing Settings cell {names!r}")
+
+
 def enable_keyboard(driver: WebDriver) -> None:
     driver.activate_app(SETTINGS)
     driver.update_settings({"defaultActiveApplication": SETTINGS})
     settings_row(driver, "General").click()
     settings_row(driver, "Keyboard").click()
-    element(driver, "Keyboards").click()
-    settings_row(
-        driver, "Add New Keyboard…", "Add New Keyboard...", "Add New Keyboard"
-    ).click()
+    dump_step(driver, "1-keyboard")
+    settings_cell(driver, "KEYBOARDS", "Keyboards").click()
+    dump_step(driver, "2-keyboards")
+    settings_cell(driver, "Add New Keyboard", "AddNewKeyboard").click()
+    dump_step(driver, "3-add")
     keyboard_setting(driver).click()
+    dump_step(driver, "4-added")
     keyboard_setting(driver).click()
+    dump_step(driver, "5-tinypy")
     switch = wait(driver).until(
         lambda _: next(
             iter(
@@ -129,10 +164,40 @@ def enable_keyboard(driver: WebDriver) -> None:
         message="Missing Allow Full Access switch for TinyPY",
     )
     if switch.get_attribute("value") != "1":
-        switch.click()
-        element(driver, "Allow").click()
-        wait(driver).until(
-            lambda _: element(driver, "Allow Full Access").get_attribute("value") == "1"
+        # The row is SwiftUI: a tap in the middle of the element does not flip the
+        # toggle, so tap the knob at its right edge.
+        rect = switch.rect
+        tap_points(
+            driver,
+            [
+                (
+                    round(rect["x"] + rect["width"] - 30),
+                    round(rect["y"] + rect["height"] / 2),
+                )
+            ],
+        )
+        dump_step(driver, "6-switch-tapped")
+        try:
+            element(driver, "Allow", seconds=20).click()
+        except TimeoutException:
+            # The confirmation may belong to another process than Settings.
+            driver.execute_script(
+                "mobile: alert", {"action": "accept", "buttonLabel": "Allow"}
+            )
+        dump_step(driver, "7-allowed")
+        wait(driver, 30).until(
+            lambda _: next(
+                iter(
+                    visible(
+                        driver,
+                        AppiumBy.IOS_PREDICATE,
+                        'type == "XCUIElementTypeSwitch" '
+                        'AND label == "Allow Full Access" AND value == "1"',
+                    )
+                ),
+                False,
+            ),
+            message="Allow Full Access did not turn on",
         )
 
 
@@ -144,7 +209,9 @@ def open_editor(driver: WebDriver, simulator: Simulator) -> None:
         "mobile: deepLink",
         {"url": f"fcitx://clipboard/edit?{query}", "bundleId": simulator.bundle_id},
     )
+    dump_step(driver, "8-editor")
     element(driver, HOST_FIELD, seconds=60).click()
+    dump_step(driver, "9-field-tapped")
     for _ in range(4):
         match = wait(driver, 15).until(
             lambda _: by_id(driver, f"{KEY_PREFIX}p") or by_id(driver, NEXT_KEYBOARD),
@@ -153,27 +220,86 @@ def open_editor(driver: WebDriver, simulator: Simulator) -> None:
         if match.get_attribute("name") == f"{KEY_PREFIX}p":
             return
         match.click()
+        dump_step(driver, "10-switched")
         if by_id(driver, f"{KEY_PREFIX}p"):
             return
     pytest.fail("The system keyboard switcher never selected the TinyPY keyboard")
 
 
-def tap_points(driver: WebDriver, points: list[tuple[int, int]]) -> None:
-    actions = ActionBuilder(
-        driver, mouse=PointerInput(interaction.POINTER_TOUCH, "touch"), duration=0
-    )
+# (name, seconds held, seconds between taps, one request per tap)
+TAP_PROFILES = (
+    ("chained-60-90", 0.06, 0.09, False),
+    ("single-80-200", 0.08, 0.20, True),
+    ("single-120-400", 0.12, 0.40, True),
+)
+
+
+def tap_points(
+    driver: WebDriver,
+    points: list[tuple[int, int]],
+    hold: float = 0.06,
+    gap: float = 0.09,
+    single: bool = False,
+) -> None:
+    def builder() -> ActionBuilder:
+        return ActionBuilder(
+            driver,
+            mouse=PointerInput(interaction.POINTER_TOUCH, "touch"),
+            duration=0,
+        )
+
+    actions = builder()
     for horizontal, vertical in points:
         actions.pointer_action.move_to_location(horizontal, vertical)
         actions.pointer_action.pointer_down()
-        actions.pointer_action.pause(0.06)
+        actions.pointer_action.pause(hold)
         actions.pointer_action.release()
-        actions.pointer_action.pause(0.09)
-    actions.perform()
+        if single:
+            actions.perform()
+            time.sleep(gap)
+            actions = builder()
+        else:
+            actions.pointer_action.pause(gap)
+    if not single:
+        actions.perform()
+
+
+# Screen position of the keyboard extension's view. The simulator reports every
+# element inside the extension relative to that view (its root sits at 0,0), so a
+# tap needs this added. Set by calibrate_keyboard once the keyboard is on screen.
+KEYBOARD_ORIGIN = [0, 0]
+
+
+def calibrate_keyboard(driver: WebDriver) -> None:
+    root = ElementTree.fromstring(driver.page_source.encode("utf-8"))
+    parents = {child: parent for parent in root.iter() for child in parent}
+    node = next(
+        (item for item in root.iter() if item.get("name") == f"{KEY_PREFIX}q"), None
+    )
+    assert node is not None, "TinyPY keyboard is not in the page source"
+    relative_root = False
+    node = parents.get(node)
+    while node is not None and not node.tag.endswith("Window"):
+        position = (int(node.get("x", "0")), int(node.get("y", "0")))
+        if position == (0, 0):
+            relative_root = True
+        else:
+            KEYBOARD_ORIGIN[:] = position if relative_root else (0, 0)
+            break
+        node = parents.get(node)
+    folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
+    with suppress(OSError):
+        (folder / "keyboard-origin.txt").write_text(
+            f"{KEYBOARD_ORIGIN[0]},{KEYBOARD_ORIGIN[1]}\n", encoding="utf-8"
+        )
 
 
 def center(item: WebElement) -> tuple[int, int]:
     rect = item.rect
-    return round(rect["x"] + rect["width"] / 2), round(rect["y"] + rect["height"] / 2)
+    return (
+        round(KEYBOARD_ORIGIN[0] + rect["x"] + rect["width"] / 2),
+        round(KEYBOARD_ORIGIN[1] + rect["y"] + rect["height"] / 2),
+    )
 
 
 def tap(item: WebElement) -> None:
@@ -316,6 +442,8 @@ def session(artifacts: Path) -> Generator[tuple[Simulator, WebDriver], None, Non
         options.set_capability("forceSimulatorSoftwareKeyboardPresence", True)
         options.set_capability("waitForIdleTimeout", 1)
         options.set_capability("showXcodeLog", True)
+        options.set_capability("wdaLaunchTimeout", 600000)
+        options.set_capability("wdaConnectionTimeout", 600000)
         driver = None
         try:
             driver = webdriver.Remote(server, options=options)
@@ -335,6 +463,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     simulator, driver = session
     enable_keyboard(driver)
     open_editor(driver, simulator)
+    calibrate_keyboard(driver)
     expect_commit(driver, "")
     letters = set("".join((APPLE_PINYIN, *WORKLOAD)))
     key_centers = {
@@ -354,8 +483,43 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
             json.dumps(memory, indent=2) + "\n", encoding="utf-8"
         )
 
+    typing = {"hold": 0.06, "gap": 0.09, "single": False}
+
     def type_pinyin(pinyin: str) -> None:
-        tap_points(driver, [key_centers[letter] for letter in pinyin])
+        tap_points(driver, [key_centers[letter] for letter in pinyin], **typing)
+
+    def raw_input() -> str:
+        return editor_value(driver).replace("'", "")
+
+    def calibrate_typing() -> None:
+        # Finds a tap timing under which each tap types its letter exactly once,
+        # and records what every timing produced.
+        backspace = center(element(driver, BACKSPACE))
+        results = []
+        chosen = None
+        for name, hold, gap, single in TAP_PROFILES:
+            typing.update(hold=hold, gap=gap, single=single)
+            type_pinyin(APPLE_PINYIN)
+            with suppress(TimeoutException):
+                wait(driver, 10).until(lambda _: len(raw_input()) >= len(APPLE_PINYIN))
+            time.sleep(1)
+            typed = raw_input()
+            results.append({"profile": name, "typed": typed})
+            (artifacts / "typing-profiles.json").write_text(
+                json.dumps(results, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            if typed == APPLE_PINYIN:
+                chosen = name
+            screenshot(simulator, artifacts, f"00-typing-{name}")
+            for _ in range(len(typed) + 2):
+                tap_points(driver, [backspace], hold=0.1, gap=0.3, single=True)
+                if not editor_value(driver):
+                    break
+            expect_commit(driver, "")
+            if chosen:
+                break
+        assert chosen, f"No tap timing typed {APPLE_PINYIN!r} cleanly: {results}"
 
     def measure(phase: str) -> None:
         try:
@@ -365,6 +529,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
         save_memory()
 
     measure("cold")
+    calibrate_typing()
 
     type_pinyin(APPLE_PINYIN)
     apple = wait(driver, 60).until(
@@ -381,12 +546,13 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
 
     type_pinyin(APPLE_PINYIN)
     apple = wait(driver).until(lambda _: candidate(driver, APPLE))
+    hold_x, hold_y = center(apple)
     driver.execute_script(
-        "mobile: touchAndHold", {"elementId": apple.id, "duration": 0.9}
+        "mobile: touchAndHold", {"x": hold_x, "y": hold_y, "duration": 0.9}
     )
     delete_word = element(driver, DELETE_WORD_LABEL)
     screenshot(simulator, artifacts, "03a-delete-menu")
-    delete_word.click()
+    tap(delete_word)
     expect_hidden_apple(driver)
     screenshot(simulator, artifacts, "03b-deleted")
     clear_composition(driver, APPLE)

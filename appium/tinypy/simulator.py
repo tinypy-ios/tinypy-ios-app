@@ -106,9 +106,27 @@ def boot_simulator(app: Path, artifacts: Path) -> Generator[Simulator, None, Non
         if ".iOS-" in runtime and any(entry["name"] == DEVICE_NAME for entry in entries)
     ]
     assert runtimes, f"No installed runtime has a {DEVICE_NAME} simulator"
-    runtime = max(
-        runtimes, key=lambda value: tuple(map(int, value.split(".iOS-")[1].split("-")))
+
+    def version(value: str) -> tuple[int, ...]:
+        return tuple(map(int, value.split(".iOS-")[1].split("-")))
+
+    # WebDriverAgent is built with the active Xcode, which cannot target a runtime
+    # newer than its own SDK (Xcode 27.1 refuses an iOS 27.2 simulator).
+    sdk = subprocess.run(
+        ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    ).stdout.strip()
+    limit = tuple(map(int, sdk.split(".")))[:2]
+    buildable = [value for value in runtimes if version(value)[:2] <= limit]
+    (artifacts / "simulator-runtimes.txt").write_text(
+        f"sdk={sdk}\navailable={sorted(runtimes)}\nbuildable={sorted(buildable)}\n",
+        encoding="utf-8",
     )
+    assert buildable, f"No {DEVICE_NAME} runtime at or below SDK {sdk}: {runtimes}"
+    runtime = max(buildable, key=version)
     device_types = json.loads(simctl("list", "devicetypes", "-j"))["devicetypes"]
     device_type = next(
         item["identifier"] for item in device_types if item["name"] == DEVICE_NAME
@@ -116,9 +134,11 @@ def boot_simulator(app: Path, artifacts: Path) -> Generator[Simulator, None, Non
     udid = simctl("create", f"TinyPY E2E {uuid4().hex[:8]}", device_type, runtime)
     try:
         simctl("boot", udid)
-        simctl("bootstatus", udid, "-b", timeout=240)
-        simctl("install", udid, str(app), timeout=120)
-        installed = Path(simctl("get_app_container", udid, bundle_id, "app"))
+        simctl("bootstatus", udid, "-b", timeout=600)
+        simctl("install", udid, str(app), timeout=600)
+        installed = Path(
+            simctl("get_app_container", udid, bundle_id, "app", timeout=300)
+        )
         yield Simulator(
             udid,
             runtime,

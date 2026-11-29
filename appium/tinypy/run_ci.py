@@ -17,7 +17,11 @@ def unpack(download: Path) -> Path:
     assert len(apps) == 1, f"Expected one Fcitx5.app; found {apps}"
     app = apps[0]
     rime_data = app / "PlugIns/Rime.appex/share/rime-data"
-    assert (rime_data / "default.yaml").is_file(), f"RIME data missing in {app}"
+    # TinyPY ships precompiled data only: the keyboard never deploys on the phone.
+    assert (rime_data / "build/default.yaml").is_file(), f"RIME data missing in {app}"
+    assert (rime_data / "build/rime_ice.table.bin").is_file(), (
+        f"RIME dictionary missing in {app}"
+    )
     return app.resolve()
 
 
@@ -27,7 +31,8 @@ def main(download: Path) -> int:
     app = unpack(download)
     results = []
     test = Path(__file__).with_name("test_typing.py")
-    for attempt in range(1, 4):
+    runs = int(os.environ.get("TINYPY_E2E_RUNS", "3"))
+    for attempt in range(1, runs + 1):
         folder = artifacts / f"run-{attempt}"
         folder.mkdir(exist_ok=True)
         result = subprocess.run(

@@ -2,6 +2,10 @@ name: e2e
 
 on:
   workflow_dispatch:
+    inputs:
+      runs:
+        description: Fresh simulators to run the scenario on
+        default: "3"
   workflow_run:
     workflows: [ci]
     branches: [tinypy]
@@ -33,25 +37,29 @@ jobs:
           CI_RUN_ID: ${{ github.event.workflow_run.id }}
           CI_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
+          TEST_SHA="$CI_SHA"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             source_run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch tinypy --status success --limit 20 --json databaseId,headSha,event --jq 'map(select(.event == "push" or .event == "workflow_dispatch")) | first | [.databaseId, .headSha] | @tsv')
             read -r CI_RUN_ID CI_SHA <<< "$source_run"
+            # A manual run tests the dispatched revision against the newest green build.
+            TEST_SHA="$GITHUB_SHA"
           fi
-          [[ "$CI_RUN_ID" =~ ^[0-9]+$ && "$CI_SHA" =~ ^[0-9a-f]{40}$ ]]
-          printf 'run-id=%s\nsha=%s\n' "$CI_RUN_ID" "$CI_SHA" >> "$GITHUB_OUTPUT"
+          [[ "$CI_RUN_ID" =~ ^[0-9]+$ && "$CI_SHA" =~ ^[0-9a-f]{40}$ && "$TEST_SHA" =~ ^[0-9a-f]{40}$ ]]
+          printf 'run-id=%s\nsha=%s\ntest-sha=%s\n' "$CI_RUN_ID" "$CI_SHA" "$TEST_SHA" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v7
         with:
-          ref: ${{ steps.ci.outputs.sha }}
+          ref: ${{ steps.ci.outputs.test-sha }}
           persist-credentials: false
 
       - name: Record the evidence source
         env:
           CI_RUN_ID: ${{ steps.ci.outputs.run-id }}
           CI_SHA: ${{ steps.ci.outputs.sha }}
+          TEST_SHA: ${{ steps.ci.outputs.test-sha }}
         run: |
           mkdir -p artifacts/tinypy
-          printf 'ci_run_id=%s\nci_sha=%s\n' "$CI_RUN_ID" "$CI_SHA" > artifacts/tinypy/source.txt
+          printf 'ci_run_id=%s\nci_sha=%s\ntest_sha=%s\n' "$CI_RUN_ID" "$CI_SHA" "$TEST_SHA" > artifacts/tinypy/source.txt
 
       - uses: maxim-lobanov/setup-xcode@v1
         with:
@@ -80,6 +88,10 @@ jobs:
           python -m pip install -r appium/requirements.txt
 
       - name: Run the typing scenario on three fresh simulators
+        env:
+          # Automatic runs use one simulator while the suite is being brought up;
+          # dispatch with runs=3 for gate evidence.
+          TINYPY_E2E_RUNS: ${{ inputs.runs || '1' }}
         run: python appium/tinypy/run_ci.py build/e2e/download
 
       - name: Upload simulator evidence
