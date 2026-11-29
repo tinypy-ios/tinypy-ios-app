@@ -5,6 +5,7 @@ on:
     branches:
       - master
       - tinypy
+      - baseline-probe
   pull_request:
   workflow_dispatch:
 
@@ -22,34 +23,8 @@ jobs:
       - name: Lint
         run: ./scripts/lint.sh
 
-  data:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Build rime-ice
-        uses: rimeinn/deploy-schema@master
-        with:
-          user-recipe-list: |-
-            iDvel/rime-ice:others/recipes/full
-          shared-recipe-list:
-          package-items: |-
-            build
-            lua
-            opencc
-            custom_phrase.txt
-
-      - name: Clean
-        run: zip -d /tmp/deploy-schema/artifact.zip build/.gitkeep || true
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          archive: true # false makes it auto unzip on download-artifact, since it's a zip itself.
-          name: artifact.zip
-          path: |
-            /tmp/deploy-schema/artifact.zip
-
   build:
-    needs: [lint, data]
+    needs: [lint]
     runs-on: xcode-27
     strategy:
       fail-fast: false
@@ -101,24 +76,25 @@ jobs:
           xcrun simctl install booted build/${{ matrix.platform }}/src/Fcitx5.app
           xcrun simctl launch booted org.fcitx.Fcitx5
 
-      - name: Download artifact
-        if: ${{ matrix.platform == 'OS64' }}
-        uses: actions/download-artifact@v8
-        with:
-          merge-multiple: true
-
       - name: Pack IPA
         if: ${{ matrix.platform == 'OS64' }}
         working-directory: build/OS64/src
         run: |
-          # For developer test period use rime-ice.
-          mv Fcitx5.app/PlugIns/Rime.appex/share/rime-data/opencc .
-          rm -rf Fcitx5.app/PlugIns/Rime.appex/share/rime-data/*
-          mv opencc Fcitx5.app/PlugIns/Rime.appex/share/rime-data
-          tar xf ../../../artifact.zip -C Fcitx5.app/PlugIns/Rime.appex/share/rime-data
           mkdir Payload
           cp -r Fcitx5.app Payload
           zip -r Fcitx5.ipa Payload
+
+      - name: Zip simulator app
+        if: ${{ matrix.platform == 'SIMULATORARM64' }}
+        working-directory: build/SIMULATORARM64/src
+        run: zip -qr Fcitx5-simulator.zip Fcitx5.app
+
+      - name: Upload simulator app
+        if: ${{ matrix.platform == 'SIMULATORARM64' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: simulator-app
+          path: build/SIMULATORARM64/src/Fcitx5-simulator.zip
 
       - name: Upload artifact
         if: ${{ github.ref != 'refs/heads/master' && matrix.platform == 'OS64' }}
