@@ -1,0 +1,36 @@
+name: format
+
+# Runs the repository formatters on a Mac and uploads the changes as a patch.
+# For contributors without swift-format (Windows): dispatch on a branch, apply format.patch.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  format:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install formatters
+        run: brew install clang-format swift-format
+
+      - name: Format
+        run: |
+          find common src keyboard iosfrontend iosnotifications uipanel -name '*.cpp' -o -name '*.h' | xargs clang-format -i
+          swift-format format -i -r common src keyboard iosfrontend iosnotifications uipanel protocol ipc tests
+          git diff > format.patch
+          git diff --stat
+          # Anything the formatter cannot fix by itself.
+          swift-format lint -rs common src keyboard iosfrontend iosnotifications uipanel protocol ipc tests > lint-after.txt 2>&1 || true
+          cat lint-after.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: format-patch
+          path: |
+            format.patch
+            lint-after.txt
