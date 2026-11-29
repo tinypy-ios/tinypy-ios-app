@@ -136,6 +136,36 @@ def settings_cell(driver: WebDriver, *names: str) -> WebElement:
     pytest.fail(f"Missing Settings cell {names!r}")
 
 
+def add_tinypy(driver: WebDriver) -> None:
+    # The row can come to rest under the floating search bar at the bottom of the
+    # sheet, where a tap does nothing. Bring it to mid-screen, tap, and confirm
+    # that the sheet closed.
+    screen = driver.get_window_size()
+    for attempt in range(5):
+        row = keyboard_setting(driver)
+        rect = row.rect
+        middle = rect["y"] + rect["height"] / 2
+        if middle > screen["height"] - 220:
+            driver.execute_script(
+                "mobile: dragFromToForDuration",
+                {
+                    "duration": 0.6,
+                    "fromX": screen["width"] / 2,
+                    "fromY": screen["height"] * 0.60,
+                    "toX": screen["width"] / 2,
+                    "toY": screen["height"] * 0.35,
+                },
+            )
+            dump_step(driver, f"3-add-scrolled-{attempt}")
+            continue
+        row.click()
+        with suppress(TimeoutException):
+            wait(driver, 10).until(lambda _: not by_id(driver, "Add New Keyboard"))
+            return
+        dump_step(driver, f"3-add-still-open-{attempt}")
+    pytest.fail("Tapping TinyPY in Add New Keyboard did not add the keyboard")
+
+
 def enable_keyboard(driver: WebDriver) -> None:
     driver.activate_app(SETTINGS)
     driver.update_settings({"defaultActiveApplication": SETTINGS})
@@ -146,7 +176,7 @@ def enable_keyboard(driver: WebDriver) -> None:
     dump_step(driver, "2-keyboards")
     settings_cell(driver, "Add New Keyboard", "AddNewKeyboard").click()
     dump_step(driver, "3-add")
-    keyboard_setting(driver).click()
+    add_tinypy(driver)
     dump_step(driver, "4-added")
     keyboard_setting(driver).click()
     dump_step(driver, "5-tinypy")
