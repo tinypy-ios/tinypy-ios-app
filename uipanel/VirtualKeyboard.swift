@@ -12,6 +12,8 @@ public enum DisplayMode {
   case statusArea
   case documentInfo
   case symbol
+  case numbers
+  case symbols
   case numpad
   case syncPending
   case syncRunning
@@ -80,6 +82,7 @@ public class ViewModel: ObservableObject {
   @Published var inputMethods = [InputMethod]()
   @Published var spaceLabel = ""
   @Published var enterLabel = ""
+  @Published var asciiMode = false
   @Published var enterHighlight = false
   @Published var textIsEmpty = false
   @Published var canUndo = false
@@ -96,7 +99,7 @@ public class ViewModel: ObservableObject {
   private var appliedClipboardOperationID: UInt64 = 0
   private var clipboardSuggestion = ClipboardSuggestionState()
 
-  // XXX: In floating state for iPad simulator, switching to fcitx5 causes layout shift due to unstable width.
+  // XXX: In iPad floating state, switching to fcitx5 causes layout shift due to unstable width.
   @Published var totalHeight: CGFloat = getDefaultTotalHeight()
   @Published var totalWidth: CGFloat = UIScreen.main.bounds.width
   @Published var frame = CGRect()
@@ -128,6 +131,12 @@ public class ViewModel: ObservableObject {
       returnMode = .numpad
     } else if self.mode == .candidates && mode == .symbol {
       returnMode = .candidates
+    } else if self.mode == .numbers && mode == .symbols {
+      returnMode = .numbers
+    } else if self.mode == .numbers && mode == .symbol {
+      returnMode = .numbers
+    } else if self.mode == .symbols && mode == .symbol {
+      returnMode = .symbols
     }
     self.mode = mode
     if shouldResetInput {
@@ -176,6 +185,8 @@ public class ViewModel: ObservableObject {
 
   public func clearInputPanel() {
     setCandidates("", "", "", 0, [], 0, -1, false, false, [], false, false, false)
+    asciiMode = false
+    spaceLabel = "拼"
   }
 
   func scroll(
@@ -216,12 +227,36 @@ public class ViewModel: ObservableObject {
 
   func setCurrentInputMethod(_ im: String, _ inputMethods: [InputMethod]) {
     self.inputMethods = inputMethods
-    for inputMethod in inputMethods {
-      if inputMethod.name == im {
-        spaceLabel = inputMethod.displayName
-        break
-      }
-    }
+    _ = im
+    spaceLabel = asciiMode ? "EN" : "拼"
+  }
+
+  func toggleAsciiMode() {
+    resetLayerIfNotLocked()
+    client.keyPressed("", "ShiftLeft")
+    asciiMode.toggle()
+    spaceLabel = asciiMode ? "EN" : "拼"
+  }
+
+  func showLanguageMenu(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) {
+    let frame = CGRect(x: x, y: y + getBarHeight(totalHeight), width: width, height: height)
+    showContextMenu(
+      frame,
+      [
+        MenuItem(
+          text: "Unicode",
+          action: {
+            client.resetInput()
+            client.triggerUnicode()
+          }),
+        MenuItem(text: "表情符号", action: { client.globe() }),
+        MenuItem(
+          text: "快速短语",
+          action: {
+            client.resetInput()
+            client.triggerQuickPhrase()
+          }),
+      ])
   }
 
   public func setTextIsEmpty(_ isEmpty: Bool) {
@@ -343,17 +378,17 @@ public class ViewModel: ObservableObject {
     enterHighlight = true
     switch type {
     case .done:
-      enterLabel = NSLocalizedString("done", comment: "")
+      enterLabel = "完成"
     case .go:
-      enterLabel = NSLocalizedString("go", comment: "")
+      enterLabel = "前往"
     case .next:
-      enterLabel = NSLocalizedString("next", comment: "")
+      enterLabel = "换行"
     case .search:
-      enterLabel = NSLocalizedString("search", comment: "")
+      enterLabel = "搜索"
     case .send:
-      enterLabel = NSLocalizedString("send", comment: "")
+      enterLabel = "发送"
     default:
-      enterLabel = NSLocalizedString("return", comment: "")
+      enterLabel = "换行"
       enterHighlight = false
     }
   }
@@ -519,6 +554,9 @@ public struct VirtualKeyboardView: View {
                 expanded: $viewModel.expanded,
                 pendingScroll: $viewModel.pendingScroll)
             }
+            if viewModel.mode == .numbers || viewModel.mode == .symbols {
+              ToolbarView(width: width, showsBackButton: true)
+            }
             if viewModel.mode == .statusArea {
               StatusAreaView(
                 width: width, inputContext: viewModel.inputContext, actions: $viewModel.actions)
@@ -534,7 +572,10 @@ public struct VirtualKeyboardView: View {
               NumpadView(width: width)
             }
             KeyboardView(
-              width: width, layer: viewModel.layer, lock: viewModel.lock,
+              width: width,
+              layer: viewModel.mode == .numbers
+                ? "numpad" : (viewModel.mode == .symbols ? "symbol" : viewModel.layer),
+              lock: viewModel.lock,
               spaceLabel: viewModel.spaceLabel,
               enterLabel: viewModel.enterLabel,
               textIsEmpty: viewModel.textIsEmpty,
@@ -553,7 +594,8 @@ public struct VirtualKeyboardView: View {
               bubbleFontSize: viewModel.bubbleFontSize
             ).opacity(
               viewModel.mode == .initial || (viewModel.mode == .candidates && !viewModel.expanded)
-                ? 1 : 0)  // Don't recreate KeyboardView when mode changes.
+                || viewModel.mode == .numbers || viewModel.mode == .symbols
+                ? 1 : 0)
           }.background(transparent)  // .clear will make gaps between candidates not scrollable.
         }
         if viewModel.showMenu {

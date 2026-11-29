@@ -1,0 +1,2316 @@
+{
+  "layers": [
+    {
+      "id": "default",
+      "rows": [
+        {
+          "keys": [
+            {
+              "type": "key",
+              "label": "q",
+              "key": "q",
+              "code": "KeyQ",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "1",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "1",
+                        "code": "Digit1"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "Q",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "Q",
+                        "code": "KeyQ"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "w",
+              "key": "w",
+              "code": "KeyW",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "2",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "2",
+                        "code": "Digit2"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "W",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "W",
+                        "code": "KeyW"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "e",
+              "key": "e",
+              "code": "KeyE",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "3",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "3",
+                        "code": "Digit3"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "E",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "E",
+                        "code": "KeyE"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "r",
+              "key": "r",
+              "code": "KeyR",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "4",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "4",
+                        "code": "Digit4"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "R",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "R",
+                        "code": "KeyR"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "t",
+              "key": "t",
+              "code": "KeyT",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "5",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "5",
+                        "code": "Digit5"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "T",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "T",
+                        "code": "KeyT"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "y",
+              "key": "y",
+              "code": "KeyY",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "6",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "6",
+                        "code": "Digit6"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "Y",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "Y",
+                        "code": "KeyY"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "u",
+              "key": "u",
+              "code": "KeyU",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "7",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "7",
+                        "code": "Digit7"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "U",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "U",
+                        "code": "KeyU"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "i",
+              "key": "i",
+              "code": "KeyI",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "8",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "8",
+                        "code": "Digit8"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "I",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "I",
+                        "code": "KeyI"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "o",
+              "key": "o",
+              "code": "KeyO",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "O",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "O",
+                        "code": "KeyO"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "9",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "9",
+                        "code": "Digit9"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            },
+            {
+              "type": "key",
+              "label": "p",
+              "key": "p",
+              "code": "KeyP",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "P",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "P",
+                        "code": "KeyP"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "0",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "0",
+                        "code": "Digit0"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "type": "placeholder",
+              "flex": "0.5"
+            },
+            {
+              "type": "key",
+              "label": "a",
+              "key": "a",
+              "code": "KeyA",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "@",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "@"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "A",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "A",
+                        "code": "KeyA"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "s",
+              "key": "s",
+              "code": "KeyS",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "&",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "&"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "*",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "*"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "S",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "S",
+                        "code": "KeyS"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            },
+            {
+              "type": "key",
+              "label": "d",
+              "key": "d",
+              "code": "KeyD",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "=",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "=",
+                        "code": "Equal"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "+",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "+"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "D",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "D",
+                        "code": "KeyD"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            },
+            {
+              "type": "key",
+              "label": "f",
+              "key": "f",
+              "code": "KeyF",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "_",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "_"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "-",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "-",
+                        "code": "Minus"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "F",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "F",
+                        "code": "KeyF"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            },
+            {
+              "type": "key",
+              "label": "g",
+              "key": "g",
+              "code": "KeyG",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "^",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "^"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "G",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "G",
+                        "code": "KeyG"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "h",
+              "key": "h",
+              "code": "KeyH",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "%",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "%"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "|",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "|"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "/",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "/",
+                        "code": "Slash"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "H",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "H",
+                        "code": "KeyH"
+                      }
+                    ]
+                  }
+                ],
+                "index": 2
+              }
+            },
+            {
+              "type": "key",
+              "label": "j",
+              "key": "j",
+              "code": "KeyJ",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "$",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "$"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "#",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "#"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "J",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "J",
+                        "code": "KeyJ"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            },
+            {
+              "type": "key",
+              "label": "k",
+              "key": "k",
+              "code": "KeyK",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "{",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "{"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "[",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "[",
+                        "code": "BracketLeft"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "(",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "("
+                      }
+                    ]
+                  },
+                  {
+                    "label": "K",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "K",
+                        "code": "KeyK"
+                      }
+                    ]
+                  }
+                ],
+                "index": 2
+              }
+            },
+            {
+              "type": "key",
+              "label": "l",
+              "key": "l",
+              "code": "KeyL",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "L",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "L",
+                        "code": "KeyL"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "}",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "}"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "]",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "]",
+                        "code": "BracketRight"
+                      }
+                    ]
+                  },
+                  {
+                    "label": ")",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": ")"
+                      }
+                    ]
+                  }
+                ],
+                "index": 3
+              }
+            },
+            {
+              "type": "placeholder",
+              "flex": "0.5"
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "type": "shift",
+              "flex": "1.5"
+            },
+            {
+              "type": "key",
+              "label": "z",
+              "key": "z",
+              "code": "KeyZ",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "`",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "`",
+                        "code": "Backquote"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "~",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "~"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "Z",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "Z",
+                        "code": "KeyZ"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            },
+            {
+              "type": "key",
+              "label": "x",
+              "key": "x",
+              "code": "KeyX",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": ":",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": ":"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "X",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "X",
+                        "code": "KeyX"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "c",
+              "key": "c",
+              "code": "KeyC",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": ";",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": ";",
+                        "code": "Semicolon"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "C",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "C",
+                        "code": "KeyC"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "v",
+              "key": "v",
+              "code": "KeyV",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "?",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "?"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "V",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "V",
+                        "code": "KeyV"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "b",
+              "key": "b",
+              "code": "KeyB",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "!",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "!"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "B",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "B",
+                        "code": "KeyB"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "n",
+              "key": "n",
+              "code": "KeyN",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "'",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "'",
+                        "code": "Quote"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "N",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "N",
+                        "code": "KeyN"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "m",
+              "key": "m",
+              "code": "KeyM",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "\"",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "\""
+                      }
+                    ]
+                  },
+                  {
+                    "label": "M",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "M",
+                        "code": "KeyM"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "backspace",
+              "flex": "1.5"
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "type": "numpad",
+              "label": "123",
+              "key": "123",
+              "flex": "1.25"
+            },
+            {
+              "type": "lang",
+              "label": "中/英",
+              "key": "中/英",
+              "flex": "1.25"
+            },
+            {
+              "type": "space",
+              "label": "space",
+              "flex": "5"
+            },
+            {
+              "type": "enter",
+              "label": "return",
+              "flex": "2.5"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shift",
+      "rows": [
+        {
+          "keys": [
+            {
+              "type": "key",
+              "label": "Q",
+              "key": "Q",
+              "code": "KeyQ",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "1",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "1",
+                        "code": "Digit1"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "q",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "q",
+                        "code": "KeyQ"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "W",
+              "key": "W",
+              "code": "KeyW",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "2",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "2",
+                        "code": "Digit2"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "w",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "w",
+                        "code": "KeyW"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "E",
+              "key": "E",
+              "code": "KeyE",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "3",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "3",
+                        "code": "Digit3"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "e",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "e",
+                        "code": "KeyE"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "R",
+              "key": "R",
+              "code": "KeyR",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "4",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "4",
+                        "code": "Digit4"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "r",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "r",
+                        "code": "KeyR"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "T",
+              "key": "T",
+              "code": "KeyT",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "5",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "5",
+                        "code": "Digit5"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "t",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "t",
+                        "code": "KeyT"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "Y",
+              "key": "Y",
+              "code": "KeyY",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "6",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "6",
+                        "code": "Digit6"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "y",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "y",
+                        "code": "KeyY"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "U",
+              "key": "U",
+              "code": "KeyU",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "7",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "7",
+                        "code": "Digit7"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "u",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "u",
+                        "code": "KeyU"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "I",
+              "key": "I",
+              "code": "KeyI",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "8",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "8",
+                        "code": "Digit8"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "i",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "i",
+                        "code": "KeyI"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "O",
+              "key": "O",
+              "code": "KeyO",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "o",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "o",
+                        "code": "KeyO"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "9",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "9",
+                        "code": "Digit9"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            },
+            {
+              "type": "key",
+              "label": "P",
+              "key": "P",
+              "code": "KeyP",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "p",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "p",
+                        "code": "KeyP"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "0",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "0",
+                        "code": "Digit0"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "type": "placeholder",
+              "flex": "0.5"
+            },
+            {
+              "type": "key",
+              "label": "A",
+              "key": "A",
+              "code": "KeyA",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "@",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "@"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "a",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "a",
+                        "code": "KeyA"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "S",
+              "key": "S",
+              "code": "KeyS",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "&",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "&"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "*",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "*"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "s",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "s",
+                        "code": "KeyS"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            },
+            {
+              "type": "key",
+              "label": "D",
+              "key": "D",
+              "code": "KeyD",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "=",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "=",
+                        "code": "Equal"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "+",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "+"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "d",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "d",
+                        "code": "KeyD"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            },
+            {
+              "type": "key",
+              "label": "F",
+              "key": "F",
+              "code": "KeyF",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "_",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "_"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "-",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "-",
+                        "code": "Minus"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "f",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "f",
+                        "code": "KeyF"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            },
+            {
+              "type": "key",
+              "label": "G",
+              "key": "G",
+              "code": "KeyG",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "^",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "^"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "g",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "g",
+                        "code": "KeyG"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "H",
+              "key": "H",
+              "code": "KeyH",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "%",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "%"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "|",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "|"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "/",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "/",
+                        "code": "Slash"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "h",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "h",
+                        "code": "KeyH"
+                      }
+                    ]
+                  }
+                ],
+                "index": 2
+              }
+            },
+            {
+              "type": "key",
+              "label": "J",
+              "key": "J",
+              "code": "KeyJ",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "$",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "$"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "#",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "#"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "j",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "j",
+                        "code": "KeyJ"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            },
+            {
+              "type": "key",
+              "label": "K",
+              "key": "K",
+              "code": "KeyK",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "{",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "{"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "[",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "[",
+                        "code": "BracketLeft"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "(",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "("
+                      }
+                    ]
+                  },
+                  {
+                    "label": "k",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "k",
+                        "code": "KeyK"
+                      }
+                    ]
+                  }
+                ],
+                "index": 2
+              }
+            },
+            {
+              "type": "key",
+              "label": "L",
+              "key": "L",
+              "code": "KeyL",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "l",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "l",
+                        "code": "KeyL"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "}",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "}"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "]",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "]",
+                        "code": "BracketRight"
+                      }
+                    ]
+                  },
+                  {
+                    "label": ")",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": ")"
+                      }
+                    ]
+                  }
+                ],
+                "index": 3
+              }
+            },
+            {
+              "type": "placeholder",
+              "flex": "0.5"
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "type": "shift",
+              "flex": "1.5"
+            },
+            {
+              "type": "key",
+              "label": "Z",
+              "key": "Z",
+              "code": "KeyZ",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "`",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "`",
+                        "code": "Backquote"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "~",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "~"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "z",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "z",
+                        "code": "KeyZ"
+                      }
+                    ]
+                  }
+                ],
+                "index": 1
+              }
+            },
+            {
+              "type": "key",
+              "label": "X",
+              "key": "X",
+              "code": "KeyX",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": ":",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": ":"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "x",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "x",
+                        "code": "KeyX"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "C",
+              "key": "C",
+              "code": "KeyC",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": ";",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": ";",
+                        "code": "Semicolon"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "c",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "c",
+                        "code": "KeyC"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "V",
+              "key": "V",
+              "code": "KeyV",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "?",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "?"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "v",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "v",
+                        "code": "KeyV"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "B",
+              "key": "B",
+              "code": "KeyB",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "!",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "!"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "b",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "b",
+                        "code": "KeyB"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "N",
+              "key": "N",
+              "code": "KeyN",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "'",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "'",
+                        "code": "Quote"
+                      }
+                    ]
+                  },
+                  {
+                    "label": "n",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "n",
+                        "code": "KeyN"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "key",
+              "label": "M",
+              "key": "M",
+              "code": "KeyM",
+              "longPress": {
+                "cells": [
+                  {
+                    "label": "\"",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "\""
+                      }
+                    ]
+                  },
+                  {
+                    "label": "m",
+                    "actions": [
+                      {
+                        "type": "key",
+                        "key": "m",
+                        "code": "KeyM"
+                      }
+                    ]
+                  }
+                ],
+                "index": 0
+              }
+            },
+            {
+              "type": "backspace",
+              "flex": "1.5"
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "type": "numpad",
+              "label": "123",
+              "key": "123",
+              "flex": "1.25"
+            },
+            {
+              "type": "lang",
+              "label": "中/英",
+              "key": "中/英",
+              "flex": "1.25"
+            },
+            {
+              "type": "space",
+              "label": "space",
+              "flex": "5"
+            },
+            {
+              "type": "enter",
+              "label": "return",
+              "flex": "2.5"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "numpad",
+      "rows": [
+        {
+          "keys": [
+            {
+              "type": "key",
+              "label": "1",
+              "key": "1",
+              "code": "Digit1"
+            },
+            {
+              "type": "key",
+              "label": "2",
+              "key": "2",
+              "code": "Digit2"
+            },
+            {
+              "type": "key",
+              "label": "3",
+              "key": "3",
+              "code": "Digit3"
+            },
+            {
+              "type": "key",
+              "label": "4",
+              "key": "4",
+              "code": "Digit4"
+            },
+            {
+              "type": "key",
+              "label": "5",
+              "key": "5",
+              "code": "Digit5"
+            },
+            {
+              "type": "key",
+              "label": "6",
+              "key": "6",
+              "code": "Digit6"
+            },
+            {
+              "type": "key",
+              "label": "7",
+              "key": "7",
+              "code": "Digit7"
+            },
+            {
+              "type": "key",
+              "label": "8",
+              "key": "8",
+              "code": "Digit8"
+            },
+            {
+              "type": "key",
+              "label": "9",
+              "key": "9",
+              "code": "Digit9"
+            },
+            {
+              "type": "key",
+              "label": "0",
+              "key": "0",
+              "code": "Digit0"
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "type": "key",
+              "label": "-",
+              "key": "-",
+              "forward": true,
+              "code": "Minus"
+            },
+            {
+              "type": "key",
+              "label": "/",
+              "key": "/",
+              "forward": true,
+              "code": "Slash"
+            },
+            {
+              "type": "key",
+              "label": "：",
+              "key": "：",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "；",
+              "key": "；",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "（",
+              "key": "（",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "）",
+              "key": "）",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "¥",
+              "key": "¥",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "@",
+              "key": "@",
+              "forward": true,
+              "code": "Digit2"
+            },
+            {
+              "type": "key",
+              "label": "“",
+              "key": "“",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "”",
+              "key": "”",
+              "forward": true
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "type": "symbols",
+              "label": "#+=",
+              "key": "#+="
+            },
+            {
+              "type": "key",
+              "label": "。",
+              "key": "。",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "，",
+              "key": "，",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "、",
+              "key": "、",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "？",
+              "key": "？",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "！",
+              "key": "！",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": ".",
+              "key": ".",
+              "forward": true,
+              "code": "Period"
+            },
+            {
+              "type": "backspace"
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "type": "pinyin",
+              "label": "拼音",
+              "key": "拼音"
+            },
+            {
+              "type": "space",
+              "label": "space"
+            },
+            {
+              "type": "enter",
+              "label": "return"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "symbol",
+      "rows": [
+        {
+          "keys": [
+            {
+              "type": "key",
+              "label": "【",
+              "key": "【",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "】",
+              "key": "】",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "{",
+              "key": "{",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "}",
+              "key": "}",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "#",
+              "key": "#",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "%",
+              "key": "%",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "^",
+              "key": "^",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "*",
+              "key": "*",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "+",
+              "key": "+",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "=",
+              "key": "=",
+              "forward": true
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "type": "key",
+              "label": "_",
+              "key": "_",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "—",
+              "key": "—",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "\\",
+              "key": "\\",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "|",
+              "key": "|",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "~",
+              "key": "~",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "《",
+              "key": "《",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "》",
+              "key": "》",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "$",
+              "key": "$",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "&",
+              "key": "&",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "·",
+              "key": "·",
+              "forward": true
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "type": "numpad",
+              "label": "123",
+              "key": "123"
+            },
+            {
+              "type": "key",
+              "label": "…",
+              "key": "…",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "，",
+              "key": "，",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "^_^",
+              "key": "^_^",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "？",
+              "key": "？",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "！",
+              "key": "！",
+              "forward": true
+            },
+            {
+              "type": "key",
+              "label": "’",
+              "key": "’",
+              "forward": true
+            },
+            {
+              "type": "backspace"
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "type": "pinyin",
+              "label": "拼音",
+              "key": "拼音"
+            },
+            {
+              "type": "space",
+              "label": "space"
+            },
+            {
+              "type": "enter",
+              "label": "return"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
