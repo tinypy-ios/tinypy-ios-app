@@ -96,7 +96,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     guard hasFullAccess, appGroupAvailable else { return }
     let source = documents.appendingPathComponent("data/rime")
     let destination = appGroupData.appendingPathComponent("rime")
-    guard source.exists(), !destination.exists() else { return }
+    let files = FileManager.default
+    guard files.fileExists(atPath: source.path), !files.fileExists(atPath: destination.path)
+    else { return }
     var changed = false
     if !sync(source, destination, changed: &changed) {
       FCITX_ERROR("Failed to migrate private RIME data to App Group")
