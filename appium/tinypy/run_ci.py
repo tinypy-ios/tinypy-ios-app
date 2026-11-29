@@ -19,7 +19,9 @@ def unpack(download: Path) -> Path:
     rime_data = app / "PlugIns/Rime.appex/share/rime-data"
     # TinyPY ships precompiled data only: the keyboard never deploys on the phone.
     assert (rime_data / "build/default.yaml").is_file(), f"RIME data missing in {app}"
-    assert (rime_data / "build/rime_ice.table.bin").is_file(), f"RIME dictionary missing in {app}"
+    assert (rime_data / "build/rime_ice.table.bin").is_file(), (
+        f"RIME dictionary missing in {app}"
+    )
     return app.resolve()
 
 

@@ -72,19 +72,19 @@ def element(driver: WebDriver, identifier: str, seconds: float = 15) -> WebEleme
 
 
 def keyboard_setting(driver: WebDriver) -> WebElement:
-    return wait(driver).until(
-        lambda _: next(
-            iter(
-                visible(
-                    driver,
-                    AppiumBy.IOS_PREDICATE,
-                    f'type == "XCUIElementTypeStaticText" AND label BEGINSWITH "{KEYBOARD_NAME}"',
-                )
-            ),
-            False,
-        ),
-        message="TinyPY is not listed in Settings > General > Keyboard > Keyboards",
+    # In Add New Keyboard the third-party section is below about twenty suggested
+    # languages, so the row has to be scrolled into view.
+    predicate = (
+        '(type == "XCUIElementTypeCell" OR type == "XCUIElementTypeStaticText") '
+        f'AND label BEGINSWITH "{KEYBOARD_NAME}"'
     )
+    for _ in range(12):
+        matches = visible(driver, AppiumBy.IOS_PREDICATE, predicate)
+        if matches:
+            return matches[0]
+        driver.execute_script("mobile: swipe", {"direction": "up"})
+    dump_step(driver, "missing-tinypy")
+    pytest.fail("TinyPY is not listed in Settings > General > Keyboard > Keyboards")
 
 
 def settings_row(driver: WebDriver, *labels: str) -> WebElement:
