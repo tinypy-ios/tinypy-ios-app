@@ -6,6 +6,7 @@ from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid4
+from xml.etree import ElementTree
 
 import pytest
 from appium.options.ios import XCUITestOptions
@@ -230,9 +231,42 @@ def tap_points(driver: WebDriver, points: list[tuple[int, int]]) -> None:
     actions.perform()
 
 
+# Screen position of the keyboard extension's view. The simulator reports every
+# element inside the extension relative to that view (its root sits at 0,0), so a
+# tap needs this added. Set by calibrate_keyboard once the keyboard is on screen.
+KEYBOARD_ORIGIN = [0, 0]
+
+
+def calibrate_keyboard(driver: WebDriver) -> None:
+    root = ElementTree.fromstring(driver.page_source.encode("utf-8"))
+    parents = {child: parent for parent in root.iter() for child in parent}
+    node = next(
+        (item for item in root.iter() if item.get("name") == f"{KEY_PREFIX}q"), None
+    )
+    assert node is not None, "TinyPY keyboard is not in the page source"
+    relative_root = False
+    node = parents.get(node)
+    while node is not None and not node.tag.endswith("Window"):
+        position = (int(node.get("x", "0")), int(node.get("y", "0")))
+        if position == (0, 0):
+            relative_root = True
+        else:
+            KEYBOARD_ORIGIN[:] = position if relative_root else (0, 0)
+            break
+        node = parents.get(node)
+    folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
+    with suppress(OSError):
+        (folder / "keyboard-origin.txt").write_text(
+            f"{KEYBOARD_ORIGIN[0]},{KEYBOARD_ORIGIN[1]}\n", encoding="utf-8"
+        )
+
+
 def center(item: WebElement) -> tuple[int, int]:
     rect = item.rect
-    return round(rect["x"] + rect["width"] / 2), round(rect["y"] + rect["height"] / 2)
+    return (
+        round(KEYBOARD_ORIGIN[0] + rect["x"] + rect["width"] / 2),
+        round(KEYBOARD_ORIGIN[1] + rect["y"] + rect["height"] / 2),
+    )
 
 
 def tap(item: WebElement) -> None:
@@ -396,6 +430,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     simulator, driver = session
     enable_keyboard(driver)
     open_editor(driver, simulator)
+    calibrate_keyboard(driver)
     expect_commit(driver, "")
     letters = set("".join((APPLE_PINYIN, *WORKLOAD)))
     key_centers = {
@@ -442,12 +477,13 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
 
     type_pinyin(APPLE_PINYIN)
     apple = wait(driver).until(lambda _: candidate(driver, APPLE))
+    hold_x, hold_y = center(apple)
     driver.execute_script(
-        "mobile: touchAndHold", {"elementId": apple.id, "duration": 0.9}
+        "mobile: touchAndHold", {"x": hold_x, "y": hold_y, "duration": 0.9}
     )
     delete_word = element(driver, DELETE_WORD_LABEL)
     screenshot(simulator, artifacts, "03a-delete-menu")
-    delete_word.click()
+    tap(delete_word)
     expect_hidden_apple(driver)
     screenshot(simulator, artifacts, "03b-deleted")
     clear_composition(driver, APPLE)
