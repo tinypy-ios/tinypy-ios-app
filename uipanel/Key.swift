@@ -139,6 +139,7 @@ struct SpaceView: View {
   var body: some View {
     Text(label)
       .font(.system(size: height * 0.4))
+      .accessibilityIdentifier("TinyPYKey-Space")
       .keyProperties(
         x: x, y: y, width: width, height: height,
         background: getNormalBackground(colorScheme),
@@ -307,7 +308,7 @@ struct EnterView: View {
   let highlight: Bool
 
   var body: some View {
-    let returnLabel = NSLocalizedString("return", comment: "")
+    let returnLabel = "换行"
     let hasReturnLongPress = !cr && label != returnLabel
     let returnFontSize = labelFontSize(returnLabel)
     VStack {
@@ -320,6 +321,7 @@ struct EnterView: View {
         Text(label).font(.system(size: labelFontSize(label)))
       }
     }
+    .accessibilityIdentifier("TinyPYKey-Return")
     .keyProperties(
       x: x, y: y, width: width, height: height,
       background: !cr && !disable && highlight
@@ -332,8 +334,8 @@ struct EnterView: View {
       shadow: getShadow(colorScheme),
       action: GestureAction(
         onTap: {
-          // When !cr && disable, still allow key press, because text empty detection is not reliable.
-          // e.g. In WeChat when the first line is empty and caret is there and the second line is not empty,
+          // When !cr && disable, still allow key press, because text empty detection is not
+          // reliable. For example, WeChat can have an empty first line with text below it,
           // it says text is empty but should be sendable.
           vm.resetLayerIfNotLocked()
           client.keyPressed("\r", "Enter")
@@ -408,18 +410,17 @@ struct ShiftView: View {
   }
 }
 
-struct SymbolKeyView: View {
+struct SymbolsKeyView: View {
   @Environment(\.colorScheme) var colorScheme
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
   let height: CGFloat
-
-  private let numpadLabel = "123"
+  let longPressShowsBrowser: Bool
 
   var body: some View {
-    let numpadItem = BubbleItem.text(numpadLabel)
     Text("#+=")
+      .accessibilityIdentifier("TinyPYKey-Symbols")
       .keyProperties(
         x: x, y: y, width: width, height: height,
         background: getFunctionBackground(colorScheme),
@@ -427,22 +428,82 @@ struct SymbolKeyView: View {
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
-          onTap: {
-            vm.setDisplayMode(.symbol)
-          },
+          onTap: { vm.setDisplayMode(.symbols) },
           onLongPress: { _ in
-            vm.setDisplayMode(.numpad)
-          },
-          onSwipe: { direction in
-            if direction == .up {
-              vm.setDisplayMode(.numpad)
+            if longPressShowsBrowser {
+              vm.setDisplayMode(.symbol)
             }
           }
         ),
-        topRight: numpadLabel,
-        swipeUpItem: numpadItem,
-        longPressItems: [numpadItem],
-        bubbleBackground: getNormalBackground(colorScheme)
-      )
+        bubbleBackground: getNormalBackground(colorScheme))
+  }
+}
+
+struct NumpadKeyView: View {
+  @Environment(\.colorScheme) var colorScheme
+  let x: CGFloat
+  let y: CGFloat
+  let width: CGFloat
+  let height: CGFloat
+  let longPressShowsBrowser: Bool
+
+  var body: some View {
+    Text("123")
+      .accessibilityIdentifier("TinyPYKey-123")
+      .keyProperties(
+        x: x, y: y, width: width, height: height,
+        background: getFunctionBackground(colorScheme),
+        pressedBackground: getNormalBackground(colorScheme),
+        foreground: getNormalForeground(colorScheme),
+        shadow: getShadow(colorScheme),
+        action: GestureAction(
+          onTap: { vm.setDisplayMode(.numbers) },
+          onLongPress: { _ in
+            if longPressShowsBrowser {
+              vm.setDisplayMode(.symbol)
+            }
+          }))
+  }
+}
+
+struct LanguageKeyView: View {
+  @Environment(\.colorScheme) var colorScheme
+  let x: CGFloat
+  let y: CGFloat
+  let width: CGFloat
+  let height: CGFloat
+
+  var body: some View {
+    Text(vm.asciiMode ? "英" : "中")
+      .accessibilityIdentifier("TinyPYKey-Lang")
+      .keyProperties(
+        x: x, y: y, width: width, height: height,
+        background: getFunctionBackground(colorScheme),
+        pressedBackground: getNormalBackground(colorScheme),
+        foreground: getNormalForeground(colorScheme),
+        shadow: getShadow(colorScheme),
+        action: GestureAction(
+          onTap: { vm.toggleAsciiMode() },
+          onLongPress: { _ in vm.showLanguageMenu(x, y, width, height) }))
+  }
+}
+
+struct PinyinKeyView: View {
+  @Environment(\.colorScheme) var colorScheme
+  let x: CGFloat
+  let y: CGFloat
+  let width: CGFloat
+  let height: CGFloat
+
+  var body: some View {
+    Text("拼音")
+      .accessibilityIdentifier("TinyPYKey-Pinyin")
+      .keyProperties(
+        x: x, y: y, width: width, height: height,
+        background: getFunctionBackground(colorScheme),
+        pressedBackground: getNormalBackground(colorScheme),
+        foreground: getNormalForeground(colorScheme),
+        shadow: getShadow(colorScheme),
+        action: GestureAction(onTap: { vm.setDisplayMode(.initial) }))
   }
 }

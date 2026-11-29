@@ -229,6 +229,7 @@ copy_to(app copy "${PROJECT_SOURCE_DIR}/fcitx5/src/modules/unicode/charselectdat
 
 # Copy layouts, symbols, icons, profile and Swift translations.
 copy_to(app copy_directory "${PROJECT_SOURCE_DIR}/fcitx5-keyboard-layouts/layout" "share/layout")
+copy_to(app copy "${PROJECT_SOURCE_DIR}/tinypy/layout/qwerty.json" "share/layout/qwerty.json")
 copy_to(app copy_directory "${PROJECT_SOURCE_DIR}/fcitx5-keyboard-layouts/symbol" "share/symbol")
 
 add_dependencies(${BUNDLE_NAME} generate_icons)

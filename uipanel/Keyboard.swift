@@ -50,13 +50,12 @@ struct KeyboardView: View {
   let bubbleHighlight: Int
   let bubbleFontSize: CGFloat?
 
-  @State private var defaultRows = [[String: Any]]()
-  @State private var shiftRows = [[String: Any]]()
+  @State private var rowsByLayer = [String: [[String: Any]]]()
 
   var body: some View {
-    let rows = layer == "shift" ? shiftRows : defaultRows
+    let rows = rowsByLayer[layer] ?? []
     let keyboardHeight = getKeyboardHeight(totalHeight)
-    let height = keyboardHeight / CGFloat(rows.count)
+    let height = rows.isEmpty ? 0 : keyboardHeight / CGFloat(rows.count)
 
     ZStack {
       ForEach(Array(rows.enumerated()), id: \.offset) { i, row in
@@ -79,18 +78,20 @@ struct KeyboardView: View {
   func setLayout() {
     let layoutUrl = appBundleUrl.appendingPathComponent("share/layout/qwerty.json")
     guard let content = readJSON(layoutUrl) as? [String: Any],
-      let layers = content["layers"] as? [[String: Any]],
-      let defaultLayer = layers.filter({ $0["id"] as? String == "default" }).first,
-      let defaultRows = defaultLayer["rows"] as? [[String: Any]]
+      let layers = content["layers"] as? [[String: Any]]
     else {
       return
     }
-    self.defaultRows = defaultRows
-    if let shiftLayer = layers.filter({ $0["id"] as? String == "shift" }).first,
-      let shiftRows = shiftLayer["rows"] as? [[String: Any]]
-    {
-      self.shiftRows = shiftRows
+    var parsedRows = [String: [[String: Any]]]()
+    for layer in layers {
+      guard let id = layer["id"] as? String,
+        let rows = layer["rows"] as? [[String: Any]]
+      else {
+        continue
+      }
+      parsedRows[id] = rows
     }
+    rowsByLayer = parsedRows
   }
 
   func renderRow(_ row: [String: Any], _ y: CGFloat, _ width: CGFloat, _ height: CGFloat)
@@ -117,7 +118,8 @@ struct KeyboardView: View {
               let longPress = key["longPress"] as? [String: Any]
               KeyView(
                 x: x, y: y, width: keyWidth, height: height,
-                label: label, key: k, code: "", forward: false, subLabel: subLabel,
+                label: label, key: k, code: key["code"] as? String ?? "",
+                forward: key["forward"] as? Bool ?? false, subLabel: subLabel,
                 swipeUp: swipeUp, longPress: longPress)
             }
           case "space":
@@ -136,8 +138,18 @@ struct KeyboardView: View {
             ShiftView(
               x: x, y: y, width: keyWidth, height: height,
               state: layer == "shift" ? (lock ? .capslock : .shift) : .normal)
-          case "symbol":
-            SymbolKeyView(x: x, y: y, width: keyWidth, height: height)
+          case "symbols":
+            SymbolsKeyView(
+              x: x, y: y, width: keyWidth, height: height,
+              longPressShowsBrowser: layer == "numpad")
+          case "numpad":
+            NumpadKeyView(
+              x: x, y: y, width: keyWidth, height: height,
+              longPressShowsBrowser: layer == "symbol")
+          case "lang":
+            LanguageKeyView(x: x, y: y, width: keyWidth, height: height)
+          case "pinyin":
+            PinyinKeyView(x: x, y: y, width: keyWidth, height: height)
           default:
             EmptyView()
           }
