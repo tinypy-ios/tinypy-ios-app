@@ -5,8 +5,8 @@
 #include "util.h"
 #include <fcitx-utils/i18n.h>
 #include <fcitx/inputmethodmanager.h>
-#include <fstream>
 #include <filesystem>
+#include <fstream>
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include <thread>
@@ -66,7 +66,8 @@ void prepareTinyPyRimeData(const char *xdgDataDirs, const char *appGroupPath) {
     std::string directory;
     while (std::getline(directories, directory, ':')) {
         std::error_code error;
-        auto candidate = fs::path(directory) / "rime-data" / tinyPyDataVersionFile;
+        auto candidate =
+            fs::path(directory) / "rime-data" / tinyPyDataVersionFile;
         if (fs::is_regular_file(candidate, error)) {
             bundledMarker = candidate;
             break;
