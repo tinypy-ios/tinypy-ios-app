@@ -30,6 +30,12 @@ add_executable(${BUNDLE_NAME} MACOSX_BUNDLE
     ${CONFIG_UI_FILES}
 )
 
+if (TINYPY_ONLY_RIME)
+    target_compile_options(${BUNDLE_NAME} PRIVATE
+        "$<$<COMPILE_LANGUAGE:Swift>:-DTINYPY_ONLY_RIME>"
+    )
+endif()
+
 set(ADDON_PREFIX "share/fcitx5/addon")
 set(IM_PREFIX "share/fcitx5/inputmethod")
 set(ENGINES_SOURCE_DIR "${PROJECT_SOURCE_DIR}/engines")

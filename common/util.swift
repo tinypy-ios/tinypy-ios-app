@@ -140,9 +140,10 @@ public func readJSON(_ file: URL) -> Any? {
 }
 
 // Call on both app and keyboard to initialize input method list after install.
-public func initProfile() {
-  mkdirP(appGroupConfig.path)
-  let profileURL = appGroupConfig.appendingPathComponent("profile")
+public func initProfile(_ root: URL = appGroup) {
+  let config = root.appendingPathComponent("config")
+  mkdirP(config.path)
+  let profileURL = config.appendingPathComponent("profile")
   if !profileURL.exists() {
     try? FileManager.default.copyItem(
       at: Bundle.main.bundleURL.appendingPathComponent("profile"), to: profileURL)

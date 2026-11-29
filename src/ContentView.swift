@@ -73,6 +73,7 @@ struct ContentView: View {
   var body: some View {
     NavigationStack {
       List {
+#if !TINYPY_ONLY_RIME
         Section(header: InputMethodsSectionHeaderView(enabledInputMethods: $viewModel.inputMethods))
         {
           let forEach = ForEach(viewModel.inputMethods, id: \.name) { inputMethod in
@@ -90,17 +91,17 @@ struct ContentView: View {
             forEach
           }
         }
+#endif
         Section {
           ConfigLinkView(
             title: NSLocalizedString("Global Config", comment: ""), uri: globalConfigUri
           )
           .accessibilityIdentifier("Global Config")
-          NavigationLink(
-            destination: AddonConfigView()
-          ) {
+#if !TINYPY_ONLY_RIME
+          NavigationLink(destination: AddonConfigView()) {
             Text("Addon Config")
-          }
-          .accessibilityIdentifier("Addon Config")
+          }.accessibilityIdentifier("Addon Config")
+#endif
         }
 
         Section {
@@ -167,7 +168,8 @@ struct ContentView: View {
           subTitleFont: Font.system(size: 20)
         ))
     }
-    // Need a separate one because .loading will disable auto disappear and changing type wont't affect.
+    // Need a separate one because .loading disables auto-disappear and changing type
+    // won''t affect it.
     .toast(isPresenting: $showLoadingToast) {
       AlertToast(
         displayMode: .alert,

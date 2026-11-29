@@ -8,16 +8,16 @@ import SwiftUtil
 import UIKit
 import os
 
-private func redirectStderr() {
-  let file = fopen("\(appGroup.path)/log.txt", "w")
+private func redirectStderr(_ root: URL) {
+  let file = fopen("\(root.path)/log.txt", "w")
   if let file = file {
     dup2(fileno(file), STDERR_FILENO)
     fclose(file)
   }
 }
 
-private func syncLocale() -> String {
-  let localeFile = appGroupTmp.appendingPathComponent("locale")
+private func syncLocale(_ root: URL) -> String {
+  let localeFile = root.appendingPathComponent("tmp/locale")
   if let locale = try? String(contentsOf: localeFile, encoding: .utf8) {
     return locale
   }
@@ -86,6 +86,21 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   private var program: String {
     uuid
+  }
+
+  private var keyboardDataRoot: URL {
+    hasFullAccess ? appGroup : documents
+  }
+
+  private func migratePrivateRimeData() {
+    guard hasFullAccess, appGroupAvailable else { return }
+    let source = documents.appendingPathComponent("data/rime")
+    let destination = appGroupData.appendingPathComponent("rime")
+    guard source.exists(), !destination.exists() else { return }
+    var changed = false
+    if !sync(source, destination, changed: &changed) {
+      FCITX_ERROR("Failed to migrate private RIME data to App Group")
+    }
   }
 
   public func isCurrentDocument(_ program: String, _ documentIdentifier: String) -> Bool {
@@ -277,7 +292,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
           self.updateTextIsEmpty()
           return
         }
-        // Known issue: if 2 rows are identical, changing between with caret at same position won't call reset.
+        // Known issue: if 2 rows are identical, changing between with caret at the same position
+        // won't call reset.
         guard currentDocumentState != self.documentState else { return }
         FCITX_INFO("Document state changed \(self.uuid)")
         self.resetInput()
@@ -334,13 +350,16 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     if KeyboardViewController.firstLoad {
       KeyboardViewController.firstLoad = false
       logPaths()
-      redirectStderr()
-      initProfile()
+      let dataRoot = keyboardDataRoot
+      migratePrivateRimeData()
+      redirectStderr(dataRoot)
+      initProfile(dataRoot)
       // TODO: (this is tested in simulator) when user changes app locale in Settings,
       // app and keyboards are killed, but only if app is started first can it sync
       // locale to keyboards. Need to find a way to update locale on viewWillAppear.
-      setLocale(syncLocale())
-      startKeyboardFcitx(appBundlePath, "\(Bundle.main.bundlePath)/share", appGroup.path)
+      setLocale(syncLocale(dataRoot))
+      startKeyboardFcitx(
+        appBundlePath, "\(Bundle.main.bundlePath)/share", dataRoot.path)
     }
 
     // Spotlight shows that system keyboard has transparent background.
@@ -474,7 +493,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   public func forwardKey(_ key: String, _ code: String) {
     // documentContextBeforeInput could be all text or text in current line before cursor.
-    // In the latter case, it will be '\n' (in Messages/Telegram) or '\r' (in 微信/Tim, mainly use \n to trigger send)
+    // In the latter case, it will be '\n' (in Messages/Telegram) or '\r' (in 微信/Tim,
+    // which mainly uses \n to trigger send).
     // if caret is at the start of a non-first line.
     // documentContextAfterInput is always nil if caret is at the end of a line.
     switch code {
@@ -493,7 +513,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       // No delay is needed for subsequent adjustTextPosition.
       scheduleForCurrentDocument {
         guard self.arrowDownGeneration == generation else { return }
-        // Move to the start of next line if exists. If combined with the previous step, it fails when caret is on the last line.
+        // Move to the start of next line if it exists. If combined with the previous step,
+        // it fails when the caret is on the last line.
         self.textDocumentProxy.adjustTextPosition(byCharacterOffset: 1)
         // Must have a delay, otherwise documentContextAfterInput won't update.
         self.scheduleForCurrentDocument(after: 0.1) {
@@ -746,7 +767,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   private func writeToClipboard(_ text: String) {
     if hasFullAccess {
-      // On real device, this fails silently if full access is not granted. Simulator works which is misleading.
+      // On a real device, this fails silently if Full Access is not granted. The simulator
+      // works, which is misleading.
       UIPasteboard.general.string = text
     }
     let filteredText = String(filterClipboardEntry(text))
