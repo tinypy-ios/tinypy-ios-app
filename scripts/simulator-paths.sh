@@ -5,6 +5,7 @@ script_name=${0:t}
 
 usage() {
   printf 'Usage: %s [device UUID or name (default: booted)]\n' "$script_name"
+  printf 'Set TINYPY_BUILD_DIR to use a different simulator build directory.\n'
 }
 
 display_path() {
@@ -25,14 +26,23 @@ if (( $# > 1 )); then
 fi
 
 device=${1:-booted}
-app_id=org.fcitx.Fcitx5
-group_id=group.org.fcitx.Fcitx5
+repo_dir=${0:A:h:h}
+platform=SIMULATOR64
+[[ $(uname -m) == arm64 ]] && platform=SIMULATORARM64
+build_dir=${TINYPY_BUILD_DIR:-$repo_dir/build/$platform}
+app_plist="$build_dir/src/Fcitx5.app/Info.plist"
+if [[ ! -f "$app_plist" ]]; then
+  printf 'TinyPY build not found: %s\n' "$app_plist" >&2
+  exit 1
+fi
+app_id=$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app_plist")
 local_storage_id=group.com.apple.FileProvider.LocalStorage
 
 if ! app_bundle=$(xcrun simctl get_app_container "$device" "$app_id" app); then
-  printf 'Unable to find Fcitx5. Start the simulator and install the app first.\n' >&2
+  printf 'Unable to find TinyPY. Start the simulator and install the app first.\n' >&2
   exit 1
 fi
+group_id=$(/usr/bin/plutil -extract TinyPYAppGroupIdentifier raw -o - "$app_bundle/Info.plist")
 app_data=$(xcrun simctl get_app_container "$device" "$app_id" data)
 simulator_data=$(xcrun simctl getenv "$device" HOME)
 

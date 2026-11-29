@@ -60,7 +60,8 @@ public class ViewModel: ObservableObject {
   @Published var auxUp = ""
   @Published var preedit = ""
   @Published var caret = 0
-  @Published var candidates = [String]()
+  @Published var candidates = [CandidateEntry]()
+  private(set) var candidateRevision: UInt64 = 0
   @Published var highlighted = -1
   @Published var hasClientPreedit = false
   @Published var batch = 0  // Tell candidate container to reset state
@@ -141,7 +142,7 @@ public class ViewModel: ObservableObject {
 
   func setCandidates(
     _ inputContext: String, _ auxUp: String, _ preedit: String, _ caret: Int32,
-    _ candidates: [String],
+    _ candidates: [CandidateEntry], _ revision: UInt64,
     _ highlighted: Int32, _ bulk: Bool, _ hasClientPreedit: Bool, _ tabActions: [CandidateAction],
     _ hasPrev: Bool, _ hasNext: Bool, _ endReached: Bool
   ) {
@@ -158,6 +159,7 @@ public class ViewModel: ObservableObject {
     self.auxUp = auxUp
     self.preedit = preedit
     self.caret = Int(caret)
+    self.candidateRevision = revision
     self.candidates = candidates
     self.highlighted = Int(highlighted)
     self.hasClientPreedit = hasClientPreedit
@@ -173,10 +175,13 @@ public class ViewModel: ObservableObject {
   }
 
   public func clearInputPanel() {
-    setCandidates("", "", "", 0, [], -1, false, false, [], false, false, false)
+    setCandidates("", "", "", 0, [], 0, -1, false, false, [], false, false, false)
   }
 
-  func scroll(_ candidates: [String], _ end: Bool) {
+  func scroll(_ inputContext: String, _ candidates: [CandidateEntry], _ revision: UInt64, _ end: Bool) {
+    guard self.inputContext == inputContext, candidateRevision == revision else {
+      return
+    }
     self.candidates.append(contentsOf: candidates)
     rowItemCount = calculateLayout(
       self.candidates, expandedCandidateListWidth(), maxColumns: expandedCandidateColumnCount())
@@ -500,7 +505,7 @@ public struct VirtualKeyboardView: View {
               CandidateBarView(
                 width: width, auxUp: viewModel.auxUp, preedit: viewModel.preedit,
                 caret: viewModel.caret, candidates: viewModel.candidates,
-                inputContext: viewModel.inputContext,
+                inputContext: viewModel.inputContext, revision: viewModel.candidateRevision,
                 highlighted: viewModel.highlighted,
                 rowItemCount: viewModel.rowItemCount,
                 tabActions: viewModel.tabActions,

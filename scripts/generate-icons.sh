@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -e
 
-SVG_ICON="fcitx5/data/icon/scalable/apps/org.fcitx.Fcitx5.svg"
+SVG_ICON=${1:-tinypy/branding/tinypy-icon.svg}
 ASSETS_DIR="build/assets"
 APPICON_SET="$ASSETS_DIR/AppIcon.appiconset"
 ACTOOL_OUT="$ASSETS_DIR/actool_out"
@@ -30,6 +30,10 @@ for spec in "${ICON_SPECS[@]}"; do
   pixel_size=$(awk "BEGIN {printf \"%d\", $size * $scale}")
   echo " → $filename ($pixel_size x $pixel_size)"
   rsvg-convert -w "$pixel_size" -h "$pixel_size" "$SVG_ICON" -o "$APPICON_SET/$filename"
+  if ! sips -g hasAlpha "$APPICON_SET/$filename" | grep -q 'hasAlpha: no$'; then
+    printf 'Expected an opaque RGB PNG: %s\n' "$filename" >&2
+    exit 1
+  fi
 done
 
 echo "📝 Generating Contents.json"

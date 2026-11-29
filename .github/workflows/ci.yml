@@ -25,28 +25,27 @@ jobs:
   data:
     runs-on: ubuntu-24.04
     steps:
-      - name: Build rime-ice
-        uses: rimeinn/deploy-schema@master
-        with:
-          user-recipe-list: |-
-            iDvel/rime-ice:others/recipes/full
-          shared-recipe-list:
-          package-items: |-
-            build
-            lua
-            opencc
-            custom_phrase.txt
+      - uses: actions/checkout@v7
 
-      - name: Clean
-        run: zip -d /tmp/deploy-schema/artifact.zip build/.gitkeep || true
+      - name: Check out TinyPY's rime-ice revision
+        uses: actions/checkout@v7
+        with:
+          repository: iDvel/rime-ice
+          ref: 927e1cf1d3eeb9bf4be85e3f684dba4dd485b6f6
+          path: rime-ice
+
+      - name: Precompile TinyPY rime-data
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libleveldb1d libmarisa0 libopencc1.1 libsnappy1v5 libyaml-cpp0.8
+          bash tinypy/ci/build-rime-data.sh rime-ice "$RUNNER_TEMP/tinypy-rime"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           archive: true # false makes it auto unzip on download-artifact, since it's a zip itself.
           name: artifact.zip
-          path: |
-            /tmp/deploy-schema/artifact.zip
+          path: ${{ runner.temp }}/tinypy-rime/artifact.zip
 
   build:
     needs: [lint, data]
@@ -82,9 +81,20 @@ jobs:
             -DPLATFORM=${{ matrix.platform }} \
             -DCMAKE_BUILD_TYPE=Release
           cmake --build build/${{ matrix.platform }}
-          if [[ "${{ matrix.platform }}" != "OS64" ]]; then
-            ./scripts/code-sign.sh ${{ matrix.platform }}
-          fi
+
+      - name: Download rime-data artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: artifact.zip
+          path: ${{ runner.temp }}
+
+      - name: Embed TinyPY rime-data
+        run: |
+          bash tinypy/ci/embed-rime-data.sh "build/${{ matrix.platform }}/src/Fcitx5.app" "$RUNNER_TEMP/artifact.zip"
+
+      - name: Sign simulator app
+        if: ${{ matrix.platform != 'OS64' }}
+        run: ./scripts/code-sign.sh ${{ matrix.platform }}
 
       - name: Check validity
         run: |
@@ -99,23 +109,25 @@ jobs:
         run: |
           xcrun simctl boot "iPhone 17"
           xcrun simctl install booted build/${{ matrix.platform }}/src/Fcitx5.app
-          xcrun simctl launch booted org.fcitx.Fcitx5
+          bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/${{ matrix.platform }}/src/Fcitx5.app/Info.plist)
+          xcrun simctl launch booted "$bundle_id"
 
-      - name: Download artifact
-        if: ${{ matrix.platform == 'OS64' }}
-        uses: actions/download-artifact@v8
+      - name: Zip simulator app
+        if: ${{ matrix.platform == 'SIMULATORARM64' }}
+        working-directory: build/SIMULATORARM64/src
+        run: ditto -c -k --keepParent Fcitx5.app Fcitx5.app.zip
+
+      - name: Upload simulator app
+        if: ${{ matrix.platform == 'SIMULATORARM64' }}
+        uses: actions/upload-artifact@v7
         with:
-          merge-multiple: true
+          name: simulator-app
+          path: build/SIMULATORARM64/src/Fcitx5.app.zip
 
       - name: Pack IPA
         if: ${{ matrix.platform == 'OS64' }}
         working-directory: build/OS64/src
         run: |
-          # For developer test period use rime-ice.
-          mv Fcitx5.app/PlugIns/Rime.appex/share/rime-data/opencc .
-          rm -rf Fcitx5.app/PlugIns/Rime.appex/share/rime-data/*
-          mv opencc Fcitx5.app/PlugIns/Rime.appex/share/rime-data
-          tar xf ../../../artifact.zip -C Fcitx5.app/PlugIns/Rime.appex/share/rime-data
           mkdir Payload
           cp -r Fcitx5.app Payload
           zip -r Fcitx5.ipa Payload
@@ -139,10 +151,6 @@ jobs:
           title: "Nightly Build"
           files: |
             build/OS64/src/Fcitx5.ipa
-
-      - name: Setup tmate session
-        if: ${{ failure() }}
-        uses: mxschmitt/action-tmate@v3
 
   compare:
     if: ${{ github.event_name == 'pull_request' }}

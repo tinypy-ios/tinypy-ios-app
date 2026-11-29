@@ -85,6 +85,7 @@ struct KeyView: View {
     let longPressCells = parseLongPressCells(longPress)
     Text(label)
       .font(.system(size: fontSize, weight: .regular))
+      .accessibilityIdentifier("TinyPYKey-\(key)")
       .keyProperties(
         x: x, y: y, width: width, height: height,
         background: getNormalBackground(colorScheme),
@@ -208,6 +209,8 @@ struct BackspaceView: View {
       .resizable()
       .aspectRatio(contentMode: .fit)
       .frame(height: height * 0.4)
+      .accessibilityLabel(Text("退格"))
+      .accessibilityIdentifier("TinyPYKey-Backspace")
       .keyProperties(
         x: x, y: y, width: width, height: height,
         hMargin: hMargin ?? columnGap,

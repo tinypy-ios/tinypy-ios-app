@@ -1,0 +1,439 @@
+import json
+import os
+import re
+from collections.abc import Generator
+from contextlib import suppress
+from pathlib import Path
+from urllib.parse import urlencode
+from uuid import uuid4
+
+import pytest
+from appium.options.ios import XCUITestOptions
+from appium.webdriver.common.appiumby import AppiumBy
+from appium.webdriver.webdriver import WebDriver
+from selenium.common.exceptions import StaleElementReferenceException
+from selenium.webdriver.common.actions import interaction
+from selenium.webdriver.common.actions.action_builder import ActionBuilder
+from selenium.webdriver.common.actions.pointer_input import PointerInput
+from selenium.webdriver.remote.webelement import WebElement
+from selenium.webdriver.support.ui import WebDriverWait
+
+from appium import webdriver
+from tinypy.simulator import (
+    DEVICE_NAME,
+    Simulator,
+    appium_server,
+    boot_simulator,
+    simctl,
+)
+
+DELETE_WORD_LABEL = "删词"
+HOST_FIELD = "ClipboardEditText"
+KEY_PREFIX = "TinyPYKey-"
+BACKSPACE = f"{KEY_PREFIX}Backspace"
+CANDIDATE_PREFIX = "TinyPYCandidate-"
+EXPAND = "TinyPYExpandCandidates"
+NEXT_PAGE = "TinyPYNextCandidates"
+SETTINGS = "com.apple.Preferences"
+NEXT_KEYBOARD = "Next keyboard"
+KEYBOARD_NAME = "TinyPY"
+APPLE = "苹果"
+APPLE_PINYIN = "pingguo"
+HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+WORKLOAD = ("nihao", "zhongguo", "shijian", "diannao", "wenti", "yanjiu", "fazhan")
+MIN_HAN = 300
+FOOTPRINT_BUDGET = 60 * 1024**2
+
+
+def wait(driver: WebDriver, seconds: float = 15) -> WebDriverWait:
+    return WebDriverWait(
+        driver,
+        seconds,
+        poll_frequency=0.25,
+        ignored_exceptions=(StaleElementReferenceException,),
+    )
+
+
+def visible(driver: WebDriver, strategy: str, selector: str) -> list[WebElement]:
+    return [
+        item for item in driver.find_elements(strategy, selector) if item.is_displayed()
+    ]
+
+
+def by_id(driver: WebDriver, identifier: str) -> list[WebElement]:
+    return visible(driver, AppiumBy.ACCESSIBILITY_ID, identifier)
+
+
+def element(driver: WebDriver, identifier: str, seconds: float = 15) -> WebElement:
+    return wait(driver, seconds).until(
+        lambda _: next(iter(by_id(driver, identifier)), False),
+        message=f"Missing visible accessibility element {identifier!r}",
+    )
+
+
+def keyboard_setting(driver: WebDriver) -> WebElement:
+    return wait(driver).until(
+        lambda _: next(
+            iter(
+                visible(
+                    driver,
+                    AppiumBy.IOS_PREDICATE,
+                    f'type == "XCUIElementTypeStaticText" AND label BEGINSWITH "{KEYBOARD_NAME}"',
+                )
+            ),
+            False,
+        ),
+        message="TinyPY is not listed in Settings > General > Keyboard > Keyboards",
+    )
+
+
+def settings_row(driver: WebDriver, *labels: str) -> WebElement:
+    for _ in range(6):
+        for label in labels:
+            matches = by_id(driver, label)
+            if matches:
+                return matches[0]
+        driver.execute_script("mobile: swipe", {"direction": "up"})
+    pytest.fail(f"Missing Settings row {labels!r}")
+
+
+def enable_keyboard(driver: WebDriver) -> None:
+    driver.activate_app(SETTINGS)
+    driver.update_settings({"defaultActiveApplication": SETTINGS})
+    settings_row(driver, "General").click()
+    settings_row(driver, "Keyboard").click()
+    element(driver, "Keyboards").click()
+    settings_row(
+        driver, "Add New Keyboard…", "Add New Keyboard...", "Add New Keyboard"
+    ).click()
+    keyboard_setting(driver).click()
+    keyboard_setting(driver).click()
+    switch = wait(driver).until(
+        lambda _: next(
+            iter(
+                visible(
+                    driver,
+                    AppiumBy.IOS_PREDICATE,
+                    'type == "XCUIElementTypeSwitch" AND label == "Allow Full Access"',
+                )
+            ),
+            False,
+        ),
+        message="Missing Allow Full Access switch for TinyPY",
+    )
+    if switch.get_attribute("value") != "1":
+        switch.click()
+        element(driver, "Allow").click()
+        wait(driver).until(
+            lambda _: element(driver, "Allow Full Access").get_attribute("value") == "1"
+        )
+
+
+def open_editor(driver: WebDriver, simulator: Simulator) -> None:
+    driver.activate_app(simulator.bundle_id)
+    driver.update_settings({"defaultActiveApplication": simulator.bundle_id})
+    query = urlencode({"id": str(uuid4()), "text": ""})
+    driver.execute_script(
+        "mobile: deepLink",
+        {"url": f"fcitx://clipboard/edit?{query}", "bundleId": simulator.bundle_id},
+    )
+    element(driver, HOST_FIELD, seconds=60).click()
+    for _ in range(4):
+        match = wait(driver, 15).until(
+            lambda _: by_id(driver, f"{KEY_PREFIX}p") or by_id(driver, NEXT_KEYBOARD),
+            message="No software keyboard switcher or TinyPY keyboard was visible",
+        )[0]
+        if match.get_attribute("name") == f"{KEY_PREFIX}p":
+            return
+        match.click()
+        if by_id(driver, f"{KEY_PREFIX}p"):
+            return
+    pytest.fail("The system keyboard switcher never selected the TinyPY keyboard")
+
+
+def tap_points(driver: WebDriver, points: list[tuple[int, int]]) -> None:
+    actions = ActionBuilder(
+        driver, mouse=PointerInput(interaction.POINTER_TOUCH, "touch"), duration=0
+    )
+    for horizontal, vertical in points:
+        actions.pointer_action.move_to_location(horizontal, vertical)
+        actions.pointer_action.pointer_down()
+        actions.pointer_action.pause(0.06)
+        actions.pointer_action.release()
+        actions.pointer_action.pause(0.09)
+    actions.perform()
+
+
+def center(item: WebElement) -> tuple[int, int]:
+    rect = item.rect
+    return round(rect["x"] + rect["width"] / 2), round(rect["y"] + rect["height"] / 2)
+
+
+def tap(item: WebElement) -> None:
+    tap_points(item.parent, [center(item)])
+
+
+def candidates(driver: WebDriver) -> list[WebElement]:
+    return visible(
+        driver, AppiumBy.IOS_PREDICATE, f'name BEGINSWITH "{CANDIDATE_PREFIX}"'
+    )
+
+
+def candidate(driver: WebDriver, text: str) -> WebElement | None:
+    return next(
+        (item for item in candidates(driver) if item.get_attribute("label") == text),
+        None,
+    )
+
+
+def first_candidate(driver: WebDriver) -> WebElement:
+    return element(driver, f"{CANDIDATE_PREFIX}0", seconds=60)
+
+
+def advance_candidate_page(driver: WebDriver) -> bool:
+    next_page = element(driver, NEXT_PAGE)
+    availability = next_page.get_attribute("value")
+    if availability == "end":
+        return False
+    assert availability == "more", f"Unknown candidate page state: {availability!r}"
+    previous = [item.get_attribute("label") for item in candidates(driver)]
+    tap(next_page)
+    wait(driver, 5).until(
+        lambda _: (
+            [item.get_attribute("label") for item in candidates(driver)] != previous
+        ),
+        message="Candidate page did not change",
+    )
+    return True
+
+
+def pick_from_pages(driver: WebDriver, text: str) -> None:
+    first_candidate(driver)
+    match = candidate(driver, text)
+    if match is not None:
+        tap(match)
+        return
+    tap(element(driver, EXPAND))
+    for page_index in range(12):
+        match = candidate(driver, text)
+        if match is not None:
+            tap(match)
+            return
+        if page_index == 11 or not advance_candidate_page(driver):
+            break
+    pytest.fail(f"Missing {text!r} in first 12 candidate pages")
+
+
+def editor_value(driver: WebDriver) -> str:
+    return element(driver, HOST_FIELD).get_attribute("value") or ""
+
+
+def is_composing(driver: WebDriver) -> bool:
+    return any(
+        item.get_attribute("value") == "composing" for item in by_id(driver, EXPAND)
+    )
+
+
+def expect_commit(driver: WebDriver, expected: str) -> None:
+    wait(driver).until(
+        lambda _: editor_value(driver) == expected and not is_composing(driver),
+        message=f"TinyPY did not finish committing the expected text ({len(expected)} characters)",
+    )
+
+
+def expect_hidden_apple(driver: WebDriver, *, all_pages: bool = False) -> None:
+    first_candidate(driver)
+    tap(element(driver, EXPAND))
+    element(driver, NEXT_PAGE)
+    wait(driver).until(
+        lambda _: (
+            is_composing(driver)
+            and bool(by_id(driver, f"{CANDIDATE_PREFIX}0"))
+            and candidate(driver, APPLE) is None
+        ),
+        message=f"{APPLE!r} is still on the visible candidate page, or no candidates remain",
+    )
+    if all_pages:
+        for _ in range(60):
+            if not advance_candidate_page(driver):
+                break
+            assert candidate(driver, APPLE) is None, (
+                f"{APPLE!r} resurfaced on a later page"
+            )
+        else:
+            pytest.fail(
+                "Candidate scan exceeded 60 page advances without reaching the end"
+            )
+    tap(element(driver, EXPAND))
+    element(driver, f"{KEY_PREFIX}p")
+
+
+def clear_composition(driver: WebDriver, committed: str) -> None:
+    for _ in APPLE_PINYIN:
+        if not is_composing(driver):
+            break
+        tap(element(driver, BACKSPACE))
+    expect_commit(driver, committed)
+
+
+def screenshot(simulator: Simulator, artifacts: Path, name: str) -> None:
+    simctl("io", simulator.udid, "screenshot", str(artifacts / f"{name}.png"))
+
+
+@pytest.fixture
+def artifacts() -> Path:
+    folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy")).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+@pytest.fixture
+def session(artifacts: Path) -> Generator[tuple[Simulator, WebDriver], None, None]:
+    app = os.environ.get("TINYPY_SIMULATOR_APP")
+    if not app:
+        pytest.skip("TINYPY_SIMULATOR_APP is not set")
+    with (
+        boot_simulator(Path(app).resolve(), artifacts) as simulator,
+        appium_server(artifacts) as server,
+    ):
+        options = XCUITestOptions()
+        options.platform_name = "iOS"
+        options.automation_name = "XCUITest"
+        options.device_name = DEVICE_NAME
+        options.set_capability("udid", simulator.udid)
+        options.set_capability("bundleId", simulator.bundle_id)
+        options.set_capability("autoLaunch", False)
+        options.set_capability("noReset", True)
+        options.set_capability("language", "en")
+        options.set_capability("locale", "en_US")
+        options.set_capability("forceSimulatorSoftwareKeyboardPresence", True)
+        options.set_capability("waitForIdleTimeout", 1)
+        options.set_capability("showXcodeLog", True)
+        driver = None
+        try:
+            driver = webdriver.Remote(server, options=options)
+            yield simulator, driver
+        finally:
+            with suppress(Exception):
+                screenshot(simulator, artifacts, "last-screen")
+            if driver is not None:
+                with suppress(Exception):
+                    (artifacts / "last-source.xml").write_text(
+                        driver.page_source, encoding="utf-8"
+                    )
+                driver.quit()
+
+
+def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
+    simulator, driver = session
+    enable_keyboard(driver)
+    open_editor(driver, simulator)
+    expect_commit(driver, "")
+    letters = set("".join((APPLE_PINYIN, *WORKLOAD)))
+    key_centers = {
+        letter: center(element(driver, f"{KEY_PREFIX}{letter}"))
+        for letter in sorted(letters)
+    }
+    screenshot(simulator, artifacts, "00-tinypy-active")
+    memory = {
+        "simulator_udid": simulator.udid,
+        "runtime": simulator.runtime,
+        "keyboard_bundle_id": simulator.extension_id,
+        "budget_bytes": FOOTPRINT_BUDGET,
+    }
+
+    def save_memory() -> None:
+        (artifacts / "memory.json").write_text(
+            json.dumps(memory, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def type_pinyin(pinyin: str) -> None:
+        tap_points(driver, [key_centers[letter] for letter in pinyin])
+
+    def measure(phase: str) -> None:
+        try:
+            memory[phase] = simulator.memory(artifacts, phase)
+        except (AssertionError, OSError) as error:
+            memory[phase] = {"error": str(error)}
+        save_memory()
+
+    measure("cold")
+
+    type_pinyin(APPLE_PINYIN)
+    apple = wait(driver, 60).until(
+        lambda _: candidate(driver, APPLE), message="Missing 苹果 for pingguo"
+    )
+    gloss = apple.get_attribute("value") or ""
+    assert "apple" in gloss.casefold(), (
+        f"Expected an apple gloss on {APPLE!r}, got {gloss!r}"
+    )
+    screenshot(simulator, artifacts, "01-gloss")
+    tap(apple)
+    expect_commit(driver, APPLE)
+    screenshot(simulator, artifacts, "02-commit")
+
+    type_pinyin(APPLE_PINYIN)
+    apple = wait(driver).until(lambda _: candidate(driver, APPLE))
+    driver.execute_script(
+        "mobile: touchAndHold", {"elementId": apple.id, "duration": 0.9}
+    )
+    delete_word = element(driver, DELETE_WORD_LABEL)
+    screenshot(simulator, artifacts, "03a-delete-menu")
+    delete_word.click()
+    expect_hidden_apple(driver)
+    screenshot(simulator, artifacts, "03b-deleted")
+    clear_composition(driver, APPLE)
+    type_pinyin(APPLE_PINYIN)
+    expect_hidden_apple(driver, all_pages=True)
+    screenshot(simulator, artifacts, "03c-retyped-still-hidden")
+    clear_composition(driver, APPLE)
+
+    committed = APPLE
+    for attempt in range(2):
+        for pinyin, character in (("ping", "苹"), ("guo", "果")):
+            type_pinyin(pinyin)
+            pick_from_pages(driver, character)
+            committed += character
+            expect_commit(driver, committed)
+        if attempt == 0:
+            type_pinyin(APPLE_PINYIN)
+            expect_hidden_apple(driver)
+            clear_composition(driver, committed)
+    type_pinyin(APPLE_PINYIN)
+    apple = wait(driver).until(
+        lambda _: candidate(driver, APPLE), message="苹果 did not recover"
+    )
+    screenshot(simulator, artifacts, "04-recovered")
+    tap(apple)
+    committed += APPLE
+    expect_commit(driver, committed)
+    measure("start")
+
+    workload = ""
+    han_count = pinyin_count = commits = 0
+    while han_count < MIN_HAN:
+        pinyin = WORKLOAD[commits % len(WORKLOAD)]
+        type_pinyin(pinyin)
+        top = first_candidate(driver)
+        text = top.get_attribute("label") or ""
+        added = len(HAN.findall(text))
+        assert added, f"Expected a Chinese first candidate for {pinyin!r}; got {text!r}"
+        tap(top)
+        workload += text
+        commits += 1
+        han_count += added
+        pinyin_count += len(pinyin)
+        expect_commit(driver, committed + workload)
+    element(driver, f"{KEY_PREFIX}p")
+    screenshot(simulator, artifacts, "05-after-300-hanzi")
+    memory.update(committed_han=han_count, pinyin_keys=pinyin_count, commits=commits)
+    measure("end")
+    for phase in ("cold", "start", "end"):
+        sample = memory[phase]
+        assert "error" not in sample, f"{phase}: {sample.get('error')}"
+        assert sample["physical_footprint_bytes"] <= FOOTPRINT_BUDGET, (
+            f"{phase}: {sample['physical_footprint_mib']} MiB exceeds the 60 MiB budget"
+        )
+    assert len({memory[phase]["pid"] for phase in ("cold", "start", "end")}) == 1, (
+        "Keyboard extension restarted"
+    )

@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Assemble the TinyPY config pack for an iOS RIME keyboard (仓输入法 / Hamster).
+
+Inputs:
+    --win       TinyPY-Windows-2.0.4.zip -> rime-ice/ (Windows path)
+    --rime-ice  checked-out rime-ice tree (Linux/CI path)
+    --src       source root containing rime-config/, or rime-config/ itself
+Output:
+    <out>/TinyPY-iOS-<ver>/            the RIME user directory, ready to deploy
+    <out>/TinyPY-iOS-<ver>.zip         same files, no root folder (what 仓 expects on import)
+
+Differences from the Windows layout:
+    - weasel.custom.yaml (Windows candidate-window look) is left out
+    - data/english_gloss.tsv is replaced by data/english_gloss.bkt (bucketed, read on demand)
+    - lua/english_hints.lua is the low-memory version from ../lua/
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import zipfile
+from pathlib import Path
+
+import build_gloss_buckets
+
+HERE = Path(__file__).resolve().parent
+SKIP_ICE = {"README.md", "LICENSE", ".gitignore", "AGENTS.md"}
+TEXT_SUFFIXES = {".yaml", ".txt", ".lua", ".json", ".tsv"}
+RIME_ICE_COMMIT = "927e1cf1d3eeb9bf4be85e3f684dba4dd485b6f6"
+
+
+def copy_tree(src: Path, root: Path) -> int:
+    git = ["git", "-C", str(src)]
+    commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    if commit != RIME_ICE_COMMIT:
+        raise SystemExit(f"expected rime-ice {RIME_ICE_COMMIT}, got {commit}")
+    paths = subprocess.check_output([
+        *git, "ls-files", "-z", "--", ":(glob)*.yaml", "custom_phrase.txt",
+        "cn_dicts", "en_dicts", "lua", "opencc",
+    ]).decode("utf-8").split("\0")
+    files = [Path(path) for path in paths if path and Path(path).name != "weasel.custom.yaml"]
+    for rel in files:
+        dst = root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src / rel, dst)
+    return len(files)
+
+
+def copy_zip(src: Path, root: Path) -> int:
+    n_ice = 0
+    target_root = root.resolve()
+    with zipfile.ZipFile(src) as z:
+        for info in z.infolist():
+            if info.is_dir() or not info.filename.startswith("rime-ice/"):
+                continue
+            rel = info.filename[len("rime-ice/"):]
+            if not rel or rel in SKIP_ICE or rel.startswith(".github/") or Path(rel).name == "weasel.custom.yaml":
+                continue
+            dst = root / rel
+            if target_root not in dst.resolve().parents:
+                raise SystemExit(f"unsafe path in zip: {info.filename}")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(info) as fsrc, dst.open("wb") as fdst:
+                shutil.copyfileobj(fsrc, fdst)
+            n_ice += 1
+    return n_ice
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--win", type=Path, help="TinyPY Windows zip containing rime-ice/")
+    source.add_argument("--rime-ice", type=Path, help="checked-out rime-ice directory")
+    ap.add_argument("--src", required=True, type=Path)
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--version", default="2.0.4")
+    ap.add_argument("--gloss-max-len", type=int, default=14)
+    a = ap.parse_args()
+
+    name = f"TinyPY-iOS-{a.version}"
+    root = a.out / name
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+
+    n_ice = copy_zip(a.win, root) if a.win else copy_tree(a.rime_ice, root)
+
+    cfg = a.src / "rime-config" if (a.src / "rime-config").is_dir() else a.src
+    if not (cfg / "custom" / "default.custom.yaml").is_file():
+        raise SystemExit(f"rime-config not found under {a.src}")
+    # 2. shared custom config (no weasel.custom.yaml)
+    for f in ("default.custom.yaml", "rime_ice.custom.yaml", "personal_symbols.txt"):
+        shutil.copy2(cfg / "custom" / f, root / f)
+    # 3. Lua: originals, then the low-memory english_hints.lua on top
+    (root / "lua").mkdir(exist_ok=True)
+    for f in sorted((cfg / "lua").glob("*.lua")):
+        shutil.copy2(f, root / "lua" / f.name)
+    for f in sorted((HERE.parent / "lua").glob("*.lua")):
+        shutil.copy2(f, root / "lua" / f.name)
+    # 4. gloss table as buckets
+    (root / "data").mkdir(exist_ok=True)
+    stats = build_gloss_buckets.build(cfg / "data" / "english_gloss.tsv", root / "data" / "english_gloss.bkt")
+
+    # 4b. phone candidate bar is one horizontal line: keep glosses short (Android's shell
+    #     trims to the first sense / 14 characters; the shared default of 36 suits desktop)
+    custom = root / "rime_ice.custom.yaml"
+    text = custom.read_text(encoding="utf-8")
+    if "    max_len: 36" not in text:
+        raise SystemExit("english_hints/max_len: 36 not found in rime_ice.custom.yaml")
+    custom.write_text(text.replace("    max_len: 36", f"    max_len: {a.gloss_max_len}"), encoding="utf-8", newline="")
+
+    # 4c. LF line endings everywhere (the Windows package ships CRLF; Android's copy is LF)
+    n_lf = 0
+    for p in root.rglob("*"):
+        if p.is_file() and p.suffix.lower() in TEXT_SUFFIXES:
+            data = p.read_bytes()
+            if b"\r\n" in data:
+                p.write_bytes(data.replace(b"\r\n", b"\n"))
+                n_lf += 1
+
+    # 5. zip without a root folder
+    zpath = a.out / f"{name}.zip"
+    files = sorted(p for p in root.rglob("*") if p.is_file())
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for p in files:
+            z.write(p, p.relative_to(root).as_posix())
+    sha = hashlib.sha256(zpath.read_bytes()).hexdigest()
+    (a.out / f"{name}.zip.sha256").write_text(f"{sha}  {zpath.name}\n", encoding="utf-8")
+
+    print(json.dumps({
+        "pack": str(zpath), "zip_bytes": zpath.stat().st_size, "sha256": sha,
+        "files": len(files), "unpacked_bytes": sum(p.stat().st_size for p in files),
+        "rime_ice_files": n_ice, "converted_to_lf": n_lf, "gloss_max_len": a.gloss_max_len, "gloss": stats,
+    }, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

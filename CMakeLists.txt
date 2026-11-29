@@ -25,7 +25,8 @@ execute_process(
     COMMAND_ERROR_IS_FATAL ANY
 )
 
-set(BUNDLE_IDENTIFIER "org.fcitx.Fcitx5")
+set(BUNDLE_IDENTIFIER "app.tinypy.ios" CACHE STRING "Application bundle identifier")
+set(APP_GROUP_IDENTIFIER "group.app.tinypy.ios" CACHE STRING "Application group identifier")
 set(BUNDLE_NAME "Fcitx5")
 
 list(PREPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
@@ -89,10 +90,18 @@ add_subdirectory(iosnotifications)
 add_subdirectory(uipanel)
 add_subdirectory(ipc)
 
+option(TINYPY_ONLY_RIME "Build only the RIME keyboard extension" ON)
 option(CHINESE_ADDONS "" ON)
 option(HALLELUJAH "" ON)
 option(MOZC "" ON)
 option(RIME "" ON)
+
+if (TINYPY_ONLY_RIME)
+    set(CHINESE_ADDONS OFF)
+    set(HALLELUJAH OFF)
+    set(MOZC OFF)
+    set(RIME ON)
+endif()
 
 function(copy_to bundle cmd file relative_path)
     if ("${bundle}" STREQUAL "app")

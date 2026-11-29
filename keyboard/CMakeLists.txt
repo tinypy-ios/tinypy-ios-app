@@ -14,6 +14,10 @@ function(add_keyboard_extension keyboard language targets)
     # NSExtensionPrincipalClass is extension.KeyboardViewController for Ninja generator,
     # and keyboard.KeyboardViewController for Xcode generator.
     set(extension "${keyboard}Extension")
+    set(keyboard_display_name "${keyboard}")
+    if (ARGC GREATER 3)
+        set(keyboard_display_name "${ARGV3}")
+    endif()
     add_executable(${extension} MACOSX_BUNDLE
         "${PROJECT_SOURCE_DIR}/keyboard/KeyboardViewController.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/UndoRedo.swift"

@@ -1,6 +1,9 @@
 import SwiftUI
 import SwiftUtil
+import UIKit
 import UIPanel
+
+let candidateCommentFontSize: CGFloat = 11
 
 struct CandidateAction: Codable, Identifiable {
   let id: Int32
@@ -16,18 +19,45 @@ func getHighlightBackground(_ colorScheme: ColorScheme) -> Color {
 
 struct CandidateView: View {
   @Environment(\.colorScheme) var colorScheme
-  let text: String
+  let candidate: CandidateEntry
   let inputContext: String
+  let revision: UInt64
   let index: Int
   let highlighted: Int
+  let height: CGFloat
   @State private var isPressed = false
 
+  @ViewBuilder
+  private var label: some View {
+    if candidate.comment.isEmpty {
+      Text(candidate.text).font(.system(size: candidateFontSize))
+        .padding(.vertical, candidateVerticalPadding)
+    } else {
+      let glossSize = min(candidateCommentFontSize, max(1, height / 3))
+      let glossLineHeight = UIFont.systemFont(ofSize: glossSize).lineHeight
+      let mainLineHeight = UIFont.systemFont(ofSize: candidateFontSize).lineHeight
+      let mainSize = min(
+        candidateFontSize, max(1, candidateFontSize * (height - glossLineHeight) / mainLineHeight))
+
+      VStack(spacing: 0) {
+        Text(candidate.text).font(.system(size: mainSize))
+        Text(candidate.comment).font(.system(size: glossSize))
+          .foregroundStyle(candidateGlossColor(colorScheme))
+      }
+      .lineLimit(1)
+      .frame(height: height)
+    }
+  }
+
   var body: some View {
-    Text(text).font(.system(size: candidateFontSize))
-      .padding([.leading, .trailing], candidateHorizontalPadding)
-      .padding([.top, .bottom], candidateVerticalPadding)
+    label.padding(.horizontal, candidateHorizontalPadding)
       .background(index == highlighted || isPressed ? getHighlightBackground(colorScheme) : .clear)
       .cornerRadius(keyCornerRadius)
+      .contentShape(Rectangle())
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(Text(verbatim: candidate.text))
+      .accessibilityValue(Text(verbatim: candidate.comment))
+      .accessibilityIdentifier("TinyPYCandidate-\(index)")
       .onTapGesture {
         selectCandidate(inputContext, Int32(index))
       }.onContextMenu(
@@ -36,11 +66,12 @@ struct CandidateView: View {
         },
         {
           let actions = deserialize(
-            [CandidateAction].self, String(getCandidateActions(inputContext, Int32(index))))
+            [CandidateAction].self,
+            String(getCandidateActions(inputContext, revision, Int32(index))))
           return actions.map { action in
             MenuItem(
               text: action.text,
-              action: { activateCandidateAction(inputContext, Int32(index), action.id) })
+              action: { activateCandidateAction(inputContext, revision, Int32(index), action.id) })
           }
         })
   }

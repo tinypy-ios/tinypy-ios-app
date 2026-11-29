@@ -1,0 +1,60 @@
+# RimeInput 跨平台共享全局配置（Windows 小狼毫 / Android Fcitx5-Rime / macOS / iOS / Linux 通用）
+patch:
+  schema_list:
+    - schema: rime_ice
+
+  menu/page_size: 5
+
+  switcher/save_options:
+    - ascii_punct
+    - traditionalization
+    - emoji
+    - full_shape
+    - hide_english_hints
+    - hide_english_pos
+    - search_single_char
+
+  # 单击左/右 Shift 切中英文，Shift+其他键组合绝不误切；CapsLock 保持原生大写锁定
+  ascii_composer:
+    good_old_caps_lock: true
+    switch_key:
+      Caps_Lock: clear
+      Shift_L: commit_code
+      Shift_R: commit_code
+      Control_L: noop
+      Control_R: noop
+
+  # 对齐原 TinyPY Windows 中文标点习惯
+  punctuator/half_shape:
+    ',' : '，'
+    '.' : '。'
+    '<' : '《'
+    '>' : '》'
+    '/' : '/'
+    '?' : '？'
+    ';' : '；'
+    ':' : '：'
+    '''' : { pair: [ '‘', '’' ] }
+    '"' : { pair: [ '“', '”' ] }
+    '\' : '、'
+    '|' : '|'
+    '`' : '·'
+    '~' : '~'
+    '!' : '！'
+    '@' : '@'
+    '#' : '#'
+    '%' : '%'
+    '$' : '￥'
+    '^' : '…'
+    '&' : '&'
+    '*' : '*'
+    '(' : '（'
+    ')' : '）'
+    '-' : '-'
+    '_' : '—'
+    '+' : '+'
+    '=' : '='
+    '[' : '【'
+    ']' : '】'
+    '{' : '「'
+    '}' : '」'

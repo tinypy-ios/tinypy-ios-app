@@ -20,7 +20,7 @@ struct AboutView: View {
     GeometryReader { geometry in
       let isPortrait = geometry.size.height > geometry.size.width
       let texts = VStack(spacing: 8) {
-        Text(String("Fcitx5 iOS"))  // no i18n by design
+        Text(verbatim: "TinyPY")
           .font(.system(size: 32))
 
         if appGroupAvailable {
@@ -46,6 +46,10 @@ struct AboutView: View {
         urlButton(
           NSLocalizedString("3rd-party source code", comment: ""),
           sourceRepo + "/blob/master/CREDITS.md")
+
+        Text(verbatim: "fcitx5-ios · librime · rime-ice · TinyPY")
+          .font(.footnote)
+          .multilineTextAlignment(.center)
       }.font(.system(size: 24))
 
       if let uiImage = UIImage(contentsOfFile: Bundle.main.bundlePath + "/AppIcon76x76@2x~ipad.png")
@@ -53,6 +57,7 @@ struct AboutView: View {
         let image = Image(uiImage: uiImage)
           .resizable()
           .frame(width: 152, height: 152)
+          .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
         if isPortrait {
           VStack(alignment: .center) {
             image

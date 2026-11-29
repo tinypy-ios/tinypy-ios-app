@@ -1,0 +1,301 @@
+-- RimeInput 共享英文释义提示过滤器（跨 Windows 小狼毫 / Android Fcitx5-Rime / macOS / iOS / Linux）
+-- 依赖 rime_ice 的 translator/spelling_hints + translator/keep_comments: true。
+-- 挂载位置：紧跟在 corrector.lua 之后。
+--
+-- 设计原则（对齐原 TinyPY 习惯并结合 RIME 2.0 精确读音）：
+-- 1. 仅在开启 `english_hints` 开关时才按需加载词表，关闭时零内存占用且清空原始拼音注释；
+-- 2. 分层显示：多字词（>=2字）由 librime 精确词典读音直接查表（支持简拼/半拼，不再中途闪烁消失）；
+--    单字默认仍须完整拼音（`strict_single_char_full_pinyin: true`），避免单字母起手闪烁与多音字歧义；
+-- 3. 保留 corrector.lua 产出的错音/错字提示（含声调或汉字，不匹配纯 ASCII 拼音）；
+-- 4. 支持 `english_show_pos` 开关控制是否显示词性（n. / v. / adj. 等）；
+-- 5. 保留「一朵/一束 + 花 -> flower」强搭配消歧规则。
+
+local M = {}
+
+local cache = {
+    loaded = false,
+    path = nil,
+    with_pos = {},
+    plain = {},
+}
+
+local function utf8_char_count(s)
+    local n = 0
+    local i = 1
+    local len = #s
+    while i <= len do
+        local b = string.byte(s, i)
+        if b < 0x80 then
+            i = i + 1
+        elseif b < 0xE0 then
+            i = i + 2
+        elseif b < 0xF0 then
+            i = i + 3
+        else
+            i = i + 4
+        end
+        n = n + 1
+    end
+    return n
+end
+
+local function normalize_reading(raw, delimiter)
+    if not raw or raw == "" then return nil end
+    local s = raw
+    if delimiter and delimiter ~= "" and delimiter ~= " " then
+        s = s:gsub(delimiter, " ")
+    end
+    s = s:gsub("'", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    if s == "" or not s:match("^[a-z ]+$") then
+        return nil
+    end
+    return s
+end
+
+local function resolve_data_path(env)
+    local sep = "/"
+    if rime_api and rime_api.get_distribution_code_name then
+        local ok, dist = pcall(rime_api.get_distribution_code_name)
+        if ok and type(dist) == "string" and dist:lower():match("weasel") then
+            sep = "\\"
+        end
+    end
+    local candidates = {}
+    if env and env.data_path and env.data_path ~= "" then
+        table.insert(candidates, env.data_path)
+    end
+    if rime_api and rime_api.get_user_data_dir then
+        local ok, dir = pcall(rime_api.get_user_data_dir)
+        if ok and type(dir) == "string" and dir ~= "" then
+            local p = (dir .. "/data/english_gloss.tsv"):gsub("/", sep)
+            table.insert(candidates, p)
+        end
+    end
+    if rime_api and rime_api.get_shared_data_dir then
+        local ok, dir = pcall(rime_api.get_shared_data_dir)
+        if ok and type(dir) == "string" and dir ~= "" then
+            local p = (dir .. "/data/english_gloss.tsv"):gsub("/", sep)
+            table.insert(candidates, p)
+        end
+    end
+    for _, p in ipairs(candidates) do
+        local f = io.open(p, "r")
+        if f then
+            f:close()
+            return p
+        end
+    end
+    return nil
+end
+
+local function ensure_loaded(env)
+    if cache.loaded then return true end
+    local path = resolve_data_path(env)
+    if not path then return false end
+    local fh = io.open(path, "r")
+    if not fh then return false end
+
+    local header = fh:read("*l")
+    if not header or not header:match("^# RimeInput%-English%-v1") then
+        fh:close()
+        return false
+    end
+
+    local with_pos = {}
+    local plain = {}
+    for line in fh:lines() do
+        line = line:gsub("\r$", "")
+        if line ~= "" and line:sub(1, 1) ~= "#" then
+            local w, r, wp, pl = line:match("^([^\t]+)\t([^\t]+)\t([^\t]*)\t([^\t]*)$")
+            if w and r then
+                local k = w .. "\t" .. r
+                if wp and wp ~= "" then with_pos[k] = wp end
+                if pl and pl ~= "" then plain[k] = pl end
+            end
+        end
+    end
+    fh:close()
+
+    cache.with_pos = with_pos
+    cache.plain = plain
+    cache.path = path
+    cache.loaded = true
+    return true
+end
+
+local function count_syllables(reading)
+    local n = 0
+    for _ in reading:gmatch("[a-z]+") do
+        n = n + 1
+    end
+    return n
+end
+
+local function extract_compact_preedit(cand, ctx)
+    local pre = cand.preedit
+    if (not pre or pre == "") and ctx and ctx.input and cand.start and cand._end then
+        pre = ctx.input:sub(cand.start + 1, cand._end)
+    end
+    if not pre or pre == "" then return "" end
+    return pre:lower():gsub("[%s']", "")
+end
+
+local function matches_full_preedit(cand, reading, ctx)
+    local compact_pre = extract_compact_preedit(cand, ctx)
+    if compact_pre == "" then return false end
+    local compact_read = reading:gsub(" ", "")
+    return compact_pre == compact_read
+end
+
+local function apply_context_disambiguation(word, reading, gloss, show_pos, committed_text)
+    if word == "花" and reading == "hua" and committed_text and committed_text ~= "" then
+        if committed_text:sub(-3) == "朵" or committed_text:sub(-3) == "束" then
+            return show_pos and "n. flower" or "flower"
+        end
+    end
+    return gloss
+end
+
+local function compact_gloss(gloss, max_len)
+    if not gloss or gloss == "" or not max_len or max_len <= 0 or #gloss <= max_len then
+        return gloss
+    end
+    local cleaned_parts = {}
+    for part in (gloss .. " / "):gmatch("(.-) / ") do
+        local p = part:gsub("%s*%b()", ""):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+        if p ~= "" and not p:match("^[a-z]+%.$") then
+            table.insert(cleaned_parts, p)
+        end
+    end
+    local s = (#cleaned_parts > 0) and table.concat(cleaned_parts, " / ") or gloss
+    if #s <= max_len then
+        return s
+    end
+    if #cleaned_parts > 1 and #cleaned_parts[1] <= max_len then
+        return cleaned_parts[1]
+    end
+    local cut = s:sub(1, max_len - 1)
+    local space_pos = cut:match("^.*()%s")
+    if space_pos and space_pos >= math.floor(max_len * 0.5) then
+        cut = cut:sub(1, space_pos - 1)
+    end
+    cut = cut:gsub("[%s/,;:]+$", "")
+    return cut .. "…"
+end
+
+function M.init(env)
+    local config = env.engine and env.engine.schema and env.engine.schema.config
+    env.delimiter = " "
+    env.strict_full_pinyin = false
+    env.strict_single_char_full_pinyin = true
+    env.max_len = 36
+    env.data_path = nil
+    if config then
+        local d = config:get_string("speller/delimiter")
+        if d and #d > 0 and d:sub(1, 1) ~= " " then
+            env.delimiter = d:sub(1, 1)
+        end
+        local strict = config:get_bool("english_hints/strict_full_pinyin")
+        if strict ~= nil then
+            env.strict_full_pinyin = strict
+        end
+        local strict_single = config:get_bool("english_hints/strict_single_char_full_pinyin")
+        if strict_single ~= nil then
+            env.strict_single_char_full_pinyin = strict_single
+        end
+        local ml = config:get_int("english_hints/max_len")
+        if ml and ml > 0 then
+            env.max_len = ml
+        end
+        local custom_path = config:get_string("english_hints/data_path")
+        if custom_path and custom_path ~= "" then
+            env.data_path = custom_path
+        end
+    end
+end
+
+local function read_android_override()
+    if not (rime_api and rime_api.get_user_data_dir) then
+        return nil
+    end
+    local ok, dir = pcall(rime_api.get_user_data_dir)
+    if not ok or type(dir) ~= "string" or dir == "" then
+        return nil
+    end
+    local fh = io.open(dir .. "/english_hints_override.txt", "r")
+    if not fh then
+        return nil
+    end
+    local content = fh:read("*l")
+    fh:close()
+    if content then
+        content = content:gsub("%s+", "")
+        if content == "1" then return true end
+        if content == "0" then return false end
+    end
+    return nil
+end
+
+function M.func(input, env)
+    local ctx = env.engine and env.engine.context
+    local override = read_android_override()
+    local enabled
+    if override ~= nil then
+        enabled = override
+    else
+        enabled = not (ctx and ctx:get_option("hide_english_hints"))
+    end
+    local show_pos = not (ctx and ctx:get_option("hide_english_pos"))
+    local committed = ""
+    if enabled and ctx and ctx.get_commit_text then
+        local ok, txt = pcall(function() return ctx:get_commit_text() end)
+        if ok and type(txt) == "string" then
+            committed = txt
+        end
+    end
+    if enabled then
+        ensure_loaded(env)
+    end
+
+    for cand in input:iter() do
+        local comment = cand.comment or ""
+        local reading = normalize_reading(comment, env.delimiter)
+        if reading then
+            local genuine = cand.get_genuine and cand:get_genuine() or cand
+            local new_comment = ""
+            if enabled and cache.loaded then
+                local text = cand.text or ""
+                local char_count = utf8_char_count(text)
+                if char_count == count_syllables(reading) then
+                    local need_full = env.strict_full_pinyin or (env.strict_single_char_full_pinyin and char_count == 1)
+                    local allow = false
+                    if need_full then
+                        allow = matches_full_preedit(cand, reading, ctx)
+                    else
+                        -- Multi-char word: require at least 2 input letters so a single starting keystroke never flashes glosses.
+                        local compact_pre = extract_compact_preedit(cand, ctx)
+                        allow = (#compact_pre >= 2)
+                    end
+                    if allow then
+                        local k = text .. "\t" .. reading
+                        local g = show_pos and cache.with_pos[k] or cache.plain[k]
+                        if g and g ~= "" then
+                            g = apply_context_disambiguation(text, reading, g, show_pos, committed)
+                            new_comment = compact_gloss(g, env.max_len)
+                        end
+                    end
+                end
+            end
+            genuine.comment = new_comment
+        end
+        yield(cand)
+    end
+end
+
+-- Helper exposed for offline unit testing
+M._cache = cache
+M._normalize_reading = normalize_reading
+M._utf8_char_count = utf8_char_count
+M._ensure_loaded = ensure_loaded
+
+return M

@@ -1,7 +1,7 @@
 from urllib.parse import quote, urlencode
 
 from appium.webdriver.webdriver import WebDriver
-from conftest import BUNDLE_ID
+from conftest import bundle_id
 from selenium.webdriver.support.ui import WebDriverWait
 from util.screen import find_element_by_id
 
@@ -20,7 +20,7 @@ def test_switch_open_clipboard_editor(driver: WebDriver, app: str) -> None:
         query = urlencode({"id": identity, "text": text}, quote_via=quote)
         driver.execute_script(
             "mobile: deepLink",
-            {"url": f"fcitx://clipboard/edit?{query}", "bundleId": BUNDLE_ID},
+            {"url": f"fcitx://clipboard/edit?{query}", "bundleId": bundle_id()},
         )
         WebDriverWait(driver, 10).until(
             lambda _, expected=text: (

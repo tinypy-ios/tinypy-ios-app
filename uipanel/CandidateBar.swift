@@ -36,8 +36,9 @@ struct CandidateBarView: View {
   let auxUp: String
   let preedit: String
   let caret: Int
-  let candidates: [String]
+  let candidates: [CandidateEntry]
   let inputContext: String
+  let revision: UInt64
   let highlighted: Int
   let rowItemCount: [Int]
   let tabActions: [CandidateAction]
@@ -78,7 +79,7 @@ struct CandidateBarView: View {
   private func loadMoreCandidates(_ start: Int, _ count: Int) {
     if pendingScroll < start {
       pendingScroll = start
-      scroll(inputContext, Int32(start), Int32(count))
+      scroll(inputContext, revision, Int32(start), Int32(count))
     }
   }
 
@@ -127,12 +128,14 @@ struct CandidateBarView: View {
                         let index = rowItemCount.prefix(row).reduce(0, +) + col
                         if index < candidates.count {
                           CandidateView(
-                            text: candidates[index], inputContext: inputContext, index: index,
-                            highlighted: highlighted
+                            candidate: candidates[index], inputContext: inputContext,
+                            revision: revision, index: index, highlighted: highlighted,
+                            height: expandedCandidateHeight
                           )
                           .frame(minWidth: width / 8).frame(
                             height: expandedCandidateHeight
                           )
+                          .id(revision)
                         }
                       }
                     }.onAppear {
@@ -161,8 +164,9 @@ struct CandidateBarView: View {
               LazyHStack(spacing: candidateGap) {
                 ForEach(Array(candidates.enumerated()), id: \.offset) { index, candidate in
                   CandidateView(
-                    text: candidate, inputContext: inputContext, index: index,
-                    highlighted: highlighted
+                    candidate: candidate, inputContext: inputContext,
+                    revision: revision, index: index, highlighted: highlighted,
+                    height: barHeightExcludePreedit
                   ).onAppear {
                     if pendingScroll >= 0 && !scrollEnd
                       && index == candidates.count - candidateCountInRow
@@ -196,6 +200,9 @@ struct CandidateBarView: View {
         }.frame(width: barHeight * expandButtonRatio, height: barHeight).onTapGesture {
           expanded.toggle()
         }
+        .accessibilityLabel(expanded ? Text("收起候选") : Text("展开候选"))
+        .accessibilityValue(Text(verbatim: hasPreedit ? "composing" : ""))
+        .accessibilityIdentifier("TinyPYExpandCandidates")
 
         if expanded {
           VStack(alignment: .trailing, spacing: 0) {  // trailing for collapse button
@@ -253,6 +260,9 @@ struct CandidateBarView: View {
                 ),
                 disable: scrollDisabledState.down
               )
+              .accessibilityLabel(Text("下一页候选"))
+              .accessibilityValue(Text(verbatim: scrollDisabledState.down ? "end" : "more"))
+              .accessibilityIdentifier("TinyPYNextCandidates")
 
             BackspaceView(x: 0, y: 0, width: keyWidth, height: keyHeight)
 

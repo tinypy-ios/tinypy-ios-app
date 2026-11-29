@@ -19,6 +19,7 @@ target_include_directories(FcitxRuntime PRIVATE
     "${PROJECT_SOURCE_DIR}/fcitx5/src/modules/unicode"
     "${PROJECT_SOURCE_DIR}/fcitx5/src/modules/quickphrase"
 )
+target_compile_definitions(FcitxRuntime PRIVATE TINYPY_BUNDLE_ID="${BUNDLE_IDENTIFIER}")
 target_compile_options(FcitxRuntime PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:-fvisibility=default>"
 )

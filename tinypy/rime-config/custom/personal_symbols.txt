@@ -1,0 +1,43 @@
+# Rime table
+# coding: utf-8
+#@/db_name	personal_symbols.txt
+#@/db_type	tabledb
+#
+# RimeInput 个人快捷数学符号与常用 Emoji（继承自 TinyPY）
+
+÷	chu	1
+÷	chuyi	1
+×	cheng	1
+×	chengyi	1
++	jia	1
+−	jian	1
+=	dengyu	1
+≠	budengyu	1
+≈	yuedengyu	1
+±	zhengfu	1
+≤	xiaoyudengyu	1
+≥	dayudengyu	1
+√	genhao	1
+∞	wuxian	1
+π	yuanzhoulv	1
+²	pingfang	1
+³	lifang	1
+∑	qiuhe	1
+∫	jifen	1
+∠	jiaodu	1
+⊥	chuizhi	1
+∥	pingxing	1
+∵	yinwei	1
+∴	suoyi	1
+∈	shuyu	1
+∪	bingji	1
+∩	jiaoji	1
+∅	kongji	1
+%	baifenhao	1
+‰	qianfenhao	1
+≌	quandeng	1
+∽	xiangsi	1
+👌	ok	10
+👌	okay	10
+👍	zan	1
+❤️	ai	1

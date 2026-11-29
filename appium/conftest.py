@@ -1,11 +1,15 @@
 import json
 import os
+import platform
+import plistlib
 import shutil
 import subprocess
 import time
 import urllib.request
 from collections.abc import Generator
 from datetime import datetime
+from functools import cache
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,9 +19,17 @@ from appium.webdriver.webdriver import WebDriver
 from appium import webdriver
 
 APPIUM_SERVER = "http://127.0.0.1:4723"
-BUNDLE_ID = "org.fcitx.Fcitx5"
 DEVICE_NAME = os.environ.get("FCITX5_IOS_DEVICE", "iPhone 17")
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@cache
+def bundle_id() -> str:
+    simulator = "SIMULATORARM64" if platform.machine() == "arm64" else "SIMULATOR64"
+    default_build_dir = Path(project_root) / "build" / simulator
+    build_dir = Path(os.environ.get("TINYPY_BUILD_DIR", default_build_dir))
+    with (build_dir / "src/Fcitx5.app/Info.plist").open("rb") as plist:
+        return str(plistlib.load(plist)["CFBundleIdentifier"])
 
 
 def check_appium_server() -> bool:
@@ -93,7 +105,7 @@ def driver(appium_server: str, simulator_udid: str) -> Generator[WebDriver, None
     options.automation_name = "XCUITest"
     options.device_name = DEVICE_NAME
     options.set_capability("udid", simulator_udid)
-    options.set_capability("bundleId", BUNDLE_ID)
+    options.set_capability("bundleId", bundle_id())
     options.set_capability("autoLaunch", False)
 
     drv = webdriver.Remote(appium_server, options=options)
@@ -107,7 +119,7 @@ def app(
     driver: WebDriver,
     session_base_dir: str,
 ) -> Generator[str, None, None]:
-    """Keep Fcitx5 in foreground for a single test case."""
+    """Keep TinyPY in foreground for a single test case."""
     config_home = os.path.join(session_base_dir, request.node.name, "config")
     os.makedirs(config_home)
     data_home = os.path.join(session_base_dir, request.node.name, "data")
@@ -116,11 +128,11 @@ def app(
     profile_src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "profile")
     shutil.copy2(profile_src, os.path.join(config_home, "profile"))
 
-    driver.terminate_app(BUNDLE_ID)
+    driver.terminate_app(bundle_id())
     driver.execute_script(
         "mobile: launchApp",
         {
-            "bundleId": BUNDLE_ID,
+            "bundleId": bundle_id(),
             "arguments": [],
             "environment": {
                 "FCITX_CONFIG_HOME": config_home,
@@ -129,4 +141,4 @@ def app(
         },
     )
     yield config_home
-    driver.terminate_app(BUNDLE_ID)
+    driver.terminate_app(bundle_id())

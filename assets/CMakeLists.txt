@@ -1,3 +1,7 @@
+foreach(bundle app keyboard)
+    configure_file("${bundle}.entitlements.in" "${bundle}.entitlements" @ONLY)
+endforeach()
+
 # Icon
 add_custom_command(
     OUTPUT "${PROJECT_BINARY_DIR}/full-punc.png"
@@ -9,11 +13,11 @@ add_custom_command(
     COMMAND rsvg-convert "${CMAKE_CURRENT_SOURCE_DIR}/half-punc.svg" "-o" "${PROJECT_BINARY_DIR}/half-punc.png"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/half-punc.svg"
 )
-add_custom_target(png_images ALL
+add_custom_target(png_images
     DEPENDS "${PROJECT_BINARY_DIR}/full-punc.png" "${PROJECT_BINARY_DIR}/half-punc.png"
 )
 
-set(ICON_SOURCE "${PROJECT_SOURCE_DIR}/fcitx5/data/icon/scalable/apps/org.fcitx.Fcitx5.svg")
+set(ICON_SOURCE "${PROJECT_SOURCE_DIR}/tinypy/branding/tinypy-icon.svg")
 set(APPICON_SET "${PROJECT_SOURCE_DIR}/build/assets/AppIcon.appiconset")
 set(ACTOOL_OUT "${PROJECT_SOURCE_DIR}/build/assets/actool_out")
 
@@ -37,10 +41,11 @@ set(ICON_OUTPUTS
 
 add_custom_command(
     OUTPUT ${ICON_OUTPUTS}
-    COMMAND "${PROJECT_SOURCE_DIR}/scripts/generate-icons.sh"
+    COMMAND "${PROJECT_SOURCE_DIR}/scripts/generate-icons.sh" "${ICON_SOURCE}"
     DEPENDS "${ICON_SOURCE}" "${PROJECT_SOURCE_DIR}/scripts/generate-icons.sh"
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     COMMENT "Generating app icons"
+    VERBATIM
 )
 add_custom_target(generate_icons ALL
     DEPENDS ${ICON_OUTPUTS}

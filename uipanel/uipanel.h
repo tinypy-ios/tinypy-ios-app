@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addoninstance.h>
 #include <fcitx/addonmanager.h>
@@ -29,12 +30,18 @@ class UIPanel final : public VirtualKeyboardUserInterface {
     bool isVirtualKeyboardVisible() const override { return true; }
     void showVirtualKeyboard() override {}
     void hideVirtualKeyboard() override {}
-    void scroll(const std::string &inputContext, int start, int count);
+    void scroll(const std::string &inputContext, uint64_t revision, int start,
+                int count);
     void page(const std::string &inputContext, bool next);
+    std::shared_ptr<CandidateList>
+    candidateListForRevision(InputContext *inputContext,
+                             uint64_t revision) const;
 
   private:
     Instance *instance_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> eventHandler_;
+    uint64_t candidateRevision_ = 0;
+    std::weak_ptr<CandidateList> candidateSnapshot_;
 
     void updateStatusArea(InputContext &ic);
     void expand(InputContext &ic, const std::string &auxUp,

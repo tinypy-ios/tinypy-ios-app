@@ -1,0 +1,75 @@
+# Windows 小狼毫（Weasel 0.17.x）外观与行为配置
+# 继承原 TinyPY Windows 习惯：纵向候选、绿色英文释义 (#49A160 / 深色 #40C977)、
+# 切中英不闪浮窗、跟随系统深浅色模式、行内预编辑。
+patch:
+  show_notifications: false
+  global_ascii: false
+
+  style:
+    color_scheme: rimeinput_light
+    color_scheme_dark: rimeinput_dark
+    horizontal: false
+    inline_preedit: true
+    preedit_type: composition
+    font_face: "Microsoft YaHei UI, Segoe UI Emoji"
+    label_font_face: "Microsoft YaHei UI"
+    comment_font_face: "Microsoft YaHei UI"
+    font_point: 14
+    label_font_point: 13
+    comment_font_point: 12
+    label_format: "%s."
+    hover_type: none
+    paging_on_scroll: true
+    enhanced_position: true
+    display_tray_icon: true
+    layout:
+      align_type: center
+      corner_radius: 8
+      round_corner: 6
+      border_width: 1
+      margin_x: 10
+      margin_y: 8
+      spacing: 8
+      candidate_spacing: 6
+      hilite_spacing: 6
+      hilite_padding: 5
+      shadow_radius: 4
+      shadow_offset_x: 0
+      shadow_offset_y: 2
+
+  preset_color_schemes:
+    rimeinput_light:
+      name: "RimeInput 浅色（绿英文）"
+      color_format: rgba
+      back_color: 0xFFFFFFFF
+      border_color: 0xC8C8C8FF
+      shadow_color: 0x00000022
+      text_color: 0x202020FF
+      label_color: 0x9E9E9EFF
+      candidate_text_color: 0x202020FF
+      comment_text_color: 0x49A160FF
+      hilited_text_color: 0x1A73E8FF
+      hilited_back_color: 0xE8F0FEFF
+      hilited_candidate_back_color: 0xE8F0FEFF
+      hilited_candidate_text_color: 0x1A73E8FF
+      hilited_label_color: 0x1A73E8FF
+      hilited_comment_text_color: 0x49A160FF
+      hilited_mark_color: 0x1A73E8FF
+
+    rimeinput_dark:
+      name: "RimeInput 深色（绿英文）"
+      color_format: rgba
+      back_color: 0x2B2B2BFF
+      border_color: 0x4E4E4EFF
+      shadow_color: 0x00000055
+      text_color: 0xEBEBEBFF
+      label_color: 0x8A8A8EFF
+      candidate_text_color: 0xEBEBEBFF
+      comment_text_color: 0x40C977FF
+      hilited_text_color: 0x78B4FFFF
+      hilited_back_color: 0x3A485EFF
+      hilited_candidate_back_color: 0x3A485EFF
+      hilited_candidate_text_color: 0x78B4FFFF
+      hilited_label_color: 0x78B4FFFF
+      hilited_comment_text_color: 0x40C977FF
+      hilited_mark_color: 0x78B4FFFF

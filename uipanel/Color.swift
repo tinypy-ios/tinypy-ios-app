@@ -1,5 +1,12 @@
 import SwiftUI
 
+func candidateGlossColor(_ colorScheme: ColorScheme) -> Color {
+  if colorScheme == .dark {
+    return Color(.sRGB, red: 64 / 255.0, green: 201 / 255.0, blue: 119 / 255.0, opacity: 1)
+  }
+  return Color(.sRGB, red: 73 / 255.0, green: 161 / 255.0, blue: 96 / 255.0, opacity: 1)
+}
+
 extension Color {
   private func toRGBA() -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)? {
     let nativeColor = UIColor(self)

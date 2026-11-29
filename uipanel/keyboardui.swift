@@ -4,9 +4,19 @@ import SwiftUI
 import SwiftUtil
 import UIPanel
 
+public struct CandidateEntry: Sendable {
+  let text: String
+  let comment: String
+
+  public init(_ text: String, _ comment: String) {
+    self.text = text
+    self.comment = comment
+  }
+}
+
 public func setCandidatesAsync(
   _ program: String, _ inputContext: String, _ auxUp: String, _ preedit: String,
-  _ caret: Int32, _ candidates: [String],
+  _ caret: Int32, _ candidates: [CandidateEntry], _ revision: UInt64,
   _ highlighted: Int32, _ bulk: Bool, _ hasClientPreedit: Bool, _ tabActionsJSON: String,
   _ hasPrev: Bool, _ hasNext: Bool, _ endReached: Bool
 ) {
@@ -15,20 +25,21 @@ public func setCandidatesAsync(
       return
     }
     vm.setCandidates(
-      inputContext, auxUp, preedit, caret, candidates, highlighted, bulk,
+      inputContext, auxUp, preedit, caret, candidates, revision, highlighted, bulk,
       hasClientPreedit,
       deserialize([CandidateAction].self, tabActionsJSON), hasPrev, hasNext, endReached)
   }
 }
 
 public func scrollAsync(
-  _ program: String, _ inputContext: String, _ candidates: [String], _ end: Bool
+  _ program: String, _ inputContext: String, _ candidates: [CandidateEntry], _ revision: UInt64,
+  _ end: Bool
 ) {
   DispatchQueue.main.async {
     guard let client, client.isCurrentProgram(program), inputContextIsFocused(inputContext) else {
       return
     }
-    vm.scroll(candidates, end)
+    vm.scroll(inputContext, candidates, revision, end)
   }
 }
 

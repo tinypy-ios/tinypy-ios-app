@@ -58,6 +58,14 @@ InputContext *findInputContext(Instance *instance, std::string_view token) {
 
 } // namespace
 
+static KeyboardUI::CandidateEntry convertCandidate(Instance *instance,
+                                                   InputContext *inputContext,
+                                                   const CandidateWord &word) {
+    return KeyboardUI::CandidateEntry::init(
+        instance->outputFilter(inputContext, word.text()).toString(),
+        word.comment().toString());
+}
+
 UIPanel *ui;
 
 UIPanel::UIPanel(Instance *instance) : instance_(instance) {
@@ -80,7 +88,13 @@ void UIPanel::update(UserInterfaceComponent component,
                      InputContext *inputContext) {
     switch (component) {
     case UserInterfaceComponent::InputPanel: {
+        if (!inputContext->hasFocus()) {
+            break;
+        }
         const InputPanel &inputPanel = inputContext->inputPanel();
+        const auto &list = inputPanel.candidateList();
+        candidateSnapshot_ = list;
+        ++candidateRevision_;
         std::string auxUp, preedit;
         if (!inputPanel.empty()) {
             auxUp = instance_->outputFilter(inputContext, inputPanel.auxUp())
@@ -94,9 +108,9 @@ void UIPanel::update(UserInterfaceComponent component,
         auto caret = inputPanel.preedit().cursor();
         bool hasClientPreedit = !inputPanel.clientPreedit().empty();
         int size = 0;
-        auto candidates = swift::Array<swift::String>::init();
+        auto candidates = swift::Array<KeyboardUI::CandidateEntry>::init();
         int highlighted = -1;
-        if (const auto &list = inputPanel.candidateList()) {
+        if (list) {
             const auto &bulk = list->toBulk();
             if (bulk) {
                 return expand(*inputContext, auxUp, preedit, caret,
@@ -106,13 +120,12 @@ void UIPanel::update(UserInterfaceComponent component,
             for (int i = 0; i < size; i++) {
                 const auto &candidate = list->candidate(i);
                 candidates.append(
-                    instance_->outputFilter(inputContext, candidate.text())
-                        .toString());
+                    convertCandidate(instance_, inputContext, candidate));
             }
             highlighted = list->cursorIndex();
         }
         bool hasPrev = false, hasNext = false;
-        if (const auto &list = inputPanel.candidateList()) {
+        if (list) {
             if (auto *pageable = list->toPageable()) {
                 hasPrev = pageable->hasPrev();
                 hasNext = pageable->hasNext();
@@ -120,8 +133,8 @@ void UIPanel::update(UserInterfaceComponent component,
         }
         KeyboardUI::setCandidatesAsync(
             inputContext->program(), inputContextToken(*inputContext), auxUp,
-            preedit, caret, candidates, highlighted, false, hasClientPreedit,
-            "[]", hasPrev, hasNext, false);
+            preedit, caret, candidates, candidateRevision_, highlighted, false,
+            hasClientPreedit, "[]", hasPrev, hasNext, false);
         break;
     }
     case UserInterfaceComponent::StatusArea:
@@ -130,36 +143,27 @@ void UIPanel::update(UserInterfaceComponent component,
     }
 }
 
-swift::Array<swift::String> getBulkCandidates(Instance *instance,
-                                              InputContext &ic, int start,
-                                              int count,
-                                              bool *pEndReached = nullptr) {
-    auto candidates = swift::Array<swift::String>::init();
-    const auto &list = ic.inputPanel().candidateList();
-    if (!list) {
-        return candidates;
-    }
-    const auto &bulk = list->toBulk();
+static swift::Array<KeyboardUI::CandidateEntry>
+getBulkCandidates(Instance *instance, InputContext &ic, CandidateList &list,
+                  int start, int count, bool &endReached) {
+    auto candidates = swift::Array<KeyboardUI::CandidateEntry>::init();
+    const auto &bulk = list.toBulk();
     if (!bulk) {
         return candidates;
     }
     int size = bulk->totalSize();
     int end = size < 0 ? start + count : std::min(start + count, size);
-    bool endReached = size == end;
+    endReached = size == end;
 
     for (int i = start; i < end; ++i) {
         try {
             auto &candidate = bulk->candidateFromAll(i);
-            candidates.append(
-                instance->outputFilter(&ic, candidate.text()).toString());
+            candidates.append(convertCandidate(instance, &ic, candidate));
         } catch (const std::invalid_argument &e) {
             // size == -1 but actual limit is reached
             endReached = true;
             break;
         }
-    }
-    if (pEndReached) {
-        *pEndReached = endReached;
     }
     return candidates;
 }
@@ -187,23 +191,38 @@ void UIPanel::expand(InputContext &ic, const std::string &auxUp,
                      bool hasClientPreedit,
                      std::shared_ptr<CandidateList> list) {
     bool endReached = false;
-    auto candidates = getBulkCandidates(instance_, ic, 0, 72,
-                                        &endReached); // Vertically 2 screens.
+    auto candidates = getBulkCandidates(instance_, ic, *list, 0, 72,
+                                        endReached); // Vertically 2 screens.
     auto tabActions = serializeTabActions(list->toTabbed());
     KeyboardUI::setCandidatesAsync(
         ic.program(), inputContextToken(ic), auxUp, preedit, caret, candidates,
-        0, true, hasClientPreedit, tabActions, false, false, endReached);
+        candidateRevision_, 0, true, hasClientPreedit, tabActions, false, false,
+        endReached);
 }
 
-void UIPanel::scroll(const std::string &inputContext, int start, int count) {
+std::shared_ptr<CandidateList>
+UIPanel::candidateListForRevision(InputContext *inputContext,
+                                  uint64_t revision) const {
+    if (!inputContext || !inputContext->hasFocus() ||
+        revision != candidateRevision_) {
+        return {};
+    }
+    const auto &current = inputContext->inputPanel().candidateList();
+    auto snapshot = candidateSnapshot_.lock();
+    return snapshot == current ? snapshot : nullptr;
+}
+
+void UIPanel::scroll(const std::string &inputContext, uint64_t revision,
+                     int start, int count) {
     auto *ic = findInputContext(instance_, inputContext);
-    if (!ic) {
+    auto list = candidateListForRevision(ic, revision);
+    if (!list) {
         return;
     }
     bool endReached = false;
     auto candidates =
-        getBulkCandidates(instance_, *ic, start, count, &endReached);
-    KeyboardUI::scrollAsync(ic->program(), inputContext, candidates,
+        getBulkCandidates(instance_, *ic, *list, start, count, endReached);
+    KeyboardUI::scrollAsync(ic->program(), inputContext, candidates, revision,
                             endReached);
 }
 
@@ -261,9 +280,10 @@ bool inputContextIsFocused(const char *inputContext) {
     });
 }
 
-void scroll(const char *inputContext, int start, int count) {
+void scroll(const char *inputContext, uint64_t revision, int start, int count) {
     std::string token = inputContext;
-    dispatcher->schedule([=] { fcitx::ui->scroll(token, start, count); });
+    dispatcher->schedule(
+        [=] { fcitx::ui->scroll(token, revision, start, count); });
 }
 
 void page(const char *inputContext, bool next) {
@@ -271,16 +291,14 @@ void page(const char *inputContext, bool next) {
     dispatcher->schedule([=] { fcitx::ui->page(token, next); });
 }
 
-std::string getCandidateActions(const char *inputContext, int index) {
+std::string getCandidateActions(const char *inputContext, uint64_t revision,
+                                int index) {
     std::string token = inputContext;
     return with_fcitx([&]() -> std::string {
         auto j = nlohmann::json::array();
         auto *ic = fcitx::findInputContext(instance.get(), token);
         do {
-            if (!ic) {
-                break;
-            }
-            const auto &list = ic->inputPanel().candidateList();
+            auto list = fcitx::ui->candidateListForRevision(ic, revision);
             if (!list) {
                 break;
             }
@@ -306,14 +324,12 @@ std::string getCandidateActions(const char *inputContext, int index) {
     });
 }
 
-void activateCandidateAction(const char *inputContext, int index, int id) {
+void activateCandidateAction(const char *inputContext, uint64_t revision,
+                             int index, int id) {
     std::string token = inputContext;
     dispatcher->schedule([=] {
         auto *ic = fcitx::findInputContext(instance.get(), token);
-        if (!ic) {
-            return;
-        }
-        const auto &list = ic->inputPanel().candidateList();
+        auto list = fcitx::ui->candidateListForRevision(ic, revision);
         if (!list)
             return;
         auto *actionableList = list->toActionable();

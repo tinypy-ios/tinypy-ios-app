@@ -139,7 +139,7 @@ if (RIME)
     list(APPEND DEFAULT_INPUT_METHODS rime)
     generate_profile(Rime "src/Rime.appex" "rime")
     fcitx5_get_addon_targets(RIME_TARGETS "${ENGINES_SOURCE_DIR}/fcitx5-rime")
-    add_keyboard_extension(Rime "mul" "${RIME_TARGETS}")
+    add_keyboard_extension(Rime "zh-Hans" "${RIME_TARGETS}" "TinyPY 拼音")
     list(APPEND ENGINE_TARGETS ${RIME_TARGETS})
 
     set(RIME_BINARY_DIR "${PROJECT_BINARY_DIR}/engines/fcitx5-rime")
@@ -169,7 +169,22 @@ target_link_libraries(${BUNDLE_NAME}
     ZIPFoundation
 )
 
-foreach(Keyboard ${KEYBOARDS})
+list(JOIN KEYBOARDS "\n" KEYBOARD_EXTENSION_LIST)
+file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/keyboard-extensions.txt" CONTENT "${KEYBOARD_EXTENSION_LIST}\n")
+
+foreach(Keyboard Chinese Hallelujah Mozc Rime)
+    if (NOT Keyboard IN_LIST KEYBOARDS)
+        file(REAL_PATH "${CMAKE_CURRENT_BINARY_DIR}" app_build_dir)
+        set(stale_extension "${app_build_dir}/${BUNDLE_NAME}.app/PlugIns/${Keyboard}.appex")
+        if (EXISTS "${stale_extension}" OR IS_SYMLINK "${stale_extension}")
+            file(REAL_PATH "${stale_extension}" resolved_extension)
+            if (NOT resolved_extension STREQUAL stale_extension)
+                message(FATAL_ERROR "Refusing to remove redirected extension path: ${stale_extension}")
+            endif()
+            file(REMOVE_RECURSE "${stale_extension}")
+        endif()
+        continue()
+    endif()
     # Ninja generator wrongly creates .app instead of .appex so symlink for now.
     execute_process(COMMAND ln -sfh "${Keyboard}.app" "${CMAKE_CURRENT_BINARY_DIR}/${Keyboard}.appex")
     set(embedded_appex "$<TARGET_BUNDLE_DIR:${BUNDLE_NAME}>/PlugIns/${Keyboard}.appex")

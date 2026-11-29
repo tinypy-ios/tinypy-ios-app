@@ -118,7 +118,7 @@ struct ContentView: View {
           }
         }
       }
-      .navigationTitle(NSLocalizedString("Fcitx5", comment: ""))
+      .navigationTitle(Text(verbatim: "TinyPY"))
       .navigationDestination(isPresented: $showClipboardSync) {
         SyncConfigView()
       }

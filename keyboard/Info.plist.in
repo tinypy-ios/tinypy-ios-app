@@ -4,10 +4,12 @@
 <dict>
   <key>CFBundleIdentifier</key>
   <string>@BUNDLE_IDENTIFIER@.@keyboard@</string>
+  <key>TinyPYAppGroupIdentifier</key>
+  <string>@APP_GROUP_IDENTIFIER@</string>
   <key>CFBundleName</key>
-  <string>@keyboard@</string>
+  <string>@keyboard_display_name@</string>
   <key>CFBundleDisplayName</key>
-  <string>@keyboard@</string>
+  <string>@keyboard_display_name@</string>
   <key>CFBundleVersion</key>
   <string>@PROJECT_VERSION@</string>
   <key>CFBundleShortVersionString</key>

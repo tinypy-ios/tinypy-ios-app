@@ -23,7 +23,7 @@ class native_streambuf : public std::streambuf {
     using int_type = typename Base::int_type;
 
     native_streambuf()
-        : _buffer{}, logger(os_log_create("org.fcitx.Fcitx5", "FcitxLog")) {
+        : _buffer{}, logger(os_log_create(TINYPY_BUNDLE_ID, "FcitxLog")) {
         Base::setp(_buffer.begin(), _buffer.end() - 1);
     }
 

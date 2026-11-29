@@ -1,0 +1,109 @@
+# RimeInput 雾凇拼音个人定制（五端共享）
+# 包含：英文释义提示（可开关）、多字删词黑名单（单字保护 + 重打恢复）、
+#      Esc 提交已选中文、个人快捷数学符号、可选离线语法模型 wanxiang-lts-zh-hans.gram。
+patch:
+  switches:
+    - name: ascii_mode
+      states: [ 中, 英 ]
+    - name: ascii_punct
+      states: [ 。，, ., ]
+    - name: hide_english_hints
+      states: [ 英文提示, 隐藏英文 ]
+    - name: hide_english_pos
+      states: [ 显示词性, 隐藏词性 ]
+    - name: traditionalization
+      states: [ 简, 繁 ]
+    - name: emoji
+      states: [ 无表情, 表情 ]
+      reset: 1
+    - name: full_shape
+      states: [ 半角, 全角 ]
+    - name: search_single_char
+      states: [ 正常, 单字 ]
+      abbrev: [ 词, 单 ]
+
+  # 保留 librime 完整读音注释给 english_hints.lua 按读音精确查表（随后由 english_hints.lua 清理或替换为英文释义）
+  translator/keep_comments: true
+
+  # 个人快捷数学符号与常用 Emoji（权重低于中文主词库，不抢占首候选）
+  personal_symbols:
+    dictionary: ""
+    user_dict: personal_symbols
+    db_class: stabledb
+    enable_completion: false
+    enable_sentence: false
+    initial_quality: -5
+    comment_format:
+      - xform/^.+$//
+
+  # 英文释义分层模式：多字词（>=2字）简拼/半拼直接按 librime 精确读音显示，单字仍须全拼以防单字母闪烁与多音字歧义
+  english_hints:
+    strict_full_pinyin: false
+    strict_single_char_full_pinyin: true
+    max_len: 36
+
+  # 删词黑名单快捷键（小狼毫候选窗右键补丁与安卓长按均触发此键；全拼累计重打 2 次自动解除简拼屏蔽）
+  phrase_blacklist:
+    delete_key: "Control+Shift+Delete"
+    recover_threshold: 2
+
+  # 快捷键：对齐原 TinyPY Windows 上下方向键直接翻页（每页 5 词由数字 1-5 直选）+ Control+Shift+E 开关英文提示
+  key_binder/bindings/+:
+    - { when: has_menu, accept: Up, send: Page_Up }
+    - { when: has_menu, accept: Down, send: Page_Down }
+    - { when: always, toggle: hide_english_hints, accept: "Control+Shift+E" }
+    - { when: always, toggle: hide_english_hints, accept: "Control+Shift+e" }
+
+  # 挂载处理器与过滤器链
+  engine/processors:
+    - lua_processor@*escape_commit_processor
+    - lua_processor@*phrase_blacklist_processor
+    - lua_processor@*select_character
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+
+  engine/translators:
+    - punct_translator
+    - script_translator
+    - table_translator@personal_symbols
+    - lua_translator@*date_translator
+    - lua_translator@*lunar
+    - lua_translator@*uuid
+    - table_translator@custom_phrase
+    - table_translator@melt_eng
+    - table_translator@cn_en
+    - table_translator@radical_lookup
+    - lua_translator@*unicode
+    - lua_translator@*number_translator
+    - lua_translator@*calc_translator
+    - lua_translator@*force_gc
+
+  engine/filters:
+    - lua_filter@*corrector
+    - lua_filter@*english_hints
+    - lua_filter@*phrase_blacklist_filter
+    - reverse_lookup_filter@radical_reverse_lookup
+    - lua_filter@*autocap_filter
+    - lua_filter@*v_filter
+    - lua_filter@*pin_cand_filter
+    - lua_filter@*long_word_filter
+    - lua_filter@*reduce_english_filter
+    - simplifier@emoji
+    - simplifier@traditionalize
+    - lua_filter@*search@radical_pinyin
+    - uniquifier
+
+  # 可选离线语法模型（若用户目录下存在 wanxiang-lts-zh-hans.gram 且 librime-octagram 已启用则生效）
+  grammar:
+    language: wanxiang-lts-zh-hans
+    collocation_max_length: 5
+    collocation_min_length: 2
+  translator/contextual_suggestions: true
+  translator/max_homophones: 7
+  translator/max_homographs: 7

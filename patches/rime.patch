@@ -112,3 +112,143 @@ index c762aa1..5403a55 100644
              blockMessage = true;
          }
      } else if (messageType == "option") {
+diff --git a/src/rimecandidate.cpp b/src/rimecandidate.cpp
+index e339241..fa57db2 100644
+--- a/src/rimecandidate.cpp
++++ b/src/rimecandidate.cpp
+@@ -8,6 +8,7 @@
+ #include "rimeengine.h"
+ #include <cstring>
+ #include <fcitx-utils/log.h>
++#include <fcitx-utils/utf8.h>
+ #include <fcitx/candidatelist.h>
+ #include <memory>
+ #include <rime_api.h>
+@@ -15,6 +16,61 @@
+ 
+ namespace fcitx::rime {
+ 
++#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
++namespace {
++
++constexpr int tinyPyDeleteActionId = 1;
++
++bool supportsTinyPyDelete(RimeEngine *engine, RimeState *state) {
++    auto *api = engine->api();
++    if (!state || !state->session(false) || api->is_maintenance_mode() ||
++        !RIME_API_AVAILABLE(api, highlight_candidate)) {
++        return false;
++    }
++    const auto schema = state->currentSchema();
++    RimeConfig config{};
++    if (schema.empty() || !api->schema_open(schema.c_str(), &config)) {
++        return false;
++    }
++    char deleteKey[64];
++    const auto supported =
++        api->config_get_string(&config, "phrase_blacklist/delete_key", deleteKey,
++                               sizeof(deleteKey)) &&
++        std::strcmp(deleteKey, "Control+Shift+Delete") == 0;
++    api->config_close(&config);
++    return supported;
++}
++
++bool canDeleteTinyPyWord(const CandidateWord &candidate) {
++    const auto length = utf8::lengthValidated(candidate.text().toString());
++    return length != utf8::INVALID_LENGTH && length > 1;
++}
++
++bool highlightTinyPyWord(rime_api_t *api, RimeSessionId session, size_t index,
++                         const CandidateWord &candidate) {
++    api->highlight_candidate(session, index);
++    RIME_STRUCT(RimeContext, context);
++    if (!api->get_context(session, &context)) {
++        return false;
++    }
++    const auto &menu = context.menu;
++    const auto slot = menu.highlighted_candidate_index;
++    bool matches = false;
++    if (menu.page_size > 0 && menu.page_no >= 0 && slot >= 0 &&
++        slot < menu.num_candidates && menu.candidates &&
++        static_cast<size_t>(menu.page_no) * menu.page_size + slot == index) {
++        const auto &current = menu.candidates[slot];
++        matches = current.text && candidate.text().toString() == current.text &&
++                  candidate.comment().toString() ==
++                      (current.comment ? current.comment : "");
++    }
++    api->free_context(&context);
++    return matches;
++}
++
++} // namespace
++#endif
++
+ RimeCandidateWord::RimeCandidateWord(RimeEngine *engine,
+                                      const RimeCandidate &candidate, int idx)
+     : engine_(engine), idx_(idx) {
+@@ -135,15 +191,32 @@ const CandidateWord &RimeCandidateList::candidateFromAll(int idx) const {
+ 
+ int RimeCandidateList::totalSize() const { return -1; }
+ 
+-bool RimeCandidateList::hasAction(const CandidateWord & /*candidate*/) const {
+-    // We can always reset rime candidate's frequency.
++bool RimeCandidateList::hasAction(const CandidateWord &candidate) const {
++#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
++    return canDeleteTinyPyWord(candidate) ||
++           !supportsTinyPyDelete(engine_, engine_->state(ic_));
++#else
++    FCITX_UNUSED(candidate);
+     return true;
++#endif
+ }
+ 
+ std::vector<CandidateAction>
+-RimeCandidateList::candidateActions(const CandidateWord & /*candidate*/) const {
++RimeCandidateList::candidateActions(const CandidateWord &candidate) const {
+     std::vector<CandidateAction> actions;
+     CandidateAction action;
++#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
++    if (supportsTinyPyDelete(engine_, engine_->state(ic_))) {
++        if (canDeleteTinyPyWord(candidate)) {
++            action.setId(tinyPyDeleteActionId);
++            action.setText("删词");
++            actions.push_back(std::move(action));
++        }
++        return actions;
++    }
++#else
++    FCITX_UNUSED(candidate);
++#endif
+     action.setId(0);
+     action.setText(_("Forget word"));
+     actions.push_back(std::move(action));
+@@ -151,6 +224,29 @@ RimeCandidateList::candidateActions(const CandidateWord & /*candidate*/) const {
+ }
+ 
+ void RimeCandidateList::triggerAction(const CandidateWord &candidate, int id) {
++#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
++    if (id == tinyPyDeleteActionId) {
++        auto *state = engine_->state(ic_);
++        if (!supportsTinyPyDelete(engine_, state) ||
++            !canDeleteTinyPyWord(candidate)) {
++            return;
++        }
++        auto *api = engine_->api();
++        const auto session = state->session(false);
++        for (size_t index = 0; index < globalCandidateWords_.size(); ++index) {
++            if (globalCandidateWords_[index].get() == &candidate) {
++                if (highlightTinyPyWord(api, session, index, candidate)) {
++                    KeyEvent event(
++                        ic_, Key(FcitxKey_Delete,
++                                 KeyStates{KeyState::Ctrl, KeyState::Shift}));
++                    state->keyEvent(event);
++                }
++                return;
++            }
++        }
++        return;
++    }
++#endif
+     if (id != 0) {
+         return;
+     }

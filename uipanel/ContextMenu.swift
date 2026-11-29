@@ -41,6 +41,7 @@ struct ContextMenuOverlay: View {
               .padding(.vertical, 8)
               .frame(minWidth: 0, maxWidth: containerSize.width * 0.6)
           }
+          .accessibilityLabel(Text(verbatim: item.text))
         }
       }
 
