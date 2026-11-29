@@ -11,7 +11,10 @@ import pytest
 from appium.options.ios import XCUITestOptions
 from appium.webdriver.common.appiumby import AppiumBy
 from appium.webdriver.webdriver import WebDriver
-from selenium.common.exceptions import StaleElementReferenceException
+from selenium.common.exceptions import (
+    StaleElementReferenceException,
+    TimeoutException,
+)
 from selenium.webdriver.common.actions import interaction
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.actions.pointer_input import PointerInput
@@ -100,6 +103,8 @@ def settings_row(driver: WebDriver, *labels: str) -> WebElement:
 def dump_step(driver: WebDriver, name: str) -> None:
     folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
     with suppress(Exception):
+        driver.get_screenshot_as_file(str(folder / f"step-{name}.png"))
+    with suppress(Exception):
         (folder / f"settings-{name}.xml").write_text(
             driver.page_source, encoding="utf-8"
         )
@@ -150,10 +155,40 @@ def enable_keyboard(driver: WebDriver) -> None:
         message="Missing Allow Full Access switch for TinyPY",
     )
     if switch.get_attribute("value") != "1":
-        switch.click()
-        element(driver, "Allow").click()
-        wait(driver).until(
-            lambda _: element(driver, "Allow Full Access").get_attribute("value") == "1"
+        # The row is SwiftUI: a tap in the middle of the element does not flip the
+        # toggle, so tap the knob at its right edge.
+        rect = switch.rect
+        tap_points(
+            driver,
+            [
+                (
+                    round(rect["x"] + rect["width"] - 30),
+                    round(rect["y"] + rect["height"] / 2),
+                )
+            ],
+        )
+        dump_step(driver, "6-switch-tapped")
+        try:
+            element(driver, "Allow", seconds=20).click()
+        except TimeoutException:
+            # The confirmation may belong to another process than Settings.
+            driver.execute_script(
+                "mobile: alert", {"action": "accept", "buttonLabel": "Allow"}
+            )
+        dump_step(driver, "7-allowed")
+        wait(driver, 30).until(
+            lambda _: next(
+                iter(
+                    visible(
+                        driver,
+                        AppiumBy.IOS_PREDICATE,
+                        'type == "XCUIElementTypeSwitch" '
+                        'AND label == "Allow Full Access" AND value == "1"',
+                    )
+                ),
+                False,
+            ),
+            message="Allow Full Access did not turn on",
         )
 
 
@@ -165,7 +200,9 @@ def open_editor(driver: WebDriver, simulator: Simulator) -> None:
         "mobile: deepLink",
         {"url": f"fcitx://clipboard/edit?{query}", "bundleId": simulator.bundle_id},
     )
+    dump_step(driver, "8-editor")
     element(driver, HOST_FIELD, seconds=60).click()
+    dump_step(driver, "9-field-tapped")
     for _ in range(4):
         match = wait(driver, 15).until(
             lambda _: by_id(driver, f"{KEY_PREFIX}p") or by_id(driver, NEXT_KEYBOARD),
@@ -174,6 +211,7 @@ def open_editor(driver: WebDriver, simulator: Simulator) -> None:
         if match.get_attribute("name") == f"{KEY_PREFIX}p":
             return
         match.click()
+        dump_step(driver, "10-switched")
         if by_id(driver, f"{KEY_PREFIX}p"):
             return
     pytest.fail("The system keyboard switcher never selected the TinyPY keyboard")
