@@ -29,7 +29,8 @@ def main(download: Path) -> int:
     app = unpack(download)
     results = []
     test = Path(__file__).with_name("test_typing.py")
-    for attempt in range(1, 4):
+    runs = int(os.environ.get("TINYPY_E2E_RUNS", "3"))
+    for attempt in range(1, runs + 1):
         folder = artifacts / f"run-{attempt}"
         folder.mkdir(exist_ok=True)
         result = subprocess.run(

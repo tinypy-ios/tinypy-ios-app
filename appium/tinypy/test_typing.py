@@ -97,17 +97,45 @@ def settings_row(driver: WebDriver, *labels: str) -> WebElement:
     pytest.fail(f"Missing Settings row {labels!r}")
 
 
+def dump_step(driver: WebDriver, name: str) -> None:
+    folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
+    with suppress(Exception):
+        (folder / f"settings-{name}.xml").write_text(
+            driver.page_source, encoding="utf-8"
+        )
+
+
+def settings_cell(driver: WebDriver, *names: str) -> WebElement:
+    # Rows are matched as cells: on iOS 27 the Keyboard page is itself titled
+    # "Keyboards", so a bare accessibility id finds the title, not the row.
+    match = " OR ".join(
+        f'name ==[c] "{name}" OR label ==[c] "{name}" OR label BEGINSWITH[c] "{name}"'
+        for name in names
+    )
+    predicate = f'type == "XCUIElementTypeCell" AND ({match})'
+    for _ in range(6):
+        matches = visible(driver, AppiumBy.IOS_PREDICATE, predicate)
+        if matches:
+            return matches[0]
+        driver.execute_script("mobile: swipe", {"direction": "up"})
+    dump_step(driver, "missing-cell")
+    pytest.fail(f"Missing Settings cell {names!r}")
+
+
 def enable_keyboard(driver: WebDriver) -> None:
     driver.activate_app(SETTINGS)
     driver.update_settings({"defaultActiveApplication": SETTINGS})
     settings_row(driver, "General").click()
     settings_row(driver, "Keyboard").click()
-    element(driver, "Keyboards").click()
-    settings_row(
-        driver, "Add New Keyboard…", "Add New Keyboard...", "Add New Keyboard"
-    ).click()
+    dump_step(driver, "1-keyboard")
+    settings_cell(driver, "KEYBOARDS", "Keyboards").click()
+    dump_step(driver, "2-keyboards")
+    settings_cell(driver, "Add New Keyboard", "AddNewKeyboard").click()
+    dump_step(driver, "3-add")
     keyboard_setting(driver).click()
+    dump_step(driver, "4-added")
     keyboard_setting(driver).click()
+    dump_step(driver, "5-tinypy")
     switch = wait(driver).until(
         lambda _: next(
             iter(
