@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import subprocess
 import time
 from collections.abc import Generator
 from contextlib import suppress
@@ -439,8 +440,21 @@ def clear_composition(driver: WebDriver, committed: str) -> None:
     expect_commit(driver, committed)
 
 
+# The WebDriver of the running session, for screenshots. `simctl io screenshot`
+# hung for a minute on the CI runner once, which also let the session expire.
+ACTIVE_DRIVER: list[WebDriver] = []
+
+
 def screenshot(simulator: Simulator, artifacts: Path, name: str) -> None:
-    simctl("io", simulator.udid, "screenshot", str(artifacts / f"{name}.png"))
+    target = str(artifacts / f"{name}.png")
+    if ACTIVE_DRIVER:
+        with suppress(Exception):
+            if ACTIVE_DRIVER[0].get_screenshot_as_file(target):
+                return
+    try:
+        simctl("io", simulator.udid, "screenshot", target, timeout=30)
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        (artifacts / f"{name}.missing.txt").write_text(f"{error}\n", encoding="utf-8")
 
 
 @pytest.fixture
@@ -473,10 +487,14 @@ def session(artifacts: Path) -> Generator[tuple[Simulator, WebDriver], None, Non
         options.set_capability("waitForIdleTimeout", 1)
         options.set_capability("showXcodeLog", True)
         options.set_capability("wdaLaunchTimeout", 600000)
+        # Memory measurements and screenshots run outside the driver; the default
+        # 60 s without a command would end the session meanwhile.
+        options.set_capability("newCommandTimeout", 900)
         options.set_capability("wdaConnectionTimeout", 600000)
         driver = None
         try:
             driver = webdriver.Remote(server, options=options)
+            ACTIVE_DRIVER[:] = [driver]
             yield simulator, driver
         finally:
             with suppress(Exception):
