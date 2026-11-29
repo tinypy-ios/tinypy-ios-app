@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 from collections.abc import Generator
 from contextlib import suppress
 from pathlib import Path
@@ -218,17 +219,42 @@ def open_editor(driver: WebDriver, simulator: Simulator) -> None:
     pytest.fail("The system keyboard switcher never selected the TinyPY keyboard")
 
 
-def tap_points(driver: WebDriver, points: list[tuple[int, int]]) -> None:
-    actions = ActionBuilder(
-        driver, mouse=PointerInput(interaction.POINTER_TOUCH, "touch"), duration=0
-    )
+# (name, seconds held, seconds between taps, one request per tap)
+TAP_PROFILES = (
+    ("chained-60-90", 0.06, 0.09, False),
+    ("single-80-200", 0.08, 0.20, True),
+    ("single-120-400", 0.12, 0.40, True),
+)
+
+
+def tap_points(
+    driver: WebDriver,
+    points: list[tuple[int, int]],
+    hold: float = 0.06,
+    gap: float = 0.09,
+    single: bool = False,
+) -> None:
+    def builder() -> ActionBuilder:
+        return ActionBuilder(
+            driver,
+            mouse=PointerInput(interaction.POINTER_TOUCH, "touch"),
+            duration=0,
+        )
+
+    actions = builder()
     for horizontal, vertical in points:
         actions.pointer_action.move_to_location(horizontal, vertical)
         actions.pointer_action.pointer_down()
-        actions.pointer_action.pause(0.06)
+        actions.pointer_action.pause(hold)
         actions.pointer_action.release()
-        actions.pointer_action.pause(0.09)
-    actions.perform()
+        if single:
+            actions.perform()
+            time.sleep(gap)
+            actions = builder()
+        else:
+            actions.pointer_action.pause(gap)
+    if not single:
+        actions.perform()
 
 
 # Screen position of the keyboard extension's view. The simulator reports every
@@ -450,8 +476,43 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
             json.dumps(memory, indent=2) + "\n", encoding="utf-8"
         )
 
+    typing = {"hold": 0.06, "gap": 0.09, "single": False}
+
     def type_pinyin(pinyin: str) -> None:
-        tap_points(driver, [key_centers[letter] for letter in pinyin])
+        tap_points(driver, [key_centers[letter] for letter in pinyin], **typing)
+
+    def raw_input() -> str:
+        return editor_value(driver).replace("'", "")
+
+    def calibrate_typing() -> None:
+        # Finds a tap timing under which each tap types its letter exactly once,
+        # and records what every timing produced.
+        backspace = center(element(driver, BACKSPACE))
+        results = []
+        chosen = None
+        for name, hold, gap, single in TAP_PROFILES:
+            typing.update(hold=hold, gap=gap, single=single)
+            type_pinyin(APPLE_PINYIN)
+            with suppress(TimeoutException):
+                wait(driver, 10).until(lambda _: len(raw_input()) >= len(APPLE_PINYIN))
+            time.sleep(1)
+            typed = raw_input()
+            results.append({"profile": name, "typed": typed})
+            (artifacts / "typing-profiles.json").write_text(
+                json.dumps(results, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            if typed == APPLE_PINYIN:
+                chosen = name
+            screenshot(simulator, artifacts, f"00-typing-{name}")
+            for _ in range(len(typed) + 2):
+                tap_points(driver, [backspace], hold=0.1, gap=0.3, single=True)
+                if not editor_value(driver):
+                    break
+            expect_commit(driver, "")
+            if chosen:
+                break
+        assert chosen, f"No tap timing typed {APPLE_PINYIN!r} cleanly: {results}"
 
     def measure(phase: str) -> None:
         try:
@@ -461,6 +522,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
         save_memory()
 
     measure("cold")
+    calibrate_typing()
 
     type_pinyin(APPLE_PINYIN)
     apple = wait(driver, 60).until(

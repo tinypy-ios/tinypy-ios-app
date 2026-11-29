@@ -89,7 +89,9 @@ jobs:
 
       - name: Run the typing scenario on three fresh simulators
         env:
-          TINYPY_E2E_RUNS: ${{ inputs.runs || '3' }}
+          # Automatic runs use one simulator while the suite is being brought up;
+          # dispatch with runs=3 for gate evidence.
+          TINYPY_E2E_RUNS: ${{ inputs.runs || '1' }}
         run: python appium/tinypy/run_ci.py build/e2e/download
 
       - name: Upload simulator evidence
