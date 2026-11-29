@@ -6,7 +6,9 @@
 #include <fcitx-utils/i18n.h>
 #include <fcitx/inputmethodmanager.h>
 #include <filesystem>
+#include <fstream>
 #include <nlohmann/json.hpp>
+#include <sstream>
 #include <thread>
 
 void startFcitx(const char *appBundlePath, const char *xdgDataDirs,
@@ -47,6 +49,81 @@ std::string getAllInputMethods() {
 
 namespace fs = std::filesystem;
 
+namespace {
+
+constexpr char tinyPyDataVersionFile[] = ".tinypy-data-version";
+
+std::string readTextFile(const fs::path &path) {
+    std::ifstream file(path);
+    std::string value;
+    std::getline(file, value);
+    return value;
+}
+
+void prepareTinyPyRimeData(const char *xdgDataDirs, const char *appGroupPath) {
+    fs::path bundledMarker;
+    std::stringstream directories(xdgDataDirs ? xdgDataDirs : "");
+    std::string directory;
+    while (std::getline(directories, directory, ':')) {
+        std::error_code error;
+        auto candidate =
+            fs::path(directory) / "rime-data" / tinyPyDataVersionFile;
+        if (fs::is_regular_file(candidate, error)) {
+            bundledMarker = candidate;
+            break;
+        }
+    }
+    if (bundledMarker.empty()) {
+        return;
+    }
+
+    const auto bundledVersion = readTextFile(bundledMarker);
+    if (bundledVersion.empty()) {
+        return;
+    }
+    const fs::path userRime = fs::path(appGroupPath) / "data" / "rime";
+    const auto userMarker = userRime / tinyPyDataVersionFile;
+    if (readTextFile(userMarker) == bundledVersion) {
+        return;
+    }
+
+    std::error_code error;
+    fs::remove_all(userRime / "build", error);
+    if (error) {
+        FCITX_WARN() << "Unable to replace stale TinyPY RIME build: "
+                     << error.message();
+        return;
+    }
+    fs::create_directories(userRime, error);
+    if (error) {
+        FCITX_WARN() << "Unable to create TinyPY RIME user directory: "
+                     << error.message();
+        return;
+    }
+
+    const auto temporaryMarker = userMarker.string() + ".tmp";
+    {
+        std::ofstream file(temporaryMarker, std::ios::trunc);
+        if (!file) {
+            FCITX_WARN() << "Unable to record TinyPY RIME data version";
+            return;
+        }
+        file << bundledVersion << '\n';
+    }
+    fs::rename(temporaryMarker, userMarker, error);
+    if (error) {
+        fs::remove(userMarker, error);
+        error.clear();
+        fs::rename(temporaryMarker, userMarker, error);
+    }
+    if (error) {
+        FCITX_WARN() << "Unable to install TinyPY RIME data version: "
+                     << error.message();
+    }
+}
+
+} // namespace
+
 FCITX_DEFINE_STATIC_ADDON_REGISTRY(getStaticAddon)
 
 std::unique_ptr<fcitx::Instance> instance;
@@ -86,6 +163,7 @@ void setupEnv(const char *appBundlePath, const std::string &xdgDataDirs,
     // By default FCITX_CONFIG_HOME is XDG_CONFIG_HOME/fcitx5. Move it from
     // ~/.config/fcitx5 to appGroupPath/config.
     setenv("FCITX_CONFIG_HOME", fcitx_config_home.c_str(), 0);
+    prepareTinyPyRimeData(xdg_data_dirs.c_str(), appGroupPath);
 }
 
 // Collect all share/locale/*/LC_MESSAGES/*.mo

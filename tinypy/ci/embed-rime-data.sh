@@ -9,4 +9,5 @@ for entry in "$rime_data"/*; do
     rm -rf -- "$entry"
   fi
 done
+rm -f -- "$rime_data/.tinypy-data-version"
 tar xf "$2" -C "$rime_data"

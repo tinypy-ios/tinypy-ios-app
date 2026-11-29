@@ -10,6 +10,43 @@ func syncDocumentsToAppGroup() -> Bool {
   for directory in ["data", "config"] {
     let source = documents.appendingPathComponent(directory)
     guard FileManager.default.fileExists(atPath: source.path) else { continue }
+    if directory == "data" {
+      let rime = source.appendingPathComponent("rime")
+      let destination = appGroup.appendingPathComponent("data/rime")
+      for item
+        in (try? FileManager.default.contentsOfDirectory(
+          at: source, includingPropertiesForKeys: nil)) ?? []
+      {
+        if item.lastPathComponent != "rime" {
+          if !sync(
+            item,
+            appGroup.appendingPathComponent("data").appendingPathComponent(
+              item.lastPathComponent), changed: &changed)
+          {
+            success = false
+            FCITX_ERROR("Failed to sync Documents/data/\(item.lastPathComponent)")
+          }
+          continue
+        }
+        for item
+          in (try? FileManager.default.contentsOfDirectory(
+            at: rime, includingPropertiesForKeys: nil)) ?? []
+        {
+          if item.lastPathComponent == "rime_ice.userdb"
+            || item.lastPathComponent == "deleted_phrases.tsv"
+          {
+            continue
+          }
+          if !sync(
+            item, destination.appendingPathComponent(item.lastPathComponent), changed: &changed)
+          {
+            success = false
+            FCITX_ERROR("Failed to sync Documents/data/rime/\(item.lastPathComponent)")
+          }
+        }
+      }
+      continue
+    }
     if !sync(source, appGroup.appendingPathComponent(directory), changed: &changed) {
       success = false
       FCITX_ERROR("Failed to sync Documents/\(directory) to App Group")

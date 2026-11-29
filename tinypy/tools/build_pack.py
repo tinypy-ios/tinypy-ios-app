@@ -30,6 +30,11 @@ HERE = Path(__file__).resolve().parent
 SKIP_ICE = {"README.md", "LICENSE", ".gitignore", "AGENTS.md"}
 TEXT_SUFFIXES = {".yaml", ".txt", ".lua", ".json", ".tsv"}
 RIME_ICE_COMMIT = "927e1cf1d3eeb9bf4be85e3f684dba4dd485b6f6"
+LIBRIME_VERSION = "1.17.0"
+
+
+def prebuilt_data_version(version: str) -> str:
+    return f"tinypy-{version}-rime-ice-{RIME_ICE_COMMIT}-librime-{LIBRIME_VERSION}"
 
 
 def copy_tree(src: Path, root: Path) -> int:
@@ -111,6 +116,9 @@ def main() -> int:
     if "    max_len: 36" not in text:
         raise SystemExit("english_hints/max_len: 36 not found in rime_ice.custom.yaml")
     custom.write_text(text.replace("    max_len: 36", f"    max_len: {a.gloss_max_len}"), encoding="utf-8", newline="")
+    (root / ".tinypy-data-version").write_text(
+        prebuilt_data_version(a.version) + "\n", encoding="utf-8", newline=""
+    )
 
     # 4c. LF line endings everywhere (the Windows package ships CRLF; Android's copy is LF)
     n_lf = 0

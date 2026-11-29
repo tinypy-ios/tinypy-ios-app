@@ -73,34 +73,37 @@ struct ContentView: View {
   var body: some View {
     NavigationStack {
       List {
-        Section(header: InputMethodsSectionHeaderView(enabledInputMethods: $viewModel.inputMethods))
-        {
-          let forEach = ForEach(viewModel.inputMethods, id: \.name) { inputMethod in
-            ConfigLinkView(
-              title: inputMethod.displayName, uri: "fcitx://config/inputmethod/\(inputMethod.name)"
-            )
-            .accessibilityIdentifier(inputMethod.name)
+        #if !TINYPY_ONLY_RIME
+          Section(
+            header: InputMethodsSectionHeaderView(enabledInputMethods: $viewModel.inputMethods)
+          ) {
+            let forEach = ForEach(viewModel.inputMethods, id: \.name) { inputMethod in
+              ConfigLinkView(
+                title: inputMethod.displayName,
+                uri: "fcitx://config/inputmethod/\(inputMethod.name)"
+              )
+              .accessibilityIdentifier(inputMethod.name)
+            }
+            if viewModel.inputMethods.count > 1 {
+              forEach.onDelete { offsets in viewModel.removeInputMethods(at: offsets) }
+                .onMove { indices, newOffset in
+                  viewModel.orderInputMethods(at: indices, to: newOffset)
+                }
+            } else {
+              forEach
+            }
           }
-          if viewModel.inputMethods.count > 1 {
-            forEach.onDelete { offsets in viewModel.removeInputMethods(at: offsets) }
-              .onMove { indices, newOffset in
-                viewModel.orderInputMethods(at: indices, to: newOffset)
-              }
-          } else {
-            forEach
-          }
-        }
+        #endif
         Section {
           ConfigLinkView(
             title: NSLocalizedString("Global Config", comment: ""), uri: globalConfigUri
           )
           .accessibilityIdentifier("Global Config")
-          NavigationLink(
-            destination: AddonConfigView()
-          ) {
-            Text("Addon Config")
-          }
-          .accessibilityIdentifier("Addon Config")
+          #if !TINYPY_ONLY_RIME
+            NavigationLink(destination: AddonConfigView()) {
+              Text("Addon Config")
+            }.accessibilityIdentifier("Addon Config")
+          #endif
         }
 
         Section {
@@ -167,7 +170,8 @@ struct ContentView: View {
           subTitleFont: Font.system(size: 20)
         ))
     }
-    // Need a separate one because .loading will disable auto disappear and changing type wont't affect.
+    // Need a separate one because .loading disables auto-disappear and changing type
+    // won''t affect it.
     .toast(isPresenting: $showLoadingToast) {
       AlertToast(
         displayMode: .alert,

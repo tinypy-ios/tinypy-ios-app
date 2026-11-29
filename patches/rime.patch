@@ -8,110 +8,6 @@ index d8fd713..fd12c94 100644
  
  project(fcitx5-rime VERSION 5.1.17)
  
-diff --git a/src/rimeengine.cpp b/src/rimeengine.cpp
-index c762aa1..5403a55 100644
---- a/src/rimeengine.cpp
-+++ b/src/rimeengine.cpp
-@@ -53,6 +53,8 @@
- #include <utility>
- #include <vector>
- 
-+#include "fcitxipc-swift.h"
-+
- FCITX_DEFINE_LOG_CATEGORY(rime_log, "rime");
- 
- namespace fcitx::rime {
-@@ -186,12 +188,15 @@ RimeEngine::RimeEngine(Instance *instance)
-       sessionPool_(this, getSharedStatePolicy()) {
-     if constexpr (isAndroid() || isApple()) {
-         const auto &sp = StandardPaths::global();
-+        sharedDataDir_ = sp.locate(StandardPathsType::Data, "rime-data");
-+#if 0
-         std::string defaultYaml =
-             sp.locate(StandardPathsType::Data, "rime-data/default.yaml");
-         if (defaultYaml.empty()) {
-             throw std::runtime_error("Fail to locate shared data directory");
-         }
-         sharedDataDir_ = fcitx::fs::dirName(defaultYaml);
-+#endif
-     } else {
-         sharedDataDir_ = RIME_DATA_DIR;
-     }
-@@ -205,12 +210,19 @@ RimeEngine::RimeEngine(Instance *instance)
-                                                      &separatorAction_);
-     deployAction_.setIcon("fcitx_rime_deploy");
-     deployAction_.setShortText(_("Deploy"));
-+#if 0
-     deployAction_.connect<SimpleAction::Activated>([this](InputContext *ic) {
-         deploy();
-         auto *state = this->state(ic);
-         if (state && ic->hasFocus()) {
-             state->updateUI(ic);
-         }
-+#endif
-+    deployAction_.connect<SimpleAction::Activated>([](InputContext *) {
-+        std::string f5iEnv = getenv("F5I_ENV");
-+        if (f5iEnv == "keyboard") {
-+            FcitxIpc::openURL("fcitx://config/addon/rime/deploy");
-+        }
-     });
-     instance_->userInterfaceManager().registerAction("fcitx-rime-deploy",
-                                                      &deployAction_);
-@@ -218,12 +230,19 @@ RimeEngine::RimeEngine(Instance *instance)
-     syncAction_.setIcon("fcitx_rime_sync");
-     syncAction_.setShortText(_("Synchronize"));
- 
-+#if 0
-     syncAction_.connect<SimpleAction::Activated>([this](InputContext *ic) {
-         sync(/*userTriggered=*/true);
-         auto *state = this->state(ic);
-         if (state && ic->hasFocus()) {
-             state->updateUI(ic);
-         }
-+#endif
-+    syncAction_.connect<SimpleAction::Activated>([](InputContext *) {
-+        std::string f5iEnv = getenv("F5I_ENV");
-+        if (f5iEnv == "keyboard") {
-+            FcitxIpc::openURL("fcitx://config/addon/rime/sync");
-+        }
-     });
-     instance_->userInterfaceManager().registerAction("fcitx-rime-sync",
-                                                      &syncAction_);
-@@ -334,7 +353,10 @@ void RimeEngine::rimeStart(bool fullcheck) {
-     }
-     api_->initialize(&fcitx_rime_traits);
-     api_->set_notification_handler(&rimeNotificationHandler, this);
-+    // Don't deploy on start in keyboard.
-+    if (fullcheck) {
-     api_->start_maintenance(fullcheck);
-+    }
- 
-     if (!api_->is_maintenance_mode()) {
-         updateAppOptions();
-@@ -562,12 +584,14 @@ void RimeEngine::notify(RimeSessionId session, const std::string &messageType,
-     bool blockMessage = false;
-     if (messageType == "deploy") {
-         tipId = "fcitx-rime-deploy";
--        icon = "fcitx_rime_deploy";
-         if (messageValue == "start") {
-             message = _("Rime is under maintenance. It may take a few "
-                         "seconds. Please wait until it is finished...");
-+            icon = "running";
-         } else if (messageValue == "success") {
-             message = _("Rime is ready.");
-+            icon = "success";
-+            FcitxIpc::requestReload();
-             if (!api_->is_maintenance_mode()) {
-                 if (needRefreshAppOption_) {
-                     api_->deploy_config_file("fcitx5.yaml", "config_version");
-@@ -582,6 +606,7 @@ void RimeEngine::notify(RimeSessionId session, const std::string &messageType,
-             needRefreshAppOption_ = false;
-             message = _("Rime has encountered an error. "
-                         "See log for details.");
-+            icon = "error";
-             blockMessage = true;
-         }
-     } else if (messageType == "option") {
 diff --git a/src/rimecandidate.cpp b/src/rimecandidate.cpp
 index e339241..fa57db2 100644
 --- a/src/rimecandidate.cpp
@@ -252,3 +148,117 @@ index e339241..fa57db2 100644
      if (id != 0) {
          return;
      }
+diff --git a/src/rimeengine.cpp b/src/rimeengine.cpp
+index c762aa1..8419dd9 100644
+--- a/src/rimeengine.cpp
++++ b/src/rimeengine.cpp
+@@ -53,6 +53,8 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "fcitxipc-swift.h"
++
+ FCITX_DEFINE_LOG_CATEGORY(rime_log, "rime");
+ 
+ namespace fcitx::rime {
+@@ -186,12 +188,7 @@ RimeEngine::RimeEngine(Instance *instance)
+       sessionPool_(this, getSharedStatePolicy()) {
+     if constexpr (isAndroid() || isApple()) {
+         const auto &sp = StandardPaths::global();
+-        std::string defaultYaml =
+-            sp.locate(StandardPathsType::Data, "rime-data/default.yaml");
+-        if (defaultYaml.empty()) {
+-            throw std::runtime_error("Fail to locate shared data directory");
+-        }
+-        sharedDataDir_ = fcitx::fs::dirName(defaultYaml);
++        sharedDataDir_ = sp.locate(StandardPathsType::Data, "rime-data");
+     } else {
+         sharedDataDir_ = RIME_DATA_DIR;
+     }
+@@ -205,6 +202,7 @@ RimeEngine::RimeEngine(Instance *instance)
+                                                      &separatorAction_);
+     deployAction_.setIcon("fcitx_rime_deploy");
+     deployAction_.setShortText(_("Deploy"));
++#if 0
+     deployAction_.connect<SimpleAction::Activated>([this](InputContext *ic) {
+         deploy();
+         auto *state = this->state(ic);
+@@ -214,10 +212,12 @@ RimeEngine::RimeEngine(Instance *instance)
+     });
+     instance_->userInterfaceManager().registerAction("fcitx-rime-deploy",
+                                                      &deployAction_);
++#endif
+ 
+     syncAction_.setIcon("fcitx_rime_sync");
+     syncAction_.setShortText(_("Synchronize"));
+ 
++#if 0
+     syncAction_.connect<SimpleAction::Activated>([this](InputContext *ic) {
+         sync(/*userTriggered=*/true);
+         auto *state = this->state(ic);
+@@ -225,10 +225,19 @@ RimeEngine::RimeEngine(Instance *instance)
+             state->updateUI(ic);
+         }
+     });
++#endif
++    syncAction_.connect<SimpleAction::Activated>([](InputContext *) {
++        std::string f5iEnv = getenv("F5I_ENV");
++        if (f5iEnv == "keyboard") {
++            FcitxIpc::openURL("fcitx://config/addon/rime/sync");
++        }
++    });
+     instance_->userInterfaceManager().registerAction("fcitx-rime-sync",
+                                                      &syncAction_);
+     schemaMenu_.addAction(&separatorAction_);
++#if 0
+     schemaMenu_.addAction(&deployAction_);
++#endif
+     schemaMenu_.addAction(&syncAction_);
+     globalConfigReloadHandle_ = instance_->watchEvent(
+         EventType::GlobalConfigReloaded, EventWatcherPhase::Default,
+@@ -334,7 +343,9 @@ void RimeEngine::rimeStart(bool fullcheck) {
+     }
+     api_->initialize(&fcitx_rime_traits);
+     api_->set_notification_handler(&rimeNotificationHandler, this);
+-    api_->start_maintenance(fullcheck);
++    if (fullcheck) {
++        api_->start_maintenance(fullcheck);
++    }
+ 
+     if (!api_->is_maintenance_mode()) {
+         updateAppOptions();
+@@ -489,7 +500,9 @@ void RimeEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
+                  << event.isRelease();
+     auto *inputContext = event.inputContext();
+     if (!event.isRelease()) {
+-        if (event.key().checkKeyList(*config_.deploy)) {
++        const char *f5iEnv = getenv("F5I_ENV");
++        if ((!f5iEnv || std::strcmp(f5iEnv, "keyboard") != 0) &&
++            event.key().checkKeyList(*config_.deploy)) {
+             deploy();
+             event.filterAndAccept();
+             return;
+@@ -562,12 +575,14 @@ void RimeEngine::notify(RimeSessionId session, const std::string &messageType,
+     bool blockMessage = false;
+     if (messageType == "deploy") {
+         tipId = "fcitx-rime-deploy";
+-        icon = "fcitx_rime_deploy";
+         if (messageValue == "start") {
+             message = _("Rime is under maintenance. It may take a few "
+                         "seconds. Please wait until it is finished...");
++            icon = "running";
+         } else if (messageValue == "success") {
+             message = _("Rime is ready.");
++            icon = "success";
++            FcitxIpc::requestReload();
+             if (!api_->is_maintenance_mode()) {
+                 if (needRefreshAppOption_) {
+                     api_->deploy_config_file("fcitx5.yaml", "config_version");
+@@ -582,6 +597,7 @@ void RimeEngine::notify(RimeSessionId session, const std::string &messageType,
+             needRefreshAppOption_ = false;
+             message = _("Rime has encountered an error. "
+                         "See log for details.");
++            icon = "error";
+             blockMessage = true;
+         }
+     } else if (messageType == "option") {

@@ -81,7 +81,11 @@ final class ServerManager: Sendable {
       }
       enumerate("data/pinyin", exclude: ["data/pinyin/user.dict", "data/pinyin/user.history"])
     } else if keyboard == "Rime" {
-      enumerate("data/rime")
+      enumerate(
+        "data/rime",
+        exclude: [
+          "data/rime/rime_ice.userdb/", "data/rime/deleted_phrases.tsv",
+        ])
     }
     let localePath = documents.appendingPathComponent("tmp/locale")
     if FileManager.default.fileExists(atPath: localePath.path) {
@@ -232,7 +236,8 @@ struct SyncConfigView: View {
     .onReceive(
       NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
     ) { _ in
-      // Back to main screen when moving app to background, so that switching back doesn't trigger another sync.
+      // Back to main screen when moving app to background, so switching back does not trigger
+      // another sync.
       dismiss()
     }
     .task {
