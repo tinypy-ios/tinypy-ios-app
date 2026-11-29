@@ -17,7 +17,9 @@ def unpack(download: Path) -> Path:
     assert len(apps) == 1, f"Expected one Fcitx5.app; found {apps}"
     app = apps[0]
     rime_data = app / "PlugIns/Rime.appex/share/rime-data"
-    assert (rime_data / "default.yaml").is_file(), f"RIME data missing in {app}"
+    # TinyPY ships precompiled data only: the keyboard never deploys on the phone.
+    assert (rime_data / "build/default.yaml").is_file(), f"RIME data missing in {app}"
+    assert (rime_data / "build/rime_ice.table.bin").is_file(), f"RIME dictionary missing in {app}"
     return app.resolve()
 
 
