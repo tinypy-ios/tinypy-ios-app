@@ -178,7 +178,9 @@ public class ViewModel: ObservableObject {
     setCandidates("", "", "", 0, [], 0, -1, false, false, [], false, false, false)
   }
 
-  func scroll(_ inputContext: String, _ candidates: [CandidateEntry], _ revision: UInt64, _ end: Bool) {
+  func scroll(
+    _ inputContext: String, _ candidates: [CandidateEntry], _ revision: UInt64, _ end: Bool
+  ) {
     guard self.inputContext == inputContext, candidateRevision == revision else {
       return
     }

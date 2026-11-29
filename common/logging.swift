@@ -1,7 +1,8 @@
 import Foundation
 import OSLog
 
-private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "TinyPY", category: "FcitxLog")
+private let logger = Logger(
+  subsystem: Bundle.main.bundleIdentifier ?? "TinyPY", category: "FcitxLog")
 
 // swift-format-ignore: AlwaysUseLowerCamelCase
 public func FCITX_DEBUG(_ message: String) {
