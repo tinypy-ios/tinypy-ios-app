@@ -309,6 +309,8 @@ def session(artifacts: Path) -> Generator[tuple[Simulator, WebDriver], None, Non
         options.set_capability("forceSimulatorSoftwareKeyboardPresence", True)
         options.set_capability("waitForIdleTimeout", 1)
         options.set_capability("showXcodeLog", True)
+        options.set_capability("wdaLaunchTimeout", 600000)
+        options.set_capability("wdaConnectionTimeout", 600000)
         driver = None
         try:
             driver = webdriver.Remote(server, options=options)
