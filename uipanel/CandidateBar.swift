@@ -49,6 +49,7 @@ struct CandidateBarView: View {
   let enterLabel: String
   let enterHighlight: Bool
   let hasPreedit: Bool
+  let showsLayerBackButton: Bool
   @Binding var expanded: Bool
   @Binding var pendingScroll: Int
   @State private var visibleRows = Set<Int>()
@@ -160,7 +161,7 @@ struct CandidateBarView: View {
             }
           } else {
             ScrollView(.horizontal) {
-              // Use LazyHStack so that onAppear is triggered only when candidate is scrolled into view.
+              // LazyHStack triggers onAppear only when a candidate scrolls into view.
               LazyHStack(spacing: candidateGap) {
                 ForEach(Array(candidates.enumerated()), id: \.offset) { index, candidate in
                   CandidateView(
@@ -179,12 +180,12 @@ struct CandidateBarView: View {
               }.frame(
                 height: barHeightExcludePreedit
               )
-              // Force re-render, otherwise scrolling to the first candidate may fail due to the first isn't rendered.
+              // Re-render so the first candidate exists when scrolling back to it.
               .id(batch)
             }.scrollIndicators(.hidden)  // Hide scroll bar as native keyboard.
               .padding([.leading], columnGap / 2)
               .onChange(of: [batch, highlighted]) { newValues in
-                // Watch batch instead of candidates because we don't want to reset on loading more.
+                // Watch batch so loading more candidates does not reset the scroll position.
                 let newHighlighted = newValues[1]
                 // Test in mozc by typing mizu and space through all candidates.
                 proxy.scrollTo(
@@ -271,6 +272,8 @@ struct CandidateBarView: View {
               label: enterLabel, cr: hasPreedit,
               disable: false, highlight: enterHighlight)
           }
+        } else if showsLayerBackButton {
+          LayerBackButton(width: width / 7)
         } else {
           if candidates.isEmpty {
             DismissKeyboardButton()

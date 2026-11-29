@@ -3,6 +3,7 @@
 #include "iosfrontend-swift.h"
 
 #include <atomic>
+#include <fcitx/userinterface.h>
 #include <utility>
 
 namespace fcitx {
@@ -132,7 +133,9 @@ void IosFrontend::forwardKey(const std::string &program,
 
 void IosFrontend::focusIn(const std::string &program,
                           const std::string &documentIdentifier) {
-    ensureInputContext(program, documentIdentifier).focusIn();
+    auto &ic = ensureInputContext(program, documentIdentifier);
+    ic.focusIn();
+    ic.updateUserInterface(UserInterfaceComponent::StatusArea);
 }
 
 void IosFrontend::focusOut(const std::string &program,

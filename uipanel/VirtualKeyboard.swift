@@ -3,6 +3,7 @@ import FcitxIpc
 import FcitxProtocol
 import SwiftUI
 import SwiftUtil
+import UIPanel
 
 public enum DisplayMode {
   case initial
@@ -80,9 +81,8 @@ public class ViewModel: ObservableObject {
   @Published var actions = [StatusAreaAction]()
   @Published var documentInfo: DocumentInfo? = nil
   @Published var inputMethods = [InputMethod]()
-  @Published var spaceLabel = ""
   @Published var enterLabel = ""
-  @Published var asciiMode = false
+  @Published private(set) var asciiMode = false
   @Published var enterHighlight = false
   @Published var textIsEmpty = false
   @Published var canUndo = false
@@ -106,6 +106,7 @@ public class ViewModel: ObservableObject {
   @Published var menuItems = [MenuItem]()
   @Published var showMenu = false
   @Published var showOpenURLFullAccessDialog = false
+  @Published public var showPrivateRimeDataNotice = false
 
   @Published var bubbleX: CGFloat = 0
   @Published var bubbleY: CGFloat = 0
@@ -120,6 +121,8 @@ public class ViewModel: ObservableObject {
   @Published var bubbleFontSize: CGFloat? = nil
 
   var hasPreedit: Bool { !preedit.isEmpty || hasClientPreedit }
+  var spaceLabel: String { asciiMode ? "EN" : "拼" }
+  var isNumberOrSymbolLayer: Bool { mode == .numbers || mode == .symbols }
 
   public func setDisplayMode(_ mode: DisplayMode, resetReturnMode: Bool = false) {
     let shouldResetInput = self.mode == .candidates && mode == .numpad
@@ -131,12 +134,15 @@ public class ViewModel: ObservableObject {
       returnMode = .numpad
     } else if self.mode == .candidates && mode == .symbol {
       returnMode = .candidates
-    } else if self.mode == .numbers && mode == .symbols {
-      returnMode = .numbers
     } else if self.mode == .numbers && mode == .symbol {
       returnMode = .numbers
     } else if self.mode == .symbols && mode == .symbol {
       returnMode = .symbols
+    } else if mode == .numbers || mode == .symbols {
+      returnMode = .initial
+    }
+    if mode == .numbers || mode == .symbols {
+      expanded = false
     }
     self.mode = mode
     if shouldResetInput {
@@ -145,8 +151,19 @@ public class ViewModel: ObservableObject {
   }
 
   func popDisplayMode() {
-    self.mode = returnMode
+    switch mode {
+    case .numbers:
+      returnToPinyin()
+    case .symbols:
+      setDisplayMode(.numbers)
+    default:
+      self.mode = returnMode
+    }
     returnMode = .initial
+  }
+
+  func returnToPinyin() {
+    setDisplayMode(hasPreedit ? .candidates : .initial, resetReturnMode: true)
   }
 
   func setCandidates(
@@ -155,8 +172,10 @@ public class ViewModel: ObservableObject {
     _ highlighted: Int32, _ bulk: Bool, _ hasClientPreedit: Bool, _ tabActions: [CandidateAction],
     _ hasPrev: Bool, _ hasNext: Bool, _ endReached: Bool
   ) {
-    if !auxUp.isEmpty || !preedit.isEmpty || !candidates.isEmpty {
-      setDisplayMode(.candidates)
+    if !auxUp.isEmpty || !preedit.isEmpty || hasClientPreedit || !candidates.isEmpty {
+      if !isNumberOrSymbolLayer {
+        setDisplayMode(.candidates)
+      }
       if candidates.isEmpty || (preedit.isEmpty && !hasClientPreedit) {
         // Empty candidate lists cannot be expanded; collapse predictions so users can keep typing.
         expanded = false
@@ -185,8 +204,6 @@ public class ViewModel: ObservableObject {
 
   public func clearInputPanel() {
     setCandidates("", "", "", 0, [], 0, -1, false, false, [], false, false, false)
-    asciiMode = false
-    spaceLabel = "拼"
   }
 
   func scroll(
@@ -228,14 +245,17 @@ public class ViewModel: ObservableObject {
   func setCurrentInputMethod(_ im: String, _ inputMethods: [InputMethod]) {
     self.inputMethods = inputMethods
     _ = im
-    spaceLabel = asciiMode ? "EN" : "拼"
+  }
+
+  func setAsciiMode(_ asciiMode: Bool) {
+    if self.asciiMode != asciiMode {
+      self.asciiMode = asciiMode
+    }
   }
 
   func toggleAsciiMode() {
     resetLayerIfNotLocked()
-    client.keyPressed("", "ShiftLeft")
-    asciiMode.toggle()
-    spaceLabel = asciiMode ? "EN" : "拼"
+    toggleRimeAsciiMode(inputContext)
   }
 
   func showLanguageMenu(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) {
@@ -249,7 +269,7 @@ public class ViewModel: ObservableObject {
             client.resetInput()
             client.triggerUnicode()
           }),
-        MenuItem(text: "表情符号", action: { client.globe() }),
+        MenuItem(text: "表情符号", action: { self.setDisplayMode(.symbol) }),
         MenuItem(
           text: "快速短语",
           action: {
@@ -382,7 +402,13 @@ public class ViewModel: ObservableObject {
     case .go:
       enterLabel = "前往"
     case .next:
-      enterLabel = "换行"
+      enterLabel = "下一项"
+    case .continue:
+      enterLabel = "继续"
+    case .join:
+      enterLabel = "加入"
+    case .route:
+      enterLabel = "路线"
     case .search:
       enterLabel = "搜索"
     case .send:
@@ -538,7 +564,9 @@ public struct VirtualKeyboardView: View {
           VStack(spacing: 0) {
             if viewModel.mode == .initial {
               ToolbarView(width: width)
-            } else if viewModel.mode == .candidates {
+            } else if viewModel.mode == .candidates
+              || (viewModel.isNumberOrSymbolLayer && viewModel.hasPreedit)
+            {
               CandidateBarView(
                 width: width, auxUp: viewModel.auxUp, preedit: viewModel.preedit,
                 caret: viewModel.caret, candidates: viewModel.candidates,
@@ -551,10 +579,10 @@ public struct VirtualKeyboardView: View {
                 enterLabel: viewModel.enterLabel,
                 enterHighlight: viewModel.enterHighlight,
                 hasPreedit: viewModel.hasPreedit,
+                showsLayerBackButton: viewModel.isNumberOrSymbolLayer,
                 expanded: $viewModel.expanded,
                 pendingScroll: $viewModel.pendingScroll)
-            }
-            if viewModel.mode == .numbers || viewModel.mode == .symbols {
+            } else if viewModel.isNumberOrSymbolLayer {
               ToolbarView(width: width, showsBackButton: true)
             }
             if viewModel.mode == .statusArea {
@@ -624,6 +652,11 @@ public struct VirtualKeyboardView: View {
             message: NSLocalizedString(
               "Full access is required to open the main app.", comment: ""),
             onDismiss: { viewModel.showOpenURLFullAccessDialog = false })
+        } else if viewModel.showPrivateRimeDataNotice {
+          ToastView(message: "完全访问已关闭，使用本地词库和删词记录。", actionTitle: "知道了") {
+            viewModel.showPrivateRimeDataNotice = false
+          }
+          .frame(maxHeight: .infinity, alignment: .top)
         }
       }
       .environment(\.totalHeight, viewModel.totalHeight)

@@ -114,6 +114,24 @@ struct ToolbarButtons: View {
   }
 }
 
+struct LayerBackButton: View {
+  @Environment(\.colorScheme) var colorScheme
+  @Environment(\.totalHeight) var totalHeight
+  let width: CGFloat
+
+  var body: some View {
+    Button {
+      vm.popDisplayMode()
+    } label: {
+      Image(systemName: "arrow.backward")
+        .foregroundColor(getNormalForeground(colorScheme))
+        .frame(width: width, height: getBarHeight(totalHeight))
+    }
+    .accessibilityLabel(Text("返回"))
+    .accessibilityIdentifier("TinyPYLayerBack")
+  }
+}
+
 struct ToolbarView: View {
   @Environment(\.colorScheme) var colorScheme
   @Environment(\.totalHeight) var totalHeight
@@ -124,13 +142,7 @@ struct ToolbarView: View {
   var body: some View {
     HStack(spacing: 0) {
       if showsBackButton {
-        Button {
-          vm.popDisplayMode()
-        } label: {
-          Image(systemName: "arrow.backward")
-            .foregroundColor(getNormalForeground(colorScheme))
-            .frame(width: width / 7, height: getBarHeight(totalHeight))
-        }
+        LayerBackButton(width: width / 7)
       } else if viewModel.clipboardSuggestionText != nil {
         Button {
           viewModel.dismissClipboardSuggestion()

@@ -18,12 +18,13 @@ public func setCandidatesAsync(
   _ program: String, _ inputContext: String, _ auxUp: String, _ preedit: String,
   _ caret: Int32, _ candidates: [CandidateEntry], _ revision: UInt64,
   _ highlighted: Int32, _ bulk: Bool, _ hasClientPreedit: Bool, _ tabActionsJSON: String,
-  _ hasPrev: Bool, _ hasNext: Bool, _ endReached: Bool
+  _ hasPrev: Bool, _ hasNext: Bool, _ endReached: Bool, _ asciiMode: Bool
 ) {
   DispatchQueue.main.async {
     guard let client, client.isCurrentProgram(program), inputContextIsFocused(inputContext) else {
       return
     }
+    vm.setAsciiMode(asciiMode)
     vm.setCandidates(
       inputContext, auxUp, preedit, caret, candidates, revision, highlighted, bulk,
       hasClientPreedit,
@@ -65,12 +66,13 @@ public struct StatusAreaAction: Identifiable, Sendable {
 }
 
 public func setStatusAreaAsync(
-  _ program: String, _ inputContext: String, _ actions: [StatusAreaAction]
+  _ program: String, _ inputContext: String, _ actions: [StatusAreaAction], _ asciiMode: Bool
 ) {
   DispatchQueue.main.async {
     guard let client, client.isCurrentProgram(program), inputContextIsFocused(inputContext) else {
       return
     }
+    vm.setAsciiMode(asciiMode)
     vm.setStatusArea(inputContext, actions)
   }
 }

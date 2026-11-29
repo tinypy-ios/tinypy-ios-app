@@ -84,7 +84,8 @@ struct ContextMenuOverlay: View {
     if menuSize.height > containerSize.height {
       hasScroll = true
     }
-    return CGPoint(x: x + menuSize.width / 2, y: y + min(containerSize.height, menuSize.height) / 2)
+    return CGPoint(
+      x: x + menuSize.width / 2, y: y + min(containerSize.height, menuSize.height) / 2)
   }
 }
 

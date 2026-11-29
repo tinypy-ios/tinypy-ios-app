@@ -91,9 +91,8 @@ struct StatusAreaView: View {
                 VStack {
                   ZStack {
                     Circle().fill(Color.gray).frame(width: circleDiameter, height: circleDiameter)
-                    Image(systemName: "chevron.left.chevron.right").resizable().scaledToFit().frame(
-                      width: 24
-                    ).foregroundColor(.white)
+                    Image(systemName: "chevron.left.chevron.right")
+                      .resizable().scaledToFit().frame(width: 24).foregroundColor(.white)
                   }
                   Text(action.desc).foregroundColor(.primary)
                     .lineLimit(1)  // Keep buttons same height.

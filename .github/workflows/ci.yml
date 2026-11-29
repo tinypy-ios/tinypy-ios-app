@@ -124,6 +124,25 @@ jobs:
           name: simulator-app
           path: build/SIMULATORARM64/src/Fcitx5.app.zip
 
+      - name: Archive OS64 app for Ad Hoc signing
+        if: ${{ matrix.platform == 'OS64' }}
+        run: |
+          mkdir "$RUNNER_TEMP/tinypy-os64"
+          cd "$RUNNER_TEMP/tinypy-os64"
+          tar -czf Fcitx5-app.tar.gz -C "$GITHUB_WORKSPACE/build/OS64" \
+            src/Fcitx5.app assets/app.entitlements assets/keyboard.entitlements
+          shasum -a 256 Fcitx5-app.tar.gz > SHA256SUMS
+          printf 'ci_run_id=%s\nci_sha=%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" > source.txt
+
+      - name: Upload OS64 app for Ad Hoc signing
+        if: ${{ matrix.platform == 'OS64' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: os64-signing-app
+          path: ${{ runner.temp }}/tinypy-os64/
+          overwrite: true
+          if-no-files-found: error
+
       - name: Pack IPA
         if: ${{ matrix.platform == 'OS64' }}
         working-directory: build/OS64/src

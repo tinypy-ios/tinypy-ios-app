@@ -3,11 +3,13 @@ import Foundation
 
 private let useAppGroup = true  // On simulator, turn this off to mock side load on real device.
 
-public let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+public let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
+  .first!
 // For SideStore, app group is not available, so fallback to documents.
 public let appGroup: URL = {
   guard useAppGroup,
-    let identifier = Bundle.main.object(forInfoDictionaryKey: "TinyPYAppGroupIdentifier") as? String
+    let identifier = Bundle.main.object(forInfoDictionaryKey: "TinyPYAppGroupIdentifier")
+      as? String
   else { return documents }
   return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
     ?? documents

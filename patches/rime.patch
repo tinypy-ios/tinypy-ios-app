@@ -9,7 +9,7 @@ index d8fd713..fd12c94 100644
  project(fcitx5-rime VERSION 5.1.17)
  
 diff --git a/src/rimecandidate.cpp b/src/rimecandidate.cpp
-index e339241..fa57db2 100644
+index e339241..555699f 100644
 --- a/src/rimecandidate.cpp
 +++ b/src/rimecandidate.cpp
 @@ -8,6 +8,7 @@
@@ -20,7 +20,7 @@ index e339241..fa57db2 100644
  #include <fcitx/candidatelist.h>
  #include <memory>
  #include <rime_api.h>
-@@ -15,6 +16,61 @@
+@@ -15,6 +16,83 @@
  
  namespace fcitx::rime {
  
@@ -42,8 +42,8 @@ index e339241..fa57db2 100644
 +    }
 +    char deleteKey[64];
 +    const auto supported =
-+        api->config_get_string(&config, "phrase_blacklist/delete_key", deleteKey,
-+                               sizeof(deleteKey)) &&
++        api->config_get_string(&config, "phrase_blacklist/delete_key",
++                               deleteKey, sizeof(deleteKey)) &&
 +        std::strcmp(deleteKey, "Control+Shift+Delete") == 0;
 +    api->config_close(&config);
 +    return supported;
@@ -56,9 +56,28 @@ index e339241..fa57db2 100644
 +
 +bool highlightTinyPyWord(rime_api_t *api, RimeSessionId session, size_t index,
 +                         const CandidateWord &candidate) {
++    RIME_STRUCT(RimeContext, previous);
++    if (!api->get_context(session, &previous)) {
++        return false;
++    }
++    const auto &previousMenu = previous.menu;
++    const auto previousSlot = previousMenu.highlighted_candidate_index;
++    const bool hasPrevious = previousMenu.page_size > 0 &&
++                             previousMenu.page_no >= 0 && previousSlot >= 0 &&
++                             previousSlot < previousMenu.num_candidates;
++    const auto previousIndex = hasPrevious
++                                   ? static_cast<size_t>(previousMenu.page_no) *
++                                             previousMenu.page_size +
++                                         previousSlot
++                                   : 0;
++    api->free_context(&previous);
++    if (!hasPrevious) {
++        return false;
++    }
 +    api->highlight_candidate(session, index);
 +    RIME_STRUCT(RimeContext, context);
 +    if (!api->get_context(session, &context)) {
++        api->highlight_candidate(session, previousIndex);
 +        return false;
 +    }
 +    const auto &menu = context.menu;
@@ -73,6 +92,9 @@ index e339241..fa57db2 100644
 +                      (current.comment ? current.comment : "");
 +    }
 +    api->free_context(&context);
++    if (!matches) {
++        api->highlight_candidate(session, previousIndex);
++    }
 +    return matches;
 +}
 +
@@ -82,7 +104,7 @@ index e339241..fa57db2 100644
  RimeCandidateWord::RimeCandidateWord(RimeEngine *engine,
                                       const RimeCandidate &candidate, int idx)
      : engine_(engine), idx_(idx) {
-@@ -135,15 +191,32 @@ const CandidateWord &RimeCandidateList::candidateFromAll(int idx) const {
+@@ -135,15 +213,32 @@ const CandidateWord &RimeCandidateList::candidateFromAll(int idx) const {
  
  int RimeCandidateList::totalSize() const { return -1; }
  
@@ -118,7 +140,7 @@ index e339241..fa57db2 100644
      action.setId(0);
      action.setText(_("Forget word"));
      actions.push_back(std::move(action));
-@@ -151,6 +224,29 @@ RimeCandidateList::candidateActions(const CandidateWord & /*candidate*/) const {
+@@ -151,6 +246,31 @@ RimeCandidateList::candidateActions(const CandidateWord & /*candidate*/) const {
  }
  
  void RimeCandidateList::triggerAction(const CandidateWord &candidate, int id) {
@@ -138,6 +160,8 @@ index e339241..fa57db2 100644
 +                        ic_, Key(FcitxKey_Delete,
 +                                 KeyStates{KeyState::Ctrl, KeyState::Shift}));
 +                    state->keyEvent(event);
++                } else {
++                    state->updateUI(ic_);
 +                }
 +                return;
 +            }
@@ -149,7 +173,7 @@ index e339241..fa57db2 100644
          return;
      }
 diff --git a/src/rimeengine.cpp b/src/rimeengine.cpp
-index c762aa1..8419dd9 100644
+index c762aa1..c7c4471 100644
 --- a/src/rimeengine.cpp
 +++ b/src/rimeengine.cpp
 @@ -53,6 +53,8 @@
@@ -161,7 +185,31 @@ index c762aa1..8419dd9 100644
  FCITX_DEFINE_LOG_CATEGORY(rime_log, "rime");
  
  namespace fcitx::rime {
-@@ -186,12 +188,7 @@ RimeEngine::RimeEngine(Instance *instance)
+@@ -180,18 +182,31 @@ private:
+
+ bool RimeEngine::firstRun_ = true;
+
++class LatinModeAction : public SimpleAction {
++public:
++    explicit LatinModeAction(RimeEngine *engine) : engine_(engine) {}
++
++    bool isChecked(InputContext *ic) const override {
++        auto *state = engine_->state(ic);
++        auto *api = engine_->api();
++        if (!state || api->is_maintenance_mode()) {
++            return false;
++        }
++        const auto session = state->session();
++        return session && api->get_option(session, RIME_ASCII_MODE);
++    }
++
++private:
++    RimeEngine *engine_;
++};
++
+ RimeEngine::RimeEngine(Instance *instance)
+     : instance_(instance), api_(EnsureRimeApi()),
+       factory_([this](InputContext &ic) { return new RimeState(this, ic); }),
        sessionPool_(this, getSharedStatePolicy()) {
      if constexpr (isAndroid() || isApple()) {
          const auto &sp = StandardPaths::global();
@@ -175,15 +223,61 @@ index c762aa1..8419dd9 100644
      } else {
          sharedDataDir_ = RIME_DATA_DIR;
      }
-@@ -205,6 +202,7 @@ RimeEngine::RimeEngine(Instance *instance)
+@@ -203,8 +218,53 @@ RimeEngine::RimeEngine(Instance *instance)
+     separatorAction_.setSeparator(true);
+     instance_->userInterfaceManager().registerAction("fcitx-rime-separator",
                                                       &separatorAction_);
++    latinModeAction_ = std::make_unique<LatinModeAction>(this);
++    latinModeAction_->setShortText(_("Latin Mode"));
++    latinModeAction_->setCheckable(true);
++    latinModeAction_->connect<SimpleAction::Activated>(
++        [this](InputContext *ic) {
++            if (auto *state = this->state(ic);
++                state && !api_->is_maintenance_mode()) {
++                if (!api_->get_option(state->session(), RIME_ASCII_MODE)) {
++                    commitFirstAction_.activate(ic);
++                }
++                state->toggleLatinMode();
++                state->updateUI(ic);
++                ic->updateUserInterface(UserInterfaceComponent::StatusArea);
++            }
++        });
++    instance_->userInterfaceManager().registerAction("fcitx-rime-latin-mode",
++                                                     latinModeAction_.get());
++    commitFirstAction_.connect<SimpleAction::Activated>(
++        [this](InputContext *ic) {
++            auto *state = this->state(ic);
++            if (!state || api_->is_maintenance_mode()) {
++                return;
++            }
++            const auto session = state->session(false);
++            if (!session) {
++                return;
++            }
++#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
++            if (RIME_API_AVAILABLE(api_, highlight_candidate) &&
++                ic->inputPanel().candidateList()) {
++                api_->highlight_candidate(session, 0);
++            }
++#endif
++            if (api_->commit_composition(session)) {
++                RIME_STRUCT(RimeCommit, commit);
++                if (api_->get_commit(session, &commit)) {
++                    ic->commitString(commit.text);
++                    api_->free_commit(&commit);
++                }
++                state->updateUI(ic);
++            }
++        });
++    instance_->userInterfaceManager().registerAction("fcitx-rime-commit-first",
++                                                     &commitFirstAction_);
      deployAction_.setIcon("fcitx_rime_deploy");
      deployAction_.setShortText(_("Deploy"));
 +#if 0
      deployAction_.connect<SimpleAction::Activated>([this](InputContext *ic) {
          deploy();
          auto *state = this->state(ic);
-@@ -214,10 +212,12 @@ RimeEngine::RimeEngine(Instance *instance)
+@@ -214,10 +274,12 @@ RimeEngine::RimeEngine(Instance *instance)
      });
      instance_->userInterfaceManager().registerAction("fcitx-rime-deploy",
                                                       &deployAction_);
@@ -196,7 +290,7 @@ index c762aa1..8419dd9 100644
      syncAction_.connect<SimpleAction::Activated>([this](InputContext *ic) {
          sync(/*userTriggered=*/true);
          auto *state = this->state(ic);
-@@ -225,10 +225,19 @@ RimeEngine::RimeEngine(Instance *instance)
+@@ -225,10 +282,20 @@ RimeEngine::RimeEngine(Instance *instance)
              state->updateUI(ic);
          }
      });
@@ -209,6 +303,7 @@ index c762aa1..8419dd9 100644
 +    });
      instance_->userInterfaceManager().registerAction("fcitx-rime-sync",
                                                       &syncAction_);
++    schemaMenu_.addAction(latinModeAction_.get());
      schemaMenu_.addAction(&separatorAction_);
 +#if 0
      schemaMenu_.addAction(&deployAction_);
@@ -216,7 +311,7 @@ index c762aa1..8419dd9 100644
      schemaMenu_.addAction(&syncAction_);
      globalConfigReloadHandle_ = instance_->watchEvent(
          EventType::GlobalConfigReloaded, EventWatcherPhase::Default,
-@@ -334,7 +343,9 @@ void RimeEngine::rimeStart(bool fullcheck) {
+@@ -334,7 +401,9 @@ void RimeEngine::rimeStart(bool fullcheck) {
      }
      api_->initialize(&fcitx_rime_traits);
      api_->set_notification_handler(&rimeNotificationHandler, this);
@@ -227,7 +322,7 @@ index c762aa1..8419dd9 100644
  
      if (!api_->is_maintenance_mode()) {
          updateAppOptions();
-@@ -489,7 +500,9 @@ void RimeEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
+@@ -489,7 +558,9 @@ void RimeEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
                   << event.isRelease();
      auto *inputContext = event.inputContext();
      if (!event.isRelease()) {
@@ -238,7 +333,7 @@ index c762aa1..8419dd9 100644
              deploy();
              event.filterAndAccept();
              return;
-@@ -562,12 +575,14 @@ void RimeEngine::notify(RimeSessionId session, const std::string &messageType,
+@@ -562,12 +633,14 @@ void RimeEngine::notify(RimeSessionId session, const std::string &messageType,
      bool blockMessage = false;
      if (messageType == "deploy") {
          tipId = "fcitx-rime-deploy";
@@ -254,7 +349,7 @@ index c762aa1..8419dd9 100644
              if (!api_->is_maintenance_mode()) {
                  if (needRefreshAppOption_) {
                      api_->deploy_config_file("fcitx5.yaml", "config_version");
-@@ -582,6 +597,7 @@ void RimeEngine::notify(RimeSessionId session, const std::string &messageType,
+@@ -582,6 +655,7 @@ void RimeEngine::notify(RimeSessionId session, const std::string &messageType,
              needRefreshAppOption_ = false;
              message = _("Rime has encountered an error. "
                          "See log for details.");
@@ -262,3 +357,34 @@ index c762aa1..8419dd9 100644
              blockMessage = true;
          }
      } else if (messageType == "option") {
+@@ -728,17 +802,6 @@ void RimeEngine::updateSchemaMenu() {
+     RimeSchemaList list;
+     list.size = 0;
+     if (api_->get_schema_list(&list)) {
+-        schemActions_.emplace_back();
+-
+-        schemActions_.back().setShortText(_("Latin Mode"));
+-        schemActions_.back().connect<SimpleAction::Activated>(
+-            [this](InputContext *ic) {
+-                auto *state = this->state(ic);
+-                state->toggleLatinMode();
+-                imAction_->update(ic);
+-            });
+-        instance_->userInterfaceManager().registerAction(&schemActions_.back());
+-        schemaMenu_.insertAction(&separatorAction_, &schemActions_.back());
+         for (size_t i = 0; i < list.size; i++) {
+             schemActions_.emplace_back();
+             std::string schemaId = list.list[i].schema_id;
+diff --git a/src/rimeengine.h b/src/rimeengine.h
+index 459e727..fcce172 100644
+--- a/src/rimeengine.h
++++ b/src/rimeengine.h
+@@ -205,6 +205,8 @@ private:
+     bool needRefreshAppOption_ = false;
+
+     std::unique_ptr<Action> imAction_;
++    std::unique_ptr<SimpleAction> latinModeAction_;
++    SimpleAction commitFirstAction_;
+     SimpleAction separatorAction_;
+     SimpleAction deployAction_;
+     SimpleAction syncAction_;

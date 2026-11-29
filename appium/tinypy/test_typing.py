@@ -32,6 +32,13 @@ HOST_FIELD = "ClipboardEditText"
 KEY_PREFIX = "TinyPYKey-"
 BACKSPACE = f"{KEY_PREFIX}Backspace"
 CANDIDATE_PREFIX = "TinyPYCandidate-"
+
+# W10 simulator assertions:
+# - TinyPYKey-Lang and TinyPYKey-Space show 英/EN after toggle; nihao commits literally.
+# - In Chinese mode, type nihao and tap TinyPYKey-123; TinyPYCandidate-0 stays visible.
+# - On that number layer, tap TinyPYKey-，; the host receives 你好，.
+# - TinyPYKey-Pinyin returns to the letter keys without dropping active candidates.
+
 EXPAND = "TinyPYExpandCandidates"
 NEXT_PAGE = "TinyPYNextCandidates"
 SETTINGS = "com.apple.Preferences"

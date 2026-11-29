@@ -134,7 +134,7 @@ def sign_bundle(app, extension, keychain, fingerprint, entitlements):
 
 def signing_entitlements(template_path, profile, identifier, app_group, team, path):
     if not template_path.is_file():
-        raise SigningError("CMake did not generate the signing entitlements in build/OS64/assets.")
+        raise SigningError(f"The CI device artifact lacks the signing entitlements: {template_path.name}.")
     template = load_plist(template_path)
     if template != {GROUPS: [app_group]}:
         raise SigningError(f"{template_path.name} differs from the expected App Group; check APP_GROUP_IDENTIFIER.")
@@ -173,7 +173,7 @@ def release(api, scratch, source, artifacts, identifier, extension_id, app_group
     info = load_plist(app / "Info.plist")
     extension_info = load_plist(extension / "Info.plist")
     if info["CFBundleIdentifier"] != identifier or extension_info["CFBundleIdentifier"] != extension_id:
-        raise SigningError("App or keyboard bundle ID differs from BUNDLE_IDENTIFIER. Check TinyPY's CMake configuration.")
+        raise SigningError("BUNDLE_IDENTIFIER must match the IDs baked into the CI device app. Check CI's CMake configuration.")
     if any(entry.get("TinyPYAppGroupIdentifier") != app_group for entry in (info, extension_info)):
         raise SigningError("The app or keyboard runtime App Group differs from group.BUNDLE_IDENTIFIER.")
     data = extension / "share/rime-data"

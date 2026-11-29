@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftUtil
+import UIPanel
 
 let keyRepeatInterval = 0.08
 
@@ -96,7 +97,9 @@ struct KeyView: View {
           onOrderedKeyPress: {
             return {
               vm.resetLayerIfNotLocked()
-              if forward {
+              if forward && vm.isNumberOrSymbolLayer {
+                commitCandidatesThenInsert(vm.inputContext, key)
+              } else if forward {
                 client.resetInput()
                 client.forwardKey(key, code)
               } else {
@@ -468,13 +471,14 @@ struct NumpadKeyView: View {
 
 struct LanguageKeyView: View {
   @Environment(\.colorScheme) var colorScheme
+  @ObservedObject private var viewModel = vm
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
   let height: CGFloat
 
   var body: some View {
-    Text(vm.asciiMode ? "英" : "中")
+    Text(viewModel.asciiMode ? "英" : "中")
       .accessibilityIdentifier("TinyPYKey-Lang")
       .keyProperties(
         x: x, y: y, width: width, height: height,
@@ -504,6 +508,6 @@ struct PinyinKeyView: View {
         pressedBackground: getNormalBackground(colorScheme),
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
-        action: GestureAction(onTap: { vm.setDisplayMode(.initial) }))
+        action: GestureAction(onTap: { vm.returnToPinyin() }))
   }
 }

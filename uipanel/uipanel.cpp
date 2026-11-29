@@ -1,5 +1,6 @@
 #include <fcitx/action.h>
 #include <fcitx/inputcontextmanager.h>
+#include <fcitx/inputmethodentry.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/menu.h>
 #include <fcitx/statusarea.h>
@@ -54,6 +55,18 @@ InputContext *findInputContext(Instance *instance, std::string_view token) {
         uuid[i] = static_cast<uint8_t>((high << 4) | low);
     }
     return instance->inputContextManager().findByUUID(uuid);
+}
+
+Action *rimeAction(Instance *instance, InputContext *ic, const char *name) {
+    const auto *entry = instance->inputMethodEntry(ic);
+    return entry && entry->uniqueName() == "rime"
+               ? instance->userInterfaceManager().lookupAction(name)
+               : nullptr;
+}
+
+bool rimeAsciiMode(Instance *instance, InputContext *ic) {
+    auto *action = rimeAction(instance, ic, "fcitx-rime-latin-mode");
+    return action && action->isChecked(ic);
 }
 
 } // namespace
@@ -134,7 +147,8 @@ void UIPanel::update(UserInterfaceComponent component,
         KeyboardUI::setCandidatesAsync(
             inputContext->program(), inputContextToken(*inputContext), auxUp,
             preedit, caret, candidates, candidateRevision_, highlighted, false,
-            hasClientPreedit, "[]", hasPrev, hasNext, false);
+            hasClientPreedit, "[]", hasPrev, hasNext, false,
+            rimeAsciiMode(instance_, inputContext));
         break;
     }
     case UserInterfaceComponent::StatusArea:
@@ -197,7 +211,7 @@ void UIPanel::expand(InputContext &ic, const std::string &auxUp,
     KeyboardUI::setCandidatesAsync(
         ic.program(), inputContextToken(ic), auxUp, preedit, caret, candidates,
         candidateRevision_, 0, true, hasClientPreedit, tabActions, false, false,
-        endReached);
+        endReached, rimeAsciiMode(instance_, &ic));
 }
 
 std::shared_ptr<CandidateList>
@@ -255,6 +269,9 @@ KeyboardUI::StatusAreaAction convertAction(Action *action, InputContext *ic) {
 }
 
 void UIPanel::updateStatusArea(InputContext &ic) {
+    if (!ic.hasFocus()) {
+        return;
+    }
     auto actions = swift::Array<KeyboardUI::StatusAreaAction>::init();
     auto &statusArea = ic.statusArea();
     for (auto *action : statusArea.allActions()) {
@@ -264,8 +281,8 @@ void UIPanel::updateStatusArea(InputContext &ic) {
         }
         actions.append(convertAction(action, &ic));
     }
-    KeyboardUI::setStatusAreaAsync(ic.program(), inputContextToken(ic),
-                                   actions);
+    KeyboardUI::setStatusAreaAsync(ic.program(), inputContextToken(ic), actions,
+                                   rimeAsciiMode(instance_, &ic));
 }
 
 } // namespace fcitx
@@ -367,14 +384,11 @@ void activateCandidateTabAction(const char *inputContext, int id) {
     });
 }
 
-void selectCandidate(const char *inputContext, int index) {
+void selectCandidate(const char *inputContext, uint64_t revision, int index) {
     std::string token = inputContext;
     dispatcher->schedule([=] {
         auto *ic = fcitx::findInputContext(instance.get(), token);
-        if (!ic) {
-            return;
-        }
-        const auto &list = ic->inputPanel().candidateList();
+        auto list = fcitx::ui->candidateListForRevision(ic, revision);
         if (!list)
             return;
         const auto &bulk = list->toBulk();
@@ -389,10 +403,38 @@ void selectCandidate(const char *inputContext, int index) {
     });
 }
 
+void toggleRimeAsciiMode(const char *inputContext) {
+    std::string token = inputContext;
+    dispatcher->schedule([=] {
+        auto *ic = fcitx::findInputContext(instance.get(), token);
+        if (ic && ic->hasFocus()) {
+            if (auto *action = fcitx::rimeAction(instance.get(), ic,
+                                                 "fcitx-rime-latin-mode")) {
+                action->activate(ic);
+            }
+        }
+    });
+}
+
+void commitCandidatesThenInsert(const char *inputContext, const char *text) {
+    std::string token = inputContext, literal = text;
+    dispatcher->schedule([=] {
+        auto *ic = fcitx::findInputContext(instance.get(), token);
+        if (ic && ic->hasFocus()) {
+            if (auto *action = fcitx::rimeAction(instance.get(), ic,
+                                                 "fcitx-rime-commit-first")) {
+                action->activate(ic);
+            }
+            ic->commitString(literal);
+        }
+    });
+}
+
 void activateStatusAreaAction(const char *inputContext, int id) {
     std::string token = inputContext;
     dispatcher->schedule([=] {
-        if (auto *ic = fcitx::findInputContext(instance.get(), token)) {
+        if (auto *ic = fcitx::findInputContext(instance.get(), token);
+            ic && ic->hasFocus()) {
             auto *action =
                 instance->userInterfaceManager().lookupActionById(id);
             if (action) {

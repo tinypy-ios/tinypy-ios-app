@@ -14,7 +14,7 @@ struct CandidateTabActionItemView: View {
   var body: some View {
     VStack(spacing: 0) {
       ZStack {
-        // Use a hidden placeholder to maintain consistent height matching CandidateView regardless font size.
+        // Match CandidateView height with a hidden placeholder, regardless of font size.
         Text(" ").font(.system(size: candidateFontSize))
           .padding([.top, .bottom], candidateVerticalPadding)
           .hidden()

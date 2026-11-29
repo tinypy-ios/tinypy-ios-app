@@ -80,9 +80,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private var isChangingLines = false
   private var isSlidingBackspace = false
   private var hasMarkedText = false
+  private var lastBlacklistMirror = Date.distantPast
   static let keyboard = Bundle.main.bundleURL.deletingPathExtension().lastPathComponent
   static private var clipboardText = ""
   static private var firstLoad = true
+  static private var showedPrivateDataNotice = false
 
   private var program: String {
     uuid
@@ -92,16 +94,21 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     hasFullAccess ? appGroup : documents
   }
 
-  private func migratePrivateRimeData() {
-    guard hasFullAccess, appGroupAvailable else { return }
-    let source = documents.appendingPathComponent("data/rime")
-    let destination = appGroupData.appendingPathComponent("rime")
-    let files = FileManager.default
-    guard files.fileExists(atPath: source.path), !files.fileExists(atPath: destination.path)
-    else { return }
-    var changed = false
-    if !sync(source, destination, changed: &changed) {
-      FCITX_ERROR("Failed to migrate private RIME data to App Group")
+  private var rimeDataMigration: RimeDataMigration {
+    RimeDataMigration(
+      privateRime: documents.appendingPathComponent("data/rime"),
+      groupRime: appGroupData.appendingPathComponent("rime"))
+  }
+
+  private func mirrorRimeBlacklist(force: Bool = false) {
+    guard appGroupAvailable else { return }
+    let now = Date()
+    guard force || now.timeIntervalSince(lastBlacklistMirror) >= 2 else { return }
+    lastBlacklistMirror = now
+    do {
+      try rimeDataMigration.mirrorFromGroup(preservingPrivateEdits: !hasFullAccess)
+    } catch {
+      if force { FCITX_WARN("App Group RIME blacklist could not be read: \(error)") }
     }
   }
 
@@ -264,6 +271,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       MainActor.assumeIsolated {
         guard let self else { return }
         let currentDocumentState = self.currentDocumentState()
+        if self.hasFullAccess { self.mirrorRimeBlacklist() }
         if currentDocumentState.identifier != self.documentState?.identifier {
           self.cancelVerticalMovements()
           self.isSlidingBackspace = false
@@ -353,8 +361,12 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       KeyboardViewController.firstLoad = false
       logPaths()
       let dataRoot = keyboardDataRoot
-      migratePrivateRimeData()
       redirectStderr(dataRoot)
+      if hasFullAccess && appGroupAvailable {
+        rimeDataMigration.migrateToGroup()
+      } else {
+        mirrorRimeBlacklist(force: true)
+      }
       initProfile(dataRoot)
       // TODO: (this is tested in simulator) when user changes app locale in Settings,
       // app and keyboards are killed, but only if app is started first can it sync
@@ -377,7 +389,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     // The first measurement can use the previous orientation's height until onAppear updates it.
     // Invalidate UIKit's intrinsic size when SwiftUI publishes the corrected height.
     // Regression test (iPhone 17 simulator): dismiss the Chinese keyboard in landscape,
-    // rotate to normal portrait, then reopen it. Verify the toolbar and bottom row are not clipped.
+    // rotate to normal portrait, then reopen it. Verify the toolbar and bottom row aren't clipped.
     hostingController.sizingOptions = .intrinsicContentSize
     hostingController.view.translatesAutoresizingMaskIntoConstraints = false
     hostingController.view.backgroundColor = .clear
@@ -446,6 +458,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       updateDisplayModeForInputTraits()
       Fcitx.focusIn(program, currentDocumentIdentifier())
       self.resetInput()  // Avoid old context carried over.
+      if !hasFullAccess && !Self.showedPrivateDataNotice && rimeDataMigration.hasSharedSnapshot {
+        Self.showedPrivateDataNotice = true
+        vm.showPrivateRimeDataNotice = true
+      }
       startClipboardMonitoring()
     }
     startDocumentPolling()
@@ -455,6 +471,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     FCITX_INFO("viewWillDisappear \(self.uuid)")
     super.viewWillDisappear(animated)
     acceptsFcitxCommands = false
+    vm.showPrivateRimeDataNotice = false
+    if hasFullAccess { mirrorRimeBlacklist(force: true) }
     inputTraitsState = nil
     Fcitx.focusOut(program, currentDocumentIdentifier())
     stopDocumentPolling()
