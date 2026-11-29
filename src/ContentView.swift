@@ -73,35 +73,37 @@ struct ContentView: View {
   var body: some View {
     NavigationStack {
       List {
-#if !TINYPY_ONLY_RIME
-        Section(header: InputMethodsSectionHeaderView(enabledInputMethods: $viewModel.inputMethods))
-        {
-          let forEach = ForEach(viewModel.inputMethods, id: \.name) { inputMethod in
-            ConfigLinkView(
-              title: inputMethod.displayName, uri: "fcitx://config/inputmethod/\(inputMethod.name)"
-            )
-            .accessibilityIdentifier(inputMethod.name)
+        #if !TINYPY_ONLY_RIME
+          Section(
+            header: InputMethodsSectionHeaderView(enabledInputMethods: $viewModel.inputMethods)
+          ) {
+            let forEach = ForEach(viewModel.inputMethods, id: \.name) { inputMethod in
+              ConfigLinkView(
+                title: inputMethod.displayName,
+                uri: "fcitx://config/inputmethod/\(inputMethod.name)"
+              )
+              .accessibilityIdentifier(inputMethod.name)
+            }
+            if viewModel.inputMethods.count > 1 {
+              forEach.onDelete { offsets in viewModel.removeInputMethods(at: offsets) }
+                .onMove { indices, newOffset in
+                  viewModel.orderInputMethods(at: indices, to: newOffset)
+                }
+            } else {
+              forEach
+            }
           }
-          if viewModel.inputMethods.count > 1 {
-            forEach.onDelete { offsets in viewModel.removeInputMethods(at: offsets) }
-              .onMove { indices, newOffset in
-                viewModel.orderInputMethods(at: indices, to: newOffset)
-              }
-          } else {
-            forEach
-          }
-        }
-#endif
+        #endif
         Section {
           ConfigLinkView(
             title: NSLocalizedString("Global Config", comment: ""), uri: globalConfigUri
           )
           .accessibilityIdentifier("Global Config")
-#if !TINYPY_ONLY_RIME
-          NavigationLink(destination: AddonConfigView()) {
-            Text("Addon Config")
-          }.accessibilityIdentifier("Addon Config")
-#endif
+          #if !TINYPY_ONLY_RIME
+            NavigationLink(destination: AddonConfigView()) {
+              Text("Addon Config")
+            }.accessibilityIdentifier("Addon Config")
+          #endif
         }
 
         Section {
