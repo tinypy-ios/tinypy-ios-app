@@ -20,18 +20,20 @@ private final class TinyPYHomeModel: ObservableObject {
   @Published var showingWriteError = false
 
   private let directory = appGroupData.appendingPathComponent("rime", isDirectory: true)
-  private let keyboardIdentifier = Bundle(url: appBundleUrl.appendingPathComponent(
-    "PlugIns/Rime.appex"))?.bundleIdentifier
+  private let keyboardIdentifier = Bundle(
+    url: appBundleUrl.appendingPathComponent(
+      "PlugIns/Rime.appex"))?.bundleIdentifier
 
   func refresh() {
-    keyboardEnabled = keyboardIdentifier.map { identifier in
-      UITextInputMode.activeInputModes.contains { mode in
-        guard mode.responds(to: NSSelectorFromString("identifier")),
-          let modeID = mode.value(forKey: "identifier") as? String
-        else { return false }
-        return modeID == identifier || modeID.hasPrefix(identifier + ".")
-      }
-    } ?? false
+    keyboardEnabled =
+      keyboardIdentifier.map { identifier in
+        UITextInputMode.activeInputModes.contains { mode in
+          guard mode.responds(to: NSSelectorFromString("identifier")),
+            let modeID = mode.value(forKey: "identifier") as? String
+          else { return false }
+          return modeID == identifier || modeID.hasPrefix(identifier + ".")
+        }
+      } ?? false
     if !keyboardEnabled { fullAccess = nil }
     if appGroupAvailable {
       refreshGlossSettings()
@@ -86,7 +88,8 @@ private final class TinyPYHomeModel: ObservableObject {
     guard !phrases.isEmpty else { return }
     var requests = restoreRequests()
     requests.formUnion(phrases.map(\.id))
-    let text = (["# RimeInput-RestoreRequests-v1"] + requests.sorted()).joined(separator: "\n")
+    let text =
+      (["# RimeInput-RestoreRequests-v1"] + requests.sorted()).joined(separator: "\n")
       + "\n"
     guard write(text, to: "deleted_phrases.restore") else { return }
     requestReload()
@@ -105,10 +108,11 @@ private final class TinyPYHomeModel: ObservableObject {
   }
 
   private func restoreRequests() -> Set<String> {
-    Set(lines(in: "deleted_phrases.restore").compactMap { line in
-      guard !line.hasPrefix("#"), line.contains("\t") else { return nil }
-      return String(line)
-    })
+    Set(
+      lines(in: "deleted_phrases.restore").compactMap { line in
+        guard !line.hasPrefix("#"), line.contains("\t") else { return nil }
+        return String(line)
+      })
   }
 
   private func write(_ text: String, to file: String) -> Bool {
@@ -146,16 +150,18 @@ struct TinyPYHomeView: View {
           "显示英文释义",
           isOn: Binding(
             get: { model.glossEnabled },
-            set: { model.setGloss(hints: $0, pos: model.partOfSpeechEnabled) }))
-          .disabled(!appGroupAvailable)
-          .accessibilityIdentifier("TinyPYHome-GlossToggle")
+            set: { model.setGloss(hints: $0, pos: model.partOfSpeechEnabled) })
+        )
+        .disabled(!appGroupAvailable)
+        .accessibilityIdentifier("TinyPYHome-GlossToggle")
         Toggle(
           "显示词性（n. / v.）",
           isOn: Binding(
             get: { model.partOfSpeechEnabled },
-            set: { model.setGloss(hints: model.glossEnabled, pos: $0) }))
-          .disabled(!appGroupAvailable || !model.glossEnabled)
-          .accessibilityIdentifier("TinyPYHome-PartOfSpeechToggle")
+            set: { model.setGloss(hints: model.glossEnabled, pos: $0) })
+        )
+        .disabled(!appGroupAvailable || !model.glossEnabled)
+        .accessibilityIdentifier("TinyPYHome-PartOfSpeechToggle")
       }
       deletedPhrasesSection
       moreSection
