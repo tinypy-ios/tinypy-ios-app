@@ -414,7 +414,7 @@ class ScreenRun:
                 "mobile: touchAndHold",
                 {"x": horizontal, "y": vertical, "duration": 0.9},
             )
-            typing.element(driver, typing.DELETE_WORD_LABEL)
+            typing.element(driver, typing.DELETE_WORD_ID)
         if delete:
             self.check_delete()
 
@@ -428,10 +428,10 @@ class ScreenRun:
     def check_delete(self) -> None:
         driver = self.driver
         with self.step("steps/tinypy-after-delete"):
-            self.tap(typing.DELETE_WORD_LABEL)
+            self.tap(typing.DELETE_WORD_ID)
             self.until(
                 lambda _: (
-                    not typing.by_id(driver, typing.DELETE_WORD_LABEL)
+                    not typing.by_id(driver, typing.DELETE_WORD_ID)
                     and typing.is_composing(driver)
                     and typing.candidate(driver, typing.APPLE) is None
                 ),

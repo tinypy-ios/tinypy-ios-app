@@ -178,10 +178,17 @@ struct TinyPYHomeView: View {
     List {
       setupSection
       Section("试一试") {
-        TextField("在这里试打：pingguo", text: $trialText)
-          .textInputAutocapitalization(.never)
-          .autocorrectionDisabled()
-          .accessibilityIdentifier("TinyPYHome-TrialField")
+        VStack(alignment: .leading, spacing: 6) {
+          TextField("在这里试打：pingguo", text: $trialText)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .accessibilityIdentifier("TinyPYHome-TrialField")
+          if model.keyboardEnabled {
+            Text("如果出现的不是 TinyPY，按住地球键选「TinyPY 拼音」。")
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+          }
+        }
       }
       Section("英文释义") {
         Toggle(
