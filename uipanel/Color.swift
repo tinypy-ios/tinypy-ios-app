@@ -16,10 +16,12 @@ func getKeyBackground(
 }
 
 func candidateGlossColor(_ colorScheme: ColorScheme) -> Color {
+  // Contrast: dark 6.6:1 on the strip (Android's dark gloss green); light 4.7:1 on the
+  // strip (210, 212, 218) and 6.5:1 on a highlighted candidate.
   if colorScheme == .dark {
     return Color(.sRGB, red: 64 / 255.0, green: 201 / 255.0, blue: 119 / 255.0, opacity: 1)
   }
-  return Color(.sRGB, red: 73 / 255.0, green: 161 / 255.0, blue: 96 / 255.0, opacity: 1)
+  return Color(.sRGB, red: 14 / 255.0, green: 104 / 255.0, blue: 48 / 255.0, opacity: 1)
 }
 
 extension Color {

@@ -220,11 +220,23 @@ def main() -> int:
     e.keys("{Control+Shift+Delete}")
     after = [t for t, _ in e.candidates()]
     check(f"Control+Shift+Delete removes first candidate {target!r}", bool(target) and target not in after, str(after))
-    again = [t for t, _ in e.type("pingguo")]
-    check("deleted phrase stays hidden on retype", bool(target) and target not in again, str(again))
     tsv = user / "deleted_phrases.tsv"
     rec = tsv.read_text(encoding="utf-8") if tsv.exists() else ""
     check("deleted_phrases.tsv records it", bool(target) and target in rec, rec.strip()[:80])
+    again = [t for t, _ in e.type("pingguo")]
+    hidden = bool(target) and target not in again
+    check("deleted phrase stays hidden on retype", hidden, str(again[:5]))
+    restore_request = user / "deleted_phrases.restore"
+    restore_request.write_text(
+        "# RimeInput-RestoreRequests-v1\npingguo\t%s\n" % target,
+        encoding="utf-8",
+    )
+    restored = [t for t, _ in e.type("pingguo")]
+    check(
+        "home-screen restore request brings it back and is consumed",
+        hidden and target in restored and not restore_request.exists(),
+        f"hidden={again[:5]} restored={restored[:5]}",
+    )
 
     # 6. single characters are protected
     c = e.type("hao")

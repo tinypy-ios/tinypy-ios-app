@@ -18,6 +18,7 @@ private final class TinyPYHomeModel: ObservableObject {
   @Published private(set) var partOfSpeechEnabled = true
   @Published private(set) var showsKeyboardToolbar = false
   @Published private(set) var deletedPhrases: [DeletedPhrase] = []
+  @Published private(set) var pendingRestoreIDs = Set<String>()
   @Published private(set) var restorePending = false
   @Published var showingWriteError = false
 
@@ -92,7 +93,9 @@ private final class TinyPYHomeModel: ObservableObject {
       if !result.contains(where: { $0.id == phrase.id }) { result.append(phrase) }
     }
     if deletedPhrases != phrases { deletedPhrases = phrases }
-    let pending = !restoreRequests().isEmpty
+    let pendingIDs = restoreRequests()
+    if pendingRestoreIDs != pendingIDs { pendingRestoreIDs = pendingIDs }
+    let pending = !pendingIDs.isEmpty
     if restorePending != pending { restorePending = pending }
   }
 
@@ -121,11 +124,16 @@ private final class TinyPYHomeModel: ObservableObject {
   }
 
   private func restoreRequests() -> Set<String> {
-    Set(
-      lines(in: "deleted_phrases.restore").compactMap { line in
-        guard !line.hasPrefix("#"), line.contains("\t") else { return nil }
-        return String(line)
-      })
+    ["deleted_phrases.restore", "deleted_phrases.restore.claimed"].reduce(into: Set<String>()) {
+      result, file in
+      for line in lines(in: file) where !line.hasPrefix("#") && line.contains("\t") {
+        result.insert(String(line))
+      }
+    }
+  }
+
+  func isRestorePending(_ phrase: DeletedPhrase) -> Bool {
+    pendingRestoreIDs.contains(phrase.id)
   }
 
   private func write(_ text: String, to file: String) -> Bool {
@@ -289,19 +297,30 @@ struct TinyPYHomeView: View {
             VStack(alignment: .leading, spacing: 2) {
               Text(phrase.word)
               Text(phrase.code).font(.footnote).foregroundStyle(.secondary)
+              if model.isRestorePending(phrase) {
+                Text("待恢复").font(.footnote).foregroundStyle(.secondary)
+              }
             }
             Spacer()
-            Button("恢复") { model.restore([phrase]) }
+            Button(model.isRestorePending(phrase) ? "待恢复" : "恢复") {
+              model.restore([phrase])
+            }
               .buttonStyle(.borderless)
               .accessibilityLabel("恢复\(phrase.word)，\(phrase.code)")
               .accessibilityIdentifier("TinyPYHome-Restore-\(phrase.code)-\(phrase.word)")
           }
         }
-        Button("全部恢复", role: .destructive) {
+        Button(model.restorePending ? "待恢复" : "全部恢复", role: .destructive) {
           restoreAllSnapshot = model.deletedPhrases
           showingRestoreAll = true
         }
         .accessibilityIdentifier("TinyPYHome-RestoreAll")
+        if model.restorePending {
+          Text("恢复会在下次使用 TinyPY 打字时生效。")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("TinyPYHome-RestorePending")
+        }
       }
     }
   }
