@@ -17,6 +17,7 @@ from appium.webdriver.webdriver import WebDriver
 from selenium.common.exceptions import (
     StaleElementReferenceException,
     TimeoutException,
+    WebDriverException,
 )
 from selenium.webdriver.common.actions import interaction
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
@@ -231,42 +232,58 @@ def enable_keyboard(driver: WebDriver) -> None:
         ),
         message="Missing Allow Full Access switch for TinyPY",
     )
-    if switch.get_attribute("value") != "1":
-        # The row is SwiftUI: a tap in the middle of the element does not flip the
-        # toggle, so tap the knob at its right edge.
-        rect = switch.rect
-        tap_points(
-            driver,
-            [
-                (
-                    round(rect["x"] + rect["width"] - 30),
-                    round(rect["y"] + rect["height"] / 2),
-                )
-            ],
-        )
-        dump_step(driver, "6-switch-tapped")
+
+    def full_access_switch(on: bool = False):
+        predicate = 'type == "XCUIElementTypeSwitch" AND label == "Allow Full Access"'
+        if on:
+            predicate += ' AND value == "1"'
+        return next(iter(visible(driver, AppiumBy.IOS_PREDICATE, predicate)), False)
+
+    def accept_confirmation() -> bool:
         try:
-            element(driver, "Allow", seconds=20).click()
-        except TimeoutException:
+            element(driver, "Allow", seconds=8).click()
+            return True
+        except (TimeoutException, StaleElementReferenceException):
+            pass
+        try:
             # The confirmation may belong to another process than Settings.
             driver.execute_script(
                 "mobile: alert", {"action": "accept", "buttonLabel": "Allow"}
             )
-        dump_step(driver, "7-allowed")
-        wait(driver, 30).until(
-            lambda _: next(
-                iter(
-                    visible(
-                        driver,
-                        AppiumBy.IOS_PREDICATE,
-                        'type == "XCUIElementTypeSwitch" '
-                        'AND label == "Allow Full Access" AND value == "1"',
+            return True
+        except WebDriverException:
+            return False
+
+    if switch.get_attribute("value") != "1":
+        # The row is SwiftUI: a tap in the middle of the element does not flip the
+        # toggle, so tap the knob at its right edge. The tap is sometimes lost while
+        # the page is still settling, so repeat it until the confirmation appears
+        # or the switch reads on.
+        for attempt in range(4):
+            current = full_access_switch() or switch
+            rect = current.rect
+            tap_points(
+                driver,
+                [
+                    (
+                        round(rect["x"] + rect["width"] - 30),
+                        round(rect["y"] + rect["height"] / 2),
                     )
-                ),
-                False,
-            ),
-            message="Allow Full Access did not turn on",
-        )
+                ],
+            )
+            dump_step(driver, f"6-switch-tapped-{attempt + 1}")
+            accepted = accept_confirmation()
+            dump_step(driver, f"7-allowed-{attempt + 1}")
+            try:
+                wait(driver, 30 if accepted else 5).until(
+                    lambda _: full_access_switch(on=True),
+                    message="Allow Full Access did not turn on",
+                )
+                break
+            except TimeoutException:
+                if attempt == 3:
+                    raise
+                time.sleep(2)
 
 
 def open_editor(driver: WebDriver, simulator: Simulator) -> None:
