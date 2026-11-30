@@ -259,9 +259,13 @@ def open_editor(driver: WebDriver, simulator: Simulator) -> None:
 
 # (name, seconds held, seconds between taps, one request per tap)
 TAP_PROFILES = (
+    # One request per word is far quicker than one per tap (a request costs 2 to 5 s
+    # on the CI runner), so chained timings are tried first. At 60/90 ms the
+    # synthesised taps typed some letters twice.
     ("chained-60-90", 0.06, 0.09, False),
+    ("chained-120-300", 0.12, 0.30, False),
+    ("chained-200-500", 0.20, 0.50, False),
     ("single-80-200", 0.08, 0.20, True),
-    ("single-120-400", 0.12, 0.40, True),
 )
 
 
@@ -537,7 +541,8 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
         tap_points(driver, [key_centers[letter] for letter in pinyin], **typing)
 
     def raw_input() -> str:
-        return editor_value(driver).replace("'", "")
+        # RIME separates syllables in the preedit with a space or an apostrophe.
+        return editor_value(driver).replace("'", "").replace(" ", "")
 
     def calibrate_typing() -> None:
         # Finds a tap timing under which each tap types its letter exactly once,
