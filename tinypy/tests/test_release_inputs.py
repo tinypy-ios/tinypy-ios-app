@@ -84,3 +84,14 @@ def test_only_real_typing_pass_counts(tmp_path, outcome, expected):
         encoding="utf-8",
     )
     assert release_inputs.typing_pass(tmp_path) is expected
+
+
+def test_rerun_artifacts_must_be_unique_by_name():
+    live = {"name": "os64-signing-app", "expired": False}
+    stale = {"name": "os64-signing-app", "expired": True}
+    other = {"name": "Fcitx5.ipa", "expired": False}
+    assert release_inputs.single_artifact([live, stale, other], "os64-signing-app") is live
+    with pytest.raises(release_inputs.InputError):
+        release_inputs.single_artifact([live, dict(live), other], "os64-signing-app")
+    with pytest.raises(release_inputs.InputError):
+        release_inputs.single_artifact([stale, other], "os64-signing-app")

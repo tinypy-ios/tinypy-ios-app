@@ -108,12 +108,22 @@ def run_info(repo, run_id, path, events):
         or not SHA.fullmatch(info["head_sha"])
     ):
         raise InputError(f"run {run_id} is not a completed {path} run in {repo}")
-    if info["run_attempt"] != 1:
-        raise InputError(f"run {run_id} was rerun; use a fresh dispatch to avoid mixed artifacts")
+    # Re-runs are accepted: GitHub cancels macOS jobs that get no runner, and a re-run
+    # builds the same commit with the same workflow file. download() refuses an artifact
+    # name that appears more than once, so one attempt can never shadow another.
     return info
 
 
+def single_artifact(artifacts, name):
+    matches = [item for item in artifacts if item["name"] == name and not item.get("expired")]
+    if len(matches) != 1:
+        raise InputError(f"expected exactly one artifact named {name!r}, found {len(matches)}")
+    return matches[0]
+
+
 def download(repo, run_id, name, root):
+    listing = api(repo, f"actions/runs/{run_id}/artifacts?per_page=100&name={name}")
+    single_artifact(listing["artifacts"], name)
     root.mkdir()
     gh("run", "download", run_id, "--repo", repo, "--name", name, "--dir", str(root))
 
@@ -182,7 +192,8 @@ def check_release_inputs(repo, ci_run_id, e2e_run_ids, bundle_id, output):
         test_sha = ci_sha if info["event"] == "workflow_run" else info["head_sha"]
         if test_sha != ci_sha and not test_only(api(repo, f"compare/{ci_sha}...{test_sha}")):
             raise InputError(f"run {run_id}: manual test revision is not a test-only descendant")
-        jobs = api(repo, f"actions/runs/{run_id}/attempts/1/jobs?per_page=100")["jobs"]
+        # The latest attempt of each job: a simulator that passed on a re-run counts.
+        jobs = api(repo, f"actions/runs/{run_id}/jobs?filter=latest&per_page=100")["jobs"]
         slots = qualifying_slots(jobs)
         if not slots:
             raise InputError(f"run {run_id} has no successful typing jobs")
