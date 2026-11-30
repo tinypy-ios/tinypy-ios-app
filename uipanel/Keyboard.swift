@@ -56,10 +56,12 @@ struct KeyboardView: View {
     let rows = rowsByLayer[layer] ?? []
     let keyboardHeight = getKeyboardHeight(totalHeight)
     let height = rows.isEmpty ? 0 : keyboardHeight / CGFloat(rows.count)
+    // Put the first visible cap directly below the candidate band.
+    let topOffset = usesModernPhoneLayout ? modernPhoneKeyRowGap / 2 : 0
 
     ZStack {
       ForEach(Array(rows.enumerated()), id: \.offset) { i, row in
-        renderRow(row, CGFloat(i) * height, width, height)
+        renderRow(row, CGFloat(i) * height - topOffset, width, height)
       }
       if bubbleLabel != nil || !bubbleItems.isEmpty {
         BubbleView(
@@ -70,6 +72,7 @@ struct KeyboardView: View {
       }
     }
     .frame(height: keyboardHeight)
+    .environment(\.modernPhoneKeycaps, usesModernPhoneLayout)
     .onAppear {
       setLayout()
     }
@@ -97,17 +100,23 @@ struct KeyboardView: View {
   func renderRow(_ row: [String: Any], _ y: CGFloat, _ width: CGFloat, _ height: CGFloat)
     -> some View
   {
-    guard let keys = row["keys"] as? [[String: Any]] else {
+    let sideInset = usesModernPhoneLayout ? modernPhoneKeySideInset : 0
+    let rowWidth = width - 2 * sideInset
+    guard rowWidth > 0, let keys = row["keys"] as? [[String: Any]], !keys.isEmpty else {
       return AnyView(EmptyView())
     }
     let flexes = getFlexes(keys)
     let flexSums = flexes.partialSums()
-    let unit = width / flexes.reduce(0, +)
+    let unit = rowWidth / flexes.reduce(0, +)
+    let hasNarrowEndKeys = usesModernPhoneLayout && (layer == "default" || layer == "shift")
     return AnyView(
       ForEach(Array(keys.enumerated()), id: \.offset) { i, key in
-        let keyWidth = flexes[i] * unit
-        let x = flexSums[i] * unit
         if let type = key["type"] as? String {
+          let slotWidth = flexes[i] * unit
+          let narrowEndKey = hasNarrowEndKeys && (type == "shift" || type == "backspace")
+          let keyWidth = narrowEndKey ? 1.3 * unit : slotWidth
+          let edgeOffset = type == "backspace" ? slotWidth - keyWidth : 0
+          let x = sideInset + flexSums[i] * unit + edgeOffset
           switch type {
           case "key":
             if let label = key["label"] as? String,

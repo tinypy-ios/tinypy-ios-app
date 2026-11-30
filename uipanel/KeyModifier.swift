@@ -35,6 +35,7 @@ private func clearBubble() {
 
 struct KeyModifier: ViewModifier {
   @Environment(\.colorScheme) var colorScheme
+  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
 
   let threshold: CGFloat = 30
   let stepSize: CGFloat = 15
@@ -57,9 +58,9 @@ struct KeyModifier: ViewModifier {
   let y: CGFloat
   let width: CGFloat
   let height: CGFloat
-  let hMargin: CGFloat
-  let vMargin: CGFloat
-  let radius: CGFloat
+  let hMargin: CGFloat?
+  let vMargin: CGFloat?
+  let radius: CGFloat?
   let background: Color
   let bubbleBackground: Color?
   let bubbleFontSize: CGFloat?
@@ -78,8 +79,17 @@ struct KeyModifier: ViewModifier {
   let longPressIndex: Int
   var bubbleX: CGFloat { x + width / 2 }
   var bubbleY: CGFloat { y + height / 2 }
-  var bubbleWidth: CGFloat { width - hMargin }
-  var bubbleHeight: CGFloat { height - rowGap }
+  private var horizontalGap: CGFloat {
+    hMargin ?? (modernPhoneKeycaps ? modernPhoneKeyColumnGap : columnGap)
+  }
+  private var verticalGap: CGFloat {
+    vMargin ?? (modernPhoneKeycaps ? modernPhoneKeyRowGap : rowGap)
+  }
+  private var cornerRadius: CGFloat {
+    radius ?? (modernPhoneKeycaps ? modernPhoneKeyCornerRadius : keyCornerRadius)
+  }
+  var bubbleWidth: CGFloat { max(0, width - horizontalGap) }
+  var bubbleHeight: CGFloat { max(0, height - verticalGap) }
 
   private func cancelOrderedKeyPress() {
     if let id = orderedKeyPressId {
@@ -287,14 +297,16 @@ struct KeyModifier: ViewModifier {
       } else {
         content
       }
-    }.frame(width: width - hMargin, height: height - vMargin)
+    }.frame(width: bubbleWidth, height: bubbleHeight)
       .background(isPressed ? pressedBackground : background)
-      .cornerRadius(radius)
+      .cornerRadius(cornerRadius)
       .foregroundColor(isPressed ? pressedForeground : foreground)
-      .overlay(
-        ShadowView(width: width - hMargin, height: 1, radius: radius, color: shadow)
-          .offset(y: (height - vMargin - radius + 1) / 2)
-      )
+      .overlay {
+        if !modernPhoneKeycaps {
+          ShadowView(width: bubbleWidth, height: 1, radius: cornerRadius, color: shadow)
+            .offset(y: (bubbleHeight - cornerRadius + 1) / 2)
+        }
+      }
       .condition(topRight != nil) {
         $0.overlay(
           // padding right so that / doesn't overflow
@@ -334,8 +346,8 @@ extension View {
 
   func keyProperties(
     x: CGFloat = 0, y: CGFloat = 0,
-    width: CGFloat, height: CGFloat, hMargin: CGFloat = columnGap, vMargin: CGFloat = rowGap,
-    radius: CGFloat = keyCornerRadius, background: Color, pressedBackground: Color,
+    width: CGFloat, height: CGFloat, hMargin: CGFloat? = nil, vMargin: CGFloat? = nil,
+    radius: CGFloat? = nil, background: Color, pressedBackground: Color,
     foreground: Color, shadow: Color, action: GestureAction, pressedForeground: Color? = nil,
     pressedView: (any View)? = nil, topRight: String? = nil, bubbleLabel: String? = nil,
     swipeUpLabel: String? = nil, swipeUpItem: BubbleItem? = nil,

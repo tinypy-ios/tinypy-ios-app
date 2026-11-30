@@ -4,6 +4,31 @@ let keyCornerRadius: CGFloat = 5
 let rowGap: CGFloat = 8
 let columnGap: CGFloat = 5
 
+let modernPhoneKeySideInset: CGFloat = 3.5
+let modernPhoneKeyColumnGap: CGFloat = 6
+let modernPhoneKeyRowGap: CGFloat = 11
+let modernPhoneKeyCornerRadius: CGFloat = 8.5
+
+var usesModernKeyColors: Bool {
+  if #available(iOS 26, *) {
+    return true
+  }
+  return false
+}
+
+private struct ModernPhoneKeycapsKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+extension EnvironmentValues {
+  var modernPhoneKeycaps: Bool {
+    get { self[ModernPhoneKeycapsKey.self] }
+    set { self[ModernPhoneKeycapsKey.self] = newValue }
+  }
+
+  var functionKeyIconScale: CGFloat { modernPhoneKeycaps ? 0.32 : 0.4 }
+}
+
 let preeditFontSize: CGFloat = 14
 let candidateFontSize: CGFloat = 20
 let candidateHorizontalPadding: CGFloat = 10

@@ -29,8 +29,13 @@ struct NumpadView: View {
   var body: some View {
     let keyboardHeight = getKeyboardHeight(totalHeight)
     let keyHeight = keyboardHeight / 4
-    let sideColumnWidth = width * 0.15
-    let middleColumnWidth = (width - 2 * sideColumnWidth) / 3
+    let sideInset = usesModernPhoneLayout ? modernPhoneKeySideInset : 0
+    let topOffset = usesModernPhoneLayout ? modernPhoneKeyRowGap / 2 : 0
+    let gridWidth = max(0, width - 2 * sideInset)
+    // Unlike the 123 layer, this host-requested numpad has no Pinyin key.
+    let backButtonWidth = viewModel.showsKeyboardToolbar ? 0 : min(44, gridWidth / 6)
+    let sideColumnWidth = gridWidth * 0.15
+    let middleColumnWidth = (gridWidth - 2 * sideColumnWidth) / 3
     let columnWidths = [
       sideColumnWidth, middleColumnWidth, middleColumnWidth, middleColumnWidth, sideColumnWidth,
     ]
@@ -41,9 +46,12 @@ struct NumpadView: View {
       ZStack {
         ForEach(Array(numpadRows.joined().enumerated()), id: \.offset) { index, key in
           let column = index % 5
-          let x = columnXs[column]
-          let y = CGFloat(index / 5) * keyHeight
-          let keyWidth = columnWidths[column]
+          let row = index / 5
+          let rowInset = row == 3 ? backButtonWidth : 0
+          let rowScale = gridWidth > 0 ? (gridWidth - rowInset) / gridWidth : 1
+          let x = sideInset + rowInset + columnXs[column] * rowScale
+          let y = CGFloat(row) * keyHeight - topOffset
+          let keyWidth = columnWidths[column] * rowScale
           if key == "backspace" {
             BackspaceView(x: x, y: y, width: keyWidth, height: keyHeight)
           } else if key == "enter" {
@@ -78,6 +86,10 @@ struct NumpadView: View {
               subLabel: nil, swipeUp: nil, longPress: nil)
           }
         }
+        if backButtonWidth > 0 {
+          LayerBackButton(width: backButtonWidth, height: keyHeight)
+            .position(x: sideInset + backButtonWidth / 2, y: 3.5 * keyHeight - topOffset)
+        }
         if !viewModel.bubbleItems.isEmpty {
           BubbleView(
             x: viewModel.bubbleX,
@@ -93,7 +105,9 @@ struct NumpadView: View {
             highlight: viewModel.bubbleHighlight,
             fontSize: viewModel.bubbleFontSize)
         }
-      }.frame(width: width, height: keyboardHeight)
+      }
+      .frame(width: width, height: keyboardHeight)
+      .environment(\.modernPhoneKeycaps, usesModernPhoneLayout)
     }
   }
 }

@@ -89,8 +89,8 @@ struct KeyView: View {
       .accessibilityIdentifier("TinyPYKey-\(key)")
       .keyProperties(
         x: x, y: y, width: width, height: height,
-        background: getNormalBackground(colorScheme),
-        pressedBackground: getFunctionBackground(colorScheme),
+        background: getKeyBackground(colorScheme),
+        pressedBackground: getKeyBackground(colorScheme, isPressed: true),
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
@@ -141,12 +141,16 @@ struct SpaceView: View {
 
   var body: some View {
     Text(label)
-      .font(.system(size: height * 0.4))
+      .font(.system(size: 11))
+      .foregroundStyle(.secondary)
+      .padding(.trailing, 5)
+      .padding(.bottom, 3)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
       .accessibilityIdentifier("TinyPYKey-Space")
       .keyProperties(
         x: x, y: y, width: width, height: height,
-        background: getNormalBackground(colorScheme),
-        pressedBackground: getFunctionBackground(colorScheme),
+        background: getKeyBackground(colorScheme),
+        pressedBackground: getKeyBackground(colorScheme, isPressed: true),
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
@@ -177,6 +181,7 @@ struct SpaceView: View {
 
 struct BackspaceView: View {
   @Environment(\.colorScheme) var colorScheme
+  @Environment(\.functionKeyIconScale) private var iconScale
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -212,16 +217,14 @@ struct BackspaceView: View {
     Image(systemName: "delete.left")
       .resizable()
       .aspectRatio(contentMode: .fit)
-      .frame(height: height * 0.4)
+      .frame(height: height * iconScale)
       .accessibilityLabel(Text("退格"))
       .accessibilityIdentifier("TinyPYKey-Backspace")
       .keyProperties(
         x: x, y: y, width: width, height: height,
-        hMargin: hMargin ?? columnGap,
-        vMargin: vMargin ?? rowGap,
-        radius: radius ?? keyCornerRadius,
-        background: getFunctionBackground(colorScheme),
-        pressedBackground: getNormalBackground(colorScheme),
+        hMargin: hMargin, vMargin: vMargin, radius: radius,
+        background: getKeyBackground(colorScheme, isFunction: true),
+        pressedBackground: getKeyBackground(colorScheme, isFunction: true, isPressed: true),
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
@@ -245,7 +248,7 @@ struct BackspaceView: View {
         pressedView: Image(systemName: "delete.left.fill")
           .resizable()
           .aspectRatio(contentMode: .fit)
-          .frame(height: height * 0.4)
+          .frame(height: height * iconScale)
       )
       .onDisappear {
         stopDelete()
@@ -269,8 +272,8 @@ struct GlobeView: View {
       .frame(height: height * 0.45)
       .keyProperties(
         x: x, y: y, width: width, height: height,
-        background: getNormalBackground(colorScheme),
-        pressedBackground: getFunctionBackground(colorScheme),
+        background: getKeyBackground(colorScheme),
+        pressedBackground: getKeyBackground(colorScheme, isPressed: true),
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
@@ -300,6 +303,7 @@ struct GlobeView: View {
 
 struct EnterView: View {
   @Environment(\.colorScheme) var colorScheme
+  @Environment(\.functionKeyIconScale) private var iconScale
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -315,11 +319,12 @@ struct EnterView: View {
     let hasReturnLongPress = !cr && label != returnLabel
     let returnFontSize = labelFontSize(returnLabel)
     VStack {
-      if cr {
-        Image(systemName: "return")
+      if cr || label == returnLabel {
+        Image(systemName: label == returnLabel ? "return.left" : "return")
           .resizable()
           .aspectRatio(contentMode: .fit)
-          .frame(height: height * 0.4)
+          .frame(height: height * iconScale)
+          .accessibilityLabel(Text(verbatim: returnLabel))
       } else {
         Text(label).font(.system(size: labelFontSize(label)))
       }
@@ -328,9 +333,9 @@ struct EnterView: View {
     .keyProperties(
       x: x, y: y, width: width, height: height,
       background: !cr && !disable && highlight
-        ? highlightBackground : getFunctionBackground(colorScheme),
-      pressedBackground: !cr && disable
-        ? getFunctionBackground(colorScheme) : getNormalBackground(colorScheme),
+        ? highlightBackground : getKeyBackground(colorScheme, isFunction: true),
+      pressedBackground: getKeyBackground(
+        colorScheme, isFunction: true, isPressed: cr || !disable),
       foreground: !cr && disable
         ? disabledForeground
         : (!cr && highlight ? highlightForeground : getNormalForeground(colorScheme)),
@@ -355,7 +360,7 @@ struct EnterView: View {
       longPressItems: hasReturnLongPress
         ? [BubbleItem.text(returnLabel)]
         : [],
-      bubbleBackground: hasReturnLongPress ? getNormalBackground(colorScheme) : nil,
+      bubbleBackground: hasReturnLongPress ? getKeyBackground(colorScheme) : nil,
       bubbleFontSize: hasReturnLongPress ? returnFontSize : nil
     )
   }
@@ -373,6 +378,7 @@ enum ShiftState {
 
 struct ShiftView: View {
   @Environment(\.colorScheme) var colorScheme
+  @Environment(\.functionKeyIconScale) private var iconScale
   @State private var shiftPressId: Int?
 
   let x: CGFloat
@@ -388,11 +394,11 @@ struct ShiftView: View {
     )
     .resizable()
     .aspectRatio(contentMode: .fit)
-    .frame(height: height * 0.4)
+    .frame(height: height * iconScale)
     .keyProperties(
       x: x, y: y, width: width, height: height,
-      background: getFunctionBackground(colorScheme),
-      pressedBackground: getNormalBackground(colorScheme),
+      background: getKeyBackground(colorScheme, isFunction: true),
+      pressedBackground: getKeyBackground(colorScheme, isFunction: true, isPressed: true),
       foreground: getNormalForeground(colorScheme),
       shadow: getShadow(colorScheme),
       action: GestureAction(
@@ -426,8 +432,8 @@ struct SymbolsKeyView: View {
       .accessibilityIdentifier("TinyPYKey-Symbols")
       .keyProperties(
         x: x, y: y, width: width, height: height,
-        background: getFunctionBackground(colorScheme),
-        pressedBackground: getNormalBackground(colorScheme),
+        background: getKeyBackground(colorScheme, isFunction: true),
+        pressedBackground: getKeyBackground(colorScheme, isFunction: true, isPressed: true),
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
@@ -438,7 +444,7 @@ struct SymbolsKeyView: View {
             }
           }
         ),
-        bubbleBackground: getNormalBackground(colorScheme))
+        bubbleBackground: getKeyBackground(colorScheme))
   }
 }
 
@@ -455,8 +461,8 @@ struct NumpadKeyView: View {
       .accessibilityIdentifier("TinyPYKey-123")
       .keyProperties(
         x: x, y: y, width: width, height: height,
-        background: getFunctionBackground(colorScheme),
-        pressedBackground: getNormalBackground(colorScheme),
+        background: getKeyBackground(colorScheme, isFunction: true),
+        pressedBackground: getKeyBackground(colorScheme, isFunction: true, isPressed: true),
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
@@ -482,8 +488,8 @@ struct LanguageKeyView: View {
       .accessibilityIdentifier("TinyPYKey-Lang")
       .keyProperties(
         x: x, y: y, width: width, height: height,
-        background: getFunctionBackground(colorScheme),
-        pressedBackground: getNormalBackground(colorScheme),
+        background: getKeyBackground(colorScheme, isFunction: true),
+        pressedBackground: getKeyBackground(colorScheme, isFunction: true, isPressed: true),
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
@@ -504,8 +510,8 @@ struct PinyinKeyView: View {
       .accessibilityIdentifier("TinyPYKey-Pinyin")
       .keyProperties(
         x: x, y: y, width: width, height: height,
-        background: getFunctionBackground(colorScheme),
-        pressedBackground: getNormalBackground(colorScheme),
+        background: getKeyBackground(colorScheme, isFunction: true),
+        pressedBackground: getKeyBackground(colorScheme, isFunction: true, isPressed: true),
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(onTap: { vm.returnToPinyin() }))

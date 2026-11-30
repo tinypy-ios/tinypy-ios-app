@@ -27,6 +27,7 @@ weak var client: FcitxProtocol!
 @MainActor
 public func setClient(_ cli: FcitxProtocol) {
   client = cli
+  vm.showsKeyboardToolbar = cli.hasKeyboardFullAccess() && isTinyPYToolbarEnabled()
   setOpenURLPermissionCheck { [weak cli] in
     guard let cli else { return false }
     guard cli.hasKeyboardFullAccess() else {
@@ -87,6 +88,7 @@ public class ViewModel: ObservableObject {
   @Published var textIsEmpty = false
   @Published var canUndo = false
   @Published var canRedo = false
+  @Published var showsKeyboardToolbar = false
   @Published var clipboardEntries = [ClipboardEntry]()
   @Published var clipboardError: String?
   @Published private(set) var clipboardSuggestionText: String?

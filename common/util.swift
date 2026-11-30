@@ -18,6 +18,16 @@ public let appGroupConfig = appGroup.appendingPathComponent("config")
 public let appGroupTmp = appGroup.appendingPathComponent("tmp")
 public let appGroupData = appGroup.appendingPathComponent("data")
 public let appGroupAvailable = appGroup != documents
+public let tinyPYToolbarOverrideFile = "keyboard_toolbar_override.txt"
+
+public func isTinyPYToolbarEnabled() -> Bool {
+  guard appGroupAvailable else { return false }
+  let url = appGroupData.appendingPathComponent("rime", isDirectory: true)
+    .appendingPathComponent(tinyPYToolbarOverrideFile)
+  let value = try? String(contentsOf: url, encoding: .utf8)
+  return value?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+}
+
 public let clipboardDatabases = appGroup.appendingPathComponent("databases")
 public let clipboardStore = ClipboardStore(
   directory: clipboardDatabases,

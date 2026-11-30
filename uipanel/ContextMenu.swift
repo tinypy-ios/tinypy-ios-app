@@ -30,6 +30,7 @@ struct ContextMenuOverlay: View {
           onDismiss()
         }
 
+      let compact = items.count == 1
       let menu = VStack {
         ForEach(items) { item in
           Button {
@@ -38,8 +39,13 @@ struct ContextMenuOverlay: View {
           } label: {
             Text(item.text)
               .foregroundColor(getNormalForeground(colorScheme))
-              .padding(.vertical, 8)
-              .frame(minWidth: 0, maxWidth: containerSize.width * 0.6)
+              .padding(.horizontal, compact ? 12 : 0)
+              .padding(.vertical, compact ? 0 : 8)
+              .frame(
+                minWidth: compact ? nil : 0, maxWidth: containerSize.width * 0.6,
+                minHeight: compact ? 36 : nil)
+              .fixedSize(horizontal: compact, vertical: false)
+              .contentShape(Rectangle())
           }
           .accessibilityLabel(Text(verbatim: item.text))
         }

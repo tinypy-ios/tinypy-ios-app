@@ -1,5 +1,20 @@
 import SwiftUI
 
+func getKeyBackground(
+  _ colorScheme: ColorScheme, isFunction: Bool = false, isPressed: Bool = false
+) -> Color {
+  if usesModernKeyColors {
+    if colorScheme == .dark {
+      return Color(.sRGB, white: (isPressed ? 101 : 70) / 255.0)
+    }
+    return isPressed
+      ? Color(.sRGB, red: 199 / 255.0, green: 202 / 255.0, blue: 210 / 255.0, opacity: 1)
+      : lightNormalBackground
+  }
+  return isFunction != isPressed
+    ? getFunctionBackground(colorScheme) : getNormalBackground(colorScheme)
+}
+
 func candidateGlossColor(_ colorScheme: ColorScheme) -> Color {
   if colorScheme == .dark {
     return Color(.sRGB, red: 64 / 255.0, green: 201 / 255.0, blue: 119 / 255.0, opacity: 1)

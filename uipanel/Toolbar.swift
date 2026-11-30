@@ -118,6 +118,7 @@ struct LayerBackButton: View {
   @Environment(\.colorScheme) var colorScheme
   @Environment(\.totalHeight) var totalHeight
   let width: CGFloat
+  var height: CGFloat? = nil
 
   var body: some View {
     Button {
@@ -125,7 +126,7 @@ struct LayerBackButton: View {
     } label: {
       Image(systemName: "arrow.backward")
         .foregroundColor(getNormalForeground(colorScheme))
-        .frame(width: width, height: getBarHeight(totalHeight))
+        .frame(width: width, height: height ?? getBarHeight(totalHeight))
     }
     .accessibilityLabel(Text("返回"))
     .accessibilityIdentifier("TinyPYLayerBack")
@@ -140,6 +141,20 @@ struct ToolbarView: View {
   var showsBackButton = false
 
   var body: some View {
+    Group {
+      if viewModel.showsKeyboardToolbar {
+        buttons
+          .onAppear { viewModel.refreshClipboardSuggestion() }
+      } else {
+        Color.clear
+          .accessibilityHidden(true)
+          .allowsHitTesting(false)
+      }
+    }
+    .frame(width: width, height: getBarHeight(totalHeight))
+  }
+
+  private var buttons: some View {
     HStack(spacing: 0) {
       if showsBackButton {
         LayerBackButton(width: width / 7)
@@ -175,7 +190,6 @@ struct ToolbarView: View {
       } else {
         ToolbarButtons(width: width)
       }
-    }.frame(width: width)
-      .onAppear { viewModel.refreshClipboardSuggestion() }
+    }
   }
 }

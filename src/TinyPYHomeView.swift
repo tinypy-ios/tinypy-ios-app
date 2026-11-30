@@ -16,6 +16,7 @@ private final class TinyPYHomeModel: ObservableObject {
   @Published var fullAccess: Bool?
   @Published private(set) var glossEnabled = true
   @Published private(set) var partOfSpeechEnabled = true
+  @Published private(set) var showsKeyboardToolbar = false
   @Published private(set) var deletedPhrases: [DeletedPhrase] = []
   @Published private(set) var restorePending = false
   @Published var showingWriteError = false
@@ -38,6 +39,7 @@ private final class TinyPYHomeModel: ObservableObject {
     if !keyboardEnabled { fullAccess = nil }
     if appGroupAvailable {
       refreshGlossSettings()
+      showsKeyboardToolbar = isTinyPYToolbarEnabled()
       refreshDeletedPhrases()
     }
   }
@@ -69,6 +71,12 @@ private final class TinyPYHomeModel: ObservableObject {
     if write(text, to: "english_hints_override.txt") {
       glossEnabled = hints
       partOfSpeechEnabled = pos
+    }
+  }
+
+  func setKeyboardToolbar(_ enabled: Bool) {
+    if write(enabled ? "1\n" : "0\n", to: tinyPYToolbarOverrideFile) {
+      showsKeyboardToolbar = enabled
     }
   }
 
@@ -290,6 +298,14 @@ struct TinyPYHomeView: View {
 
   private var moreSection: some View {
     Section("更多") {
+      Toggle(
+        "键盘上方显示工具栏",
+        isOn: Binding(
+          get: { model.showsKeyboardToolbar },
+          set: { model.setKeyboardToolbar($0) })
+      )
+      .disabled(!appGroupAvailable)
+      .accessibilityIdentifier("TinyPYHome-KeyboardToolbarToggle")
       ConfigLinkView(title: "剪贴板", uri: "fcitx://config/addon/iosfrontend/Clipboard")
         .accessibilityIdentifier("TinyPYHome-More-Clipboard")
       NavigationLink("数据管理", destination: DataManagerView())
