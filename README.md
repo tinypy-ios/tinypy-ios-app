@@ -2,15 +2,13 @@ English
 |
 [中文](README.zh-CN.md)
 
-# Fcitx5 iOS
+# TinyPY for iPhone
 
-[Fcitx5](https://github.com/fcitx/fcitx5) input method framework ported to iOS ≥ 16.3.
+TinyPY is a standalone Simplified Chinese Pinyin keyboard. It brings TinyPY’s English glosses and candidate deletion and recovery to iPhone.
 
-Currently developer beta. Please download [IPA](https://github.com/fcitx-contrib/fcitx5-ios/releases/tag/latest) and install with [SideStore](https://github.com/SideStore/SideStore).
+**Install:** Open the private TinyPY installation link in Safari on an iPhone registered for the Ad Hoc build. Add **TinyPY 拼音** in Settings → General → Keyboard → Keyboards. Full Access lets the keyboard share its dictionary, deletion records, and settings with the app; typing works without it.
 
-Note: Without developer account, App Group can't be used, so please
-* grant full access to keyboards;
-* click `Sync config` after making changes to configuration or data.
+For iOS issues, tell the person who sent the build what happened and include the commit shown in **关于 TinyPY**.
 
 ## Build for simulator
 This project is NOT managed by Xcode, but Xcode 27.1 is needed for iOS SDK.
@@ -45,7 +43,7 @@ open /Applications/Xcode.app/Contents/Applications/DeviceHub.app
 xcrun simctl install booted build/SIMULATORARM64/src/Fcitx5.app
 ```
 After the first time you execute `xcrun simctl install`,
-you need to add Fcitx5 in Settings -> General -> Keyboard -> Keyboards -> Add New Keyboard.
+add **TinyPY 拼音** in Settings → General → Keyboard → Keyboards → Add New Keyboard.
 
 * Simulator is not emulator (virtual machine). Simulator file system is mapped from host filesystem. A process in simulator is a process in macOS.
 * App and input method (custom keyboard extension) are different programs. They share a directory (via App Group) in ~/Library/Developer/CoreSimulator/Devices/UUID/data/Containers/Shared/AppGroup.
@@ -61,7 +59,7 @@ pytest appium
 Use `/Applications/Xcode.app/Contents/Applications/Accessibility Inspector.app` to check identifier of UI elements.
 
 ## Build for iOS device
-Generate an unsigned IPA and install it with SideStore.
+These contributor commands generate the **unsigned** `Fcitx5.ipa`; `Fcitx5.app` is the internal bundle name. To distribute TinyPY, use the `TinyPY Ad Hoc` workflow with the verified OS64 artifact. Share the private Safari installation page, which serves the signed `TinyPY.ipa`.
 
 Below assumes you've already done with simulator.
 
@@ -96,4 +94,4 @@ Crash reports are available in `Settings` -> `Privacy & Security` -> `Analytics 
 Send them to mac and open with Console.app.
 
 ## Credits
-Thanks to [these](./CREDITS.md) 3rd-party Open Source projects.
+The TinyPY author created the input scheme, English glosses, and deletion and recovery rules. The iOS port builds on Qijia Liu’s [fcitx5-ios](https://github.com/fcitx-contrib/fcitx5-ios) (GPL-3.0), the [RIME engine](https://github.com/rime/librime), and [rime-ice](https://github.com/iDvel/rime-ice). See [third-party credits](./CREDITS.md).

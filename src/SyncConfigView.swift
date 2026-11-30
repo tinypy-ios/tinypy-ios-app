@@ -187,7 +187,7 @@ struct SyncConfigView: View {
           .fill(hasFullAccess == true ? Color.green : Color.red)
           .frame(width: 12, height: 12)
         if hasFullAccess == nil {
-          Text("Please switch to a Fcitx5 keyboard")
+          Text("请切换到 TinyPY 拼音键盘")
         } else if hasFullAccess == true {
           Text("Keyboard has full access")
         } else {

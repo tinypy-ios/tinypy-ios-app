@@ -20,7 +20,7 @@ private func archiveFileName(_ date: Date) -> String {
   let formatter = ISO8601DateFormatter()
   formatter.formatOptions = [.withInternetDateTime]
   let timestamp = formatter.string(from: date).replacingOccurrences(of: ":", with: "_")
-  return "fcitx5-ios_\(timestamp).zip"
+  return "TinyPY_\(timestamp).zip"
 }
 
 private func importArchive(from sourceURL: URL, source: ImportSource) throws {

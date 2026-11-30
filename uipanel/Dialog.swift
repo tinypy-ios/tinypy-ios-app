@@ -107,9 +107,7 @@ struct FullAccessDialogView: View {
   var body: some View {
     DialogView(
       width: width, height: height, message: message,
-      detail: NSLocalizedString(
-        "In the Fcitx5 main app, tap \"Full Access\", then follow the instructions at the bottom of the page.",
-        comment: ""),
+      detail: "在 TinyPY 首页按「开启完全访问」下方的步骤操作。",
       actions: actions, onDismiss: onDismiss)
   }
 }

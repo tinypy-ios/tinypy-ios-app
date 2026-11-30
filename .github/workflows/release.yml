@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Apple setup, certificate backup, or signed IPA
+        description: Apple setup, artifact preflight, certificate backup, or signed IPA
         type: choice
         required: true
         options:
           - prepare-identifiers
           - bootstrap-certificate
+          - check-release-inputs
           - release
           - renew-certificate
       bundle_identifier:
@@ -17,10 +18,10 @@ on:
         type: string
         default: app.tinypy.ios
       ci_run_id:
-        description: Successful ci run ID for this commit (release only)
+        description: Successful tinypy ci run ID (check-release-inputs or release)
         type: string
-      e2e_run_id:
-        description: Successful e2e run ID using that ci run (release only)
+      e2e_run_ids:
+        description: Comma-separated e2e run IDs with typing passes on that build
         type: string
 
 permissions:
@@ -32,8 +33,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check-release-inputs:
+    if: github.ref == 'refs/heads/tinypy' && inputs.operation == 'check-release-inputs'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check release inputs without Apple credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+          E2E_RUN_IDS: ${{ inputs.e2e_run_ids }}
+          BUNDLE_IDENTIFIER: ${{ inputs.bundle_identifier }}
+        run: |
+          python3 -B scripts/check_release_inputs.py --dry-run \
+            --repository "$GITHUB_REPOSITORY" --ci-run-id "$CI_RUN_ID" \
+            --e2e-run-ids "$E2E_RUN_IDS" --bundle-identifier "$BUNDLE_IDENTIFIER" \
+            --output "$RUNNER_TEMP/tinypy-release-inputs"
+
   adhoc:
-    if: github.ref == 'refs/heads/tinypy'
+    if: github.ref == 'refs/heads/tinypy' && inputs.operation != 'check-release-inputs'
     runs-on: xcode-27
     environment: adhoc
     env:
@@ -43,50 +66,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check CI source
+      - uses: actions/setup-python@v5
+        if: inputs.operation == 'release'
+        with:
+          python-version: '3.12'
+
+      - name: Check release inputs before signing
         if: inputs.operation == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           CI_RUN_ID: ${{ inputs.ci_run_id }}
-          E2E_RUN_ID: ${{ inputs.e2e_run_id }}
+          E2E_RUN_IDS: ${{ inputs.e2e_run_ids }}
         run: |
-          [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]] || { echo 'Enter the numeric run ID of a successful ci run for this commit.'; exit 1; }
-          [[ "$E2E_RUN_ID" =~ ^[0-9]+$ ]] || { echo 'Enter the numeric run ID of a successful simulator e2e run for this ci run.'; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID" > "$RUNNER_TEMP/tinypy-ci-run.json"
-          jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" \
-            '.head_sha == $sha and .head_repository.full_name == $repo and .head_branch == "tinypy" and .path == ".github/workflows/ci.yml" and (.event == "push" or .event == "workflow_dispatch") and .conclusion == "success"' \
-            "$RUNNER_TEMP/tinypy-ci-run.json" > /dev/null || { echo 'The ci run must be successful and match this exact tinypy commit.'; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$E2E_RUN_ID" > "$RUNNER_TEMP/tinypy-e2e-run.json"
-          jq -e --arg repo "$GITHUB_REPOSITORY" \
-            '.head_repository.full_name == $repo and .path == ".github/workflows/e2e.yml" and (.event == "workflow_run" or .event == "workflow_dispatch") and .conclusion == "success"' \
-            "$RUNNER_TEMP/tinypy-e2e-run.json" > /dev/null || { echo 'The simulator e2e run must be successful and come from this repository.'; exit 1; }
-
-      - uses: actions/download-artifact@v8
-        if: inputs.operation == 'release'
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.ci_run_id }}
-          name: os64-signing-app
-          path: ${{ runner.temp }}/tinypy-ci-device
-
-      - uses: actions/download-artifact@v8
-        if: inputs.operation == 'release'
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.e2e_run_id }}
-          name: tinypy-e2e
-          path: ${{ runner.temp }}/tinypy-e2e-evidence
-
-      - name: Match simulator evidence and unpack the CI device app
-        if: inputs.operation == 'release'
-        env:
-          CI_RUN_ID: ${{ inputs.ci_run_id }}
-        run: |
-          cd "$RUNNER_TEMP/tinypy-ci-device"
-          printf 'ci_run_id=%s\nci_sha=%s\n' "$CI_RUN_ID" "$GITHUB_SHA" | cmp -s - source.txt || { echo 'The device artifact does not match this ci run and commit.'; exit 1; }
-          cmp -s source.txt "$RUNNER_TEMP/tinypy-e2e-evidence/source.txt" || { echo 'The simulator evidence does not match this ci run and commit.'; exit 1; }
-          shasum -a 256 -c SHA256SUMS
-          tar -xzf Fcitx5-app.tar.gz
+          python3 -B scripts/check_release_inputs.py --dry-run \
+            --repository "$GITHUB_REPOSITORY" --ci-run-id "$CI_RUN_ID" \
+            --e2e-run-ids "$E2E_RUN_IDS" --bundle-identifier "$BUNDLE_IDENTIFIER" \
+            --output "$RUNNER_TEMP/tinypy-release-inputs"
 
       - name: Install signing dependencies
         run: |
@@ -115,7 +110,7 @@ jobs:
         run: |
           export OPENSSL_BIN="$(brew --prefix openssl@3)/bin/openssl"
           python3 -B tinypy/signing/release.py "$OPERATION" \
-            --app "$RUNNER_TEMP/tinypy-ci-device/src/Fcitx5.app" \
+            --app "$RUNNER_TEMP/tinypy-release-inputs/device/src/Fcitx5.app" \
             --output "$RUNNER_TEMP/tinypy-release-$GITHUB_RUN_ATTEMPT"
 
       - uses: actions/upload-artifact@v7
