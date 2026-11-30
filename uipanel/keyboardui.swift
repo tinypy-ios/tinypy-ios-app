@@ -4,6 +4,10 @@ import SwiftUI
 import SwiftUtil
 import UIPanel
 
+public func logLatinModeToggle(_ inputContext: String, _ before: Bool, _ after: Bool) {
+  FCITX_INFO("Latin toggle token=\(inputContext) before=\(before) after=\(after)")
+}
+
 public struct CandidateEntry: Sendable {
   let text: String
   let comment: String

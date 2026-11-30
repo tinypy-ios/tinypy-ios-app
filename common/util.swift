@@ -35,20 +35,20 @@ private func tinyPYFullAccessMarker() -> URL {
     .appendingPathComponent(tinyPYFullAccessMarkerFile)
 }
 
-// The keyboard can write to the shared container only with Full Access, so a marker
-// it leaves there tells the app that Full Access was on when the keyboard last showed.
-public func tinyPYFullAccessSeen() -> Bool {
+public func tinyPYFullAccessSeen(since start: Date) -> Bool {
   guard appGroupAvailable else { return false }
-  return FileManager.default.fileExists(atPath: tinyPYFullAccessMarker().path)
+  let values = try? tinyPYFullAccessMarker().resourceValues(forKeys: [.contentModificationDateKey])
+  return values?.contentModificationDate.map { $0 >= start } ?? false
 }
 
 public func recordTinyPYFullAccess(_ allowed: Bool) {
   guard appGroupAvailable else { return }
   let url = tinyPYFullAccessMarker()
-  let exists = FileManager.default.fileExists(atPath: url.path)
-  if allowed && !exists {
+  if allowed {
+    try? FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try? "1\n".write(to: url, atomically: true, encoding: .utf8)
-  } else if !allowed && exists {
+  } else {
     try? FileManager.default.removeItem(at: url)
   }
 }
@@ -197,6 +197,7 @@ public func deserialize<T: Codable>(_ type: T.Type, _ s: String) -> T {
   return try! JSONDecoder().decode(type, from: s.data(using: .utf8)!)
 }
 
+public let tinyPYFullAccessMagicText = "TinyPY Full Access: "
 public let syncConfigMagicText = "Fcitx5 iOS sync config context: "
 public let syncConfigFullAccess = "1"
 public let syncConfigNoFullAccess = "0"

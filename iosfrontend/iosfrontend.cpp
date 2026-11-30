@@ -1,4 +1,5 @@
 #include "iosfrontend.h"
+#include "../common/rime-mode.h"
 #include "../deps/url-filter/src/url-filter.hpp"
 #include "iosfrontend-swift.h"
 
@@ -63,29 +64,43 @@ IosFrontend::findInputContext(const std::string &program,
 }
 
 IosInputContext &
-IosFrontend::ensureInputContext(const std::string &program,
-                                const std::string &documentIdentifier) {
+IosFrontend::prepareInputContext(const std::string &program,
+                                 const std::string &documentIdentifier,
+                                 bool reset) {
     auto iter = inputContexts_.find(program);
-    IosInputContext *oldIC = nullptr;
-    if (iter != inputContexts_.end()) {
-        if (iter->second->documentIdentifier() == documentIdentifier) {
-            return *iter->second;
-        }
-        oldIC = iter->second;
-        if (oldIC->hasFocus()) {
+    auto *ic = iter == inputContexts_.end() ? nullptr : iter->second;
+    const bool created = !ic || ic->documentIdentifier() != documentIdentifier;
+    if (created) {
+        auto *oldIC = ic;
+        if (oldIC && oldIC->hasFocus()) {
             oldIC->focusOut();
             focusGroup_.setFocusedInputContext(nullptr);
         }
-    }
 
-    auto *ic = new IosInputContext(this, instance_->inputContextManager(),
-                                   program, documentIdentifier);
-    ic->setFocusGroup(&focusGroup_);
-    inputContexts_[program] = ic;
-    if (oldIC) {
-        // Keep the old context alive until the new one is registered so fcitx
-        // can propagate per-program input state to the new context.
-        destroyInputContext(oldIC);
+        ic = new IosInputContext(this, instance_->inputContextManager(),
+                                 program, documentIdentifier);
+        ic->setFocusGroup(&focusGroup_);
+        inputContexts_[program] = ic;
+        if (oldIC) {
+            // Keep the old context alive until the new one is registered so
+            // fcitx can propagate per-program input state to the new context.
+            destroyInputContext(oldIC);
+        }
+    }
+    const bool focused = !ic->hasFocus();
+    ic->focusIn();
+    if (reset) {
+        ic->reset();
+    }
+    if (created || focused || rimeAsciiModeChoice) {
+        const auto applied = applyRimeAsciiMode(instance_, ic);
+        if (created || focused) {
+            const std::string mode =
+                applied ? (*applied ? "latin" : "chinese") : "n/a";
+            SwiftFrontend::logInputContextFocus(
+                inputContextToken(*ic), documentIdentifier, mode, created,
+                static_cast<int>(liveInputContextCount.load()));
+        }
     }
     return *ic;
 }
@@ -114,11 +129,7 @@ bool IosFrontend::keyEvent(const std::string &program,
                            const Key &key, bool isRelease,
                            const std::string &text, unsigned int cursor,
                            unsigned int anchor, bool reset) {
-    auto &ic = ensureInputContext(program, documentIdentifier);
-    ic.focusIn();
-    if (reset) {
-        ic.reset();
-    }
+    auto &ic = prepareInputContext(program, documentIdentifier, reset);
     ic.setSurroundingText(text, cursor, anchor);
     KeyEvent event(&ic, key, isRelease);
     ic.keyEvent(event);
@@ -133,8 +144,7 @@ void IosFrontend::forwardKey(const std::string &program,
 
 void IosFrontend::focusIn(const std::string &program,
                           const std::string &documentIdentifier) {
-    auto &ic = ensureInputContext(program, documentIdentifier);
-    ic.focusIn();
+    auto &ic = prepareInputContext(program, documentIdentifier, false);
     ic.updateUserInterface(UserInterfaceComponent::StatusArea);
 }
 
@@ -150,6 +160,9 @@ void IosFrontend::resetInput(const std::string &program,
                              const std::string &documentIdentifier) {
     if (auto *ic = findInputContext(program, documentIdentifier)) {
         ic->reset();
+        if (ic->hasFocus() && rimeAsciiModeChoice) {
+            applyRimeAsciiMode(instance_, ic);
+        }
     }
 }
 
@@ -168,10 +181,7 @@ IosInputContext::IosInputContext(IosFrontend *frontend,
     flags |= CapabilityFlag::SurroundingText;
     setCapabilityFlags(flags);
     created();
-    auto count = ++liveInputContextCount;
-    FCITX_INFO() << "Create IC program=" << program
-                 << " document=" << documentIdentifier
-                 << " liveInputContexts=" << count;
+    ++liveInputContextCount;
 }
 
 IosInputContext::~IosInputContext() {

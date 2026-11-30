@@ -80,6 +80,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private var isChangingLines = false
   private var isSlidingBackspace = false
   private var hasMarkedText = false
+  private var answeredFullAccessProbe = false
   private var lastBlacklistMirror = Date.distantPast
   static let keyboard = Bundle.main.bundleURL.deletingPathExtension().lastPathComponent
   static private var clipboardText = ""
@@ -271,6 +272,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       MainActor.assumeIsolated {
         guard let self else { return }
         let currentDocumentState = self.currentDocumentState()
+        if self.answerFullAccessProbe(currentDocumentState.contextBeforeInput) { return }
         if self.hasFullAccess { self.mirrorRimeBlacklist() }
         if currentDocumentState.identifier != self.documentState?.identifier {
           self.cancelVerticalMovements()
@@ -418,9 +420,23 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     self.hostingController = nil
   }
 
+  @discardableResult
+  private func answerFullAccessProbe(_ textBefore: String?) -> Bool {
+    guard textBefore == tinyPYFullAccessMagicText else {
+      answeredFullAccessProbe = false
+      return false
+    }
+    if !answeredFullAccessProbe {
+      answeredFullAccessProbe = true
+      textDocumentProxy.insertText(hasFullAccess ? syncConfigFullAccess : syncConfigNoFullAccess)
+    }
+    return true
+  }
+
   override func viewWillAppear(_ animated: Bool) {
     FCITX_INFO("viewWillAppear \(self.uuid)")
     acceptsFcitxCommands = false
+    answeredFullAccessProbe = false
     SwiftFrontend.setClient(self)
     KeyboardUI.setClient(self)
 
@@ -465,6 +481,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       startClipboardMonitoring()
     }
     startDocumentPolling()
+    answerFullAccessProbe(textDocumentProxy.documentContextBeforeInput)
   }
 
   override func viewWillDisappear(_ animated: Bool) {
@@ -499,6 +516,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   override func textDidChange(_ textInput: UITextInput?) {
+    if hostingController != nil,
+      answerFullAccessProbe(textDocumentProxy.documentContextBeforeInput)
+    {
+      return
+    }
     // The app has just changed the document's contents, the document context has been updated.
     updateTextIsEmpty()
   }

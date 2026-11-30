@@ -2,6 +2,17 @@ import FcitxProtocol
 import Foundation
 import SwiftUtil
 
+public func logInputContextFocus(
+  _ inputContext: String, _ documentIdentifier: String, _ mode: String,
+  _ created: Bool, _ liveCount: Int32
+) {
+  let identity = "token=\(inputContext) document=\(documentIdentifier) mode=\(mode)"
+  if created {
+    FCITX_INFO("Create IC \(identity) liveInputContexts=\(liveCount)")
+  }
+  FCITX_INFO("Focus in IC \(identity)")
+}
+
 public func setClipboardHistoryLimit(_ limit: Int32) {
   do {
     try clipboardStore.setHistoryLimit(Int(limit))

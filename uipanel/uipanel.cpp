@@ -7,6 +7,7 @@
 #include <fcitx/userinterfacemanager.h>
 #include <nlohmann/json.hpp>
 
+#include "../common/rime-mode.h"
 #include "../common/util.h"
 #include "keyboardui-swift.h"
 #include "uipanel-public.h"
@@ -15,18 +16,6 @@
 namespace fcitx {
 
 namespace {
-
-constexpr char hexDigits[] = "0123456789abcdef";
-
-std::string inputContextToken(const InputContext &inputContext) {
-    std::string result;
-    result.reserve(inputContext.uuid().size() * 2);
-    for (auto byte : inputContext.uuid()) {
-        result.push_back(hexDigits[byte >> 4]);
-        result.push_back(hexDigits[byte & 0xf]);
-    }
-    return result;
-}
 
 int hexValue(char value) {
     if (value >= '0' && value <= '9') {
@@ -57,16 +46,22 @@ InputContext *findInputContext(Instance *instance, std::string_view token) {
     return instance->inputContextManager().findByUUID(uuid);
 }
 
-Action *rimeAction(Instance *instance, InputContext *ic, const char *name) {
-    const auto *entry = instance->inputMethodEntry(ic);
-    return entry && entry->uniqueName() == "rime"
-               ? instance->userInterfaceManager().lookupAction(name)
-               : nullptr;
+bool rimeAsciiMode(Instance *instance, InputContext *ic) {
+    auto *action = rimeAction(instance, ic, rimeLatinModeAction);
+    return action &&
+           (rimeAsciiModeChoice ? *rimeAsciiModeChoice : action->isChecked(ic));
 }
 
-bool rimeAsciiMode(Instance *instance, InputContext *ic) {
-    auto *action = rimeAction(instance, ic, "fcitx-rime-latin-mode");
-    return action && action->isChecked(ic);
+void toggleRimeAsciiMode(InputContext *ic, Action *action) {
+    const bool before = action->isChecked(ic);
+    rimeAsciiModeChoice = !rimeAsciiModeChoice.value_or(before);
+    if (before != *rimeAsciiModeChoice) {
+        action->activate(ic);
+    } else {
+        ic->updateUserInterface(UserInterfaceComponent::StatusArea);
+    }
+    KeyboardUI::logLatinModeToggle(inputContextToken(*ic), before,
+                                   action->isChecked(ic));
 }
 
 } // namespace
@@ -409,8 +404,8 @@ void toggleRimeAsciiMode(const char *inputContext) {
         auto *ic = fcitx::findInputContext(instance.get(), token);
         if (ic && ic->hasFocus()) {
             if (auto *action = fcitx::rimeAction(instance.get(), ic,
-                                                 "fcitx-rime-latin-mode")) {
-                action->activate(ic);
+                                                 fcitx::rimeLatinModeAction)) {
+                fcitx::toggleRimeAsciiMode(ic, action);
             }
         }
     });
@@ -437,7 +432,11 @@ void activateStatusAreaAction(const char *inputContext, int id) {
             ic && ic->hasFocus()) {
             auto *action =
                 instance->userInterfaceManager().lookupActionById(id);
-            if (action) {
+            if (action &&
+                action == fcitx::rimeAction(instance.get(), ic,
+                                            fcitx::rimeLatinModeAction)) {
+                fcitx::toggleRimeAsciiMode(ic, action);
+            } else if (action) {
                 action->activate(ic);
             }
         }
