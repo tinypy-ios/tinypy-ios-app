@@ -131,10 +131,8 @@ struct CandidateBarView: View {
                           CandidateView(
                             candidate: candidates[index], inputContext: inputContext,
                             revision: revision, index: index, highlighted: highlighted,
-                            height: expandedCandidateHeight, expanded: true
-                          )
-                          .frame(minWidth: width / 8).frame(
-                            height: expandedCandidateHeight
+                            height: expandedCandidateHeight, expanded: true,
+                            minimumWidth: width / 8
                           )
                           .id(revision)
                         }
@@ -167,7 +165,7 @@ struct CandidateBarView: View {
                   CandidateView(
                     candidate: candidate, inputContext: inputContext,
                     revision: revision, index: index, highlighted: highlighted,
-                    height: barHeightExcludePreedit, expanded: false
+                    height: barHeightExcludePreedit, expanded: false, minimumWidth: nil
                   ).onAppear {
                     if pendingScroll >= 0 && !scrollEnd
                       && index == candidates.count - candidateCountInRow

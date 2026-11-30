@@ -7,7 +7,43 @@ func getBackground(_ colorScheme: ColorScheme) -> Color {
 struct MenuItem: Identifiable {
   let id = UUID()
   let text: String
+  let accessibilityIdentifier: String?
+  let anchorInGlobalSpace: Bool
   let action: () -> Void
+
+  init(
+    text: String, accessibilityIdentifier: String? = nil, anchorInGlobalSpace: Bool = false,
+    action: @escaping () -> Void
+  ) {
+    self.text = text
+    self.accessibilityIdentifier = accessibilityIdentifier
+    self.anchorInGlobalSpace = anchorInGlobalSpace
+    self.action = action
+  }
+}
+
+private struct CompactMenuLayout: Layout {
+  let anchor: CGRect
+  let containerSize: CGSize
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    containerSize
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    guard let menu = subviews.first else { return }
+    let width = min(menu.sizeThatFits(.unspecified).width, max(0, bounds.width - 8))
+    let menuProposal = ProposedViewSize(width: width, height: nil)
+    let size = menu.sizeThatFits(menuProposal)
+    let leading = min(max(anchor.midX - size.width / 2, 4), max(4, bounds.width - size.width - 4))
+    let preferredTop = anchor.midY > bounds.height / 2 ? anchor.minY - size.height : anchor.maxY
+    let top = max(0, min(preferredTop, bounds.height - size.height))
+    menu.place(
+      at: CGPoint(x: bounds.minX + leading, y: bounds.minY + top), anchor: .topLeading,
+      proposal: menuProposal)
+  }
 }
 
 struct ContextMenuOverlay: View {
@@ -37,26 +73,35 @@ struct ContextMenuOverlay: View {
             item.action()
             onDismiss()
           } label: {
-            Text(item.text)
+            Text(verbatim: item.text)
               .foregroundColor(getNormalForeground(colorScheme))
+              .lineLimit(compact ? 2 : nil)
               .padding(.horizontal, compact ? 12 : 0)
               .padding(.vertical, compact ? 0 : 8)
               .frame(
                 minWidth: compact ? nil : 0,
-                maxWidth: containerSize.width * 0.6,
+                maxWidth: compact ? nil : containerSize.width * 0.6,
                 minHeight: compact ? 36 : nil
               )
-              .fixedSize(horizontal: compact, vertical: false)
               .contentShape(Rectangle())
           }
           .accessibilityLabel(Text(verbatim: item.text))
+          .accessibilityIdentifier(item.accessibilityIdentifier ?? item.text)
         }
       }
 
       let background = getNormalBackground(colorScheme).blend(with: getBackground(colorScheme))
 
-      // If we wrap with ScrollView when not needed, the height will be extended.
-      if hasScroll {
+      if compact, let item = items.first {
+        GeometryReader { geometry in
+          let origin = item.anchorInGlobalSpace ? geometry.frame(in: .global).origin : .zero
+          CompactMenuLayout(
+            anchor: frame.offsetBy(dx: -origin.x, dy: -origin.y), containerSize: geometry.size
+          ) {
+            menu.background(background).cornerRadius(8).shadow(radius: 4)
+          }
+        }
+      } else if hasScroll {
         ScrollView {
           menu.background(background)
         }.cornerRadius(8)

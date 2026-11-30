@@ -24,6 +24,13 @@ func candidateGlossColor(_ colorScheme: ColorScheme) -> Color {
   return Color(.sRGB, red: 14 / 255.0, green: 104 / 255.0, blue: 48 / 255.0, opacity: 1)
 }
 
+func candidatePartOfSpeechColor(_ colorScheme: ColorScheme) -> Color {
+  if colorScheme == .dark {
+    return Color(.sRGB, red: 176 / 255.0, green: 176 / 255.0, blue: 181 / 255.0, opacity: 1)
+  }
+  return Color(.sRGB, red: 88 / 255.0, green: 88 / 255.0, blue: 94 / 255.0, opacity: 1)
+}
+
 extension Color {
   private func toRGBA() -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)? {
     let nativeColor = UIColor(self)

@@ -34,7 +34,7 @@ from tinypy.simulator import (
     simctl,
 )
 
-DELETE_WORD_LABEL = "删词"
+DELETE_WORD_ID = "TinyPYDeleteWord"
 HOST_FIELD = "ClipboardEditText"
 KEY_PREFIX = "TinyPYKey-"
 BACKSPACE = f"{KEY_PREFIX}Backspace"
@@ -670,7 +670,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     driver.execute_script(
         "mobile: touchAndHold", {"x": hold_x, "y": hold_y, "duration": 0.9}
     )
-    delete_word = element(driver, DELETE_WORD_LABEL)
+    delete_word = element(driver, DELETE_WORD_ID)
     screenshot(simulator, artifacts, "03a-delete-menu")
     tap(delete_word)
     expect_hidden_apple(driver)
