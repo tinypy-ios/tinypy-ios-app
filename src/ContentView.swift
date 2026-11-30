@@ -48,7 +48,6 @@ private struct ClipboardEditSheetView: View {
 
 struct ContentView: View {
   @ObservedObject private var viewModel = ViewModel()
-
   // AlertToast fields
   @State private var showLoadingToast = false
   @State private var showToast = false
@@ -72,82 +71,10 @@ struct ContentView: View {
 
   var body: some View {
     NavigationStack {
-      List {
-        #if !TINYPY_ONLY_RIME
-          Section(
-            header: InputMethodsSectionHeaderView(enabledInputMethods: $viewModel.inputMethods)
-          ) {
-            let forEach = ForEach(viewModel.inputMethods, id: \.name) { inputMethod in
-              ConfigLinkView(
-                title: inputMethod.displayName,
-                uri: "fcitx://config/inputmethod/\(inputMethod.name)"
-              )
-              .accessibilityIdentifier(inputMethod.name)
-            }
-            if viewModel.inputMethods.count > 1 {
-              forEach.onDelete { offsets in viewModel.removeInputMethods(at: offsets) }
-                .onMove { indices, newOffset in
-                  viewModel.orderInputMethods(at: indices, to: newOffset)
-                }
-            } else {
-              forEach
-            }
-          }
-        #endif
-        Section {
-          ConfigLinkView(
-            title: NSLocalizedString("Global Config", comment: ""), uri: globalConfigUri
-          )
-          .accessibilityIdentifier("Global Config")
-          #if !TINYPY_ONLY_RIME
-            NavigationLink(destination: AddonConfigView()) {
-              Text("Addon Config")
-            }.accessibilityIdentifier("Addon Config")
-          #endif
+      TinyPYHomeView()
+        .navigationDestination(isPresented: $showClipboardSync) {
+          SyncConfigView()
         }
-
-        Section {
-          ConfigLinkView(
-            title: NSLocalizedString("Clipboard", comment: ""),
-            uri: "fcitx://config/addon/iosfrontend/Clipboard"
-          )
-          .accessibilityIdentifier("Clipboard")
-          NavigationLink(destination: DataManagerView()) {
-            Text("Data Manager")
-          }
-          .accessibilityIdentifier("Data Manager")
-          NavigationLink(destination: AboutView()) {
-            Text("About")
-          }
-        }
-      }
-      .navigationTitle(Text(verbatim: "TinyPY"))
-      .navigationDestination(isPresented: $showClipboardSync) {
-        SyncConfigView()
-      }
-      .overlay(alignment: .bottomTrailing) {
-        HStack(spacing: 8) {
-          Button {
-            UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
-          } label: {
-            Text("Full Access")
-              .padding(.horizontal, 12)
-              .padding(.vertical, 8)
-              .background(Color.blue)
-              .foregroundColor(.white)
-              .cornerRadius(8)
-          }
-          NavigationLink(destination: SyncConfigView()) {
-            Text("Sync config")
-              .padding(.horizontal, 12)
-              .padding(.vertical, 8)
-              .background(Color.blue)
-              .foregroundColor(.white)
-              .cornerRadius(8)
-          }
-        }
-        .padding()
-      }
     }
     .sheet(item: $viewModel.clipboardShare) { request in
       ActivityView(activityItems: [request.text]) { _ in

@@ -147,8 +147,7 @@ class ScreenRun:
             typing.element(driver, "Cancel").click()
         driver.activate_app(self.simulator.bundle_id)
         driver.update_settings({"defaultActiveApplication": self.simulator.bundle_id})
-        typing.element(driver, "Global Config", seconds=60)
-        typing.element(driver, "About")
+        typing.element(driver, "TinyPYHome-TrialField", seconds=60)
         self.until(
             lambda _: self.main_visible(),
             "Missing visible TinyPY navigation title, or editor is still visible",

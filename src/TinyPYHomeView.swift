@@ -1,0 +1,342 @@
+import FcitxIpc
+import SwiftUI
+import SwiftUtil
+import UIKit
+
+private struct DeletedPhrase: Identifiable, Equatable {
+  let code: String
+  let word: String
+
+  var id: String { "\(code)\t\(word)" }
+}
+
+@MainActor
+private final class TinyPYHomeModel: ObservableObject {
+  @Published private(set) var keyboardEnabled = false
+  @Published var fullAccess: Bool?
+  @Published private(set) var glossEnabled = true
+  @Published private(set) var partOfSpeechEnabled = true
+  @Published private(set) var deletedPhrases: [DeletedPhrase] = []
+  @Published private(set) var restorePending = false
+  @Published var showingWriteError = false
+
+  private let directory = appGroupData.appendingPathComponent("rime", isDirectory: true)
+  private let keyboardIdentifier = Bundle(
+    url: appBundleUrl.appendingPathComponent(
+      "PlugIns/Rime.appex"))?.bundleIdentifier
+
+  func refresh() {
+    keyboardEnabled =
+      keyboardIdentifier.map { identifier in
+        UITextInputMode.activeInputModes.contains { mode in
+          guard mode.responds(to: NSSelectorFromString("identifier")),
+            let modeID = mode.value(forKey: "identifier") as? String
+          else { return false }
+          return modeID == identifier || modeID.hasPrefix(identifier + ".")
+        }
+      } ?? false
+    if !keyboardEnabled { fullAccess = nil }
+    if appGroupAvailable {
+      refreshGlossSettings()
+      refreshDeletedPhrases()
+    }
+  }
+
+  private func lines(in file: String) -> [Substring] {
+    let url = directory.appendingPathComponent(file)
+    return (try? String(contentsOf: url, encoding: .utf8))?
+      .split(whereSeparator: \.isNewline) ?? []
+  }
+
+  private func refreshGlossSettings() {
+    var hints = true
+    var pos = true
+    for line in lines(in: "english_hints_override.txt") {
+      switch line.filter({ !$0.isWhitespace }) {
+      case "0", "hints=0": hints = false
+      case "1", "hints=1": hints = true
+      case "pos=0": pos = false
+      case "pos=1": pos = true
+      default: break
+      }
+    }
+    glossEnabled = hints
+    partOfSpeechEnabled = pos
+  }
+
+  func setGloss(hints: Bool, pos: Bool) {
+    let text = "hints=\(hints ? 1 : 0)\npos=\(pos ? 1 : 0)\n"
+    if write(text, to: "english_hints_override.txt") {
+      glossEnabled = hints
+      partOfSpeechEnabled = pos
+    }
+  }
+
+  func refreshDeletedPhrases() {
+    guard appGroupAvailable else { return }
+    let rows = lines(in: "deleted_phrases.tsv")
+    let phrases = parseDeletedPhrases(rows).reversed().reduce(into: [DeletedPhrase]()) {
+      result, phrase in
+      if !result.contains(where: { $0.id == phrase.id }) { result.append(phrase) }
+    }
+    if deletedPhrases != phrases { deletedPhrases = phrases }
+    let pending = !restoreRequests().isEmpty
+    if restorePending != pending { restorePending = pending }
+  }
+
+  func restore(_ phrases: [DeletedPhrase]) {
+    refreshDeletedPhrases()
+    guard !phrases.isEmpty else { return }
+    var requests = restoreRequests()
+    requests.formUnion(phrases.map(\.id))
+    let text =
+      (["# RimeInput-RestoreRequests-v1"] + requests.sorted()).joined(separator: "\n")
+      + "\n"
+    guard write(text, to: "deleted_phrases.restore") else { return }
+    requestReload()
+    refreshDeletedPhrases()
+  }
+
+  private func parseDeletedPhrases(_ rows: [Substring]) -> [DeletedPhrase] {
+    rows.compactMap { line in
+      guard !line.hasPrefix("#") else { return nil }
+      let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+      guard (2...3).contains(fields.count), !fields[0].isEmpty, !fields[1].isEmpty else {
+        return nil
+      }
+      return DeletedPhrase(code: String(fields[0]), word: String(fields[1]))
+    }
+  }
+
+  private func restoreRequests() -> Set<String> {
+    Set(
+      lines(in: "deleted_phrases.restore").compactMap { line in
+        guard !line.hasPrefix("#"), line.contains("\t") else { return nil }
+        return String(line)
+      })
+  }
+
+  private func write(_ text: String, to file: String) -> Bool {
+    guard appGroupAvailable else { return false }
+    do {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      try Data(text.utf8).write(to: directory.appendingPathComponent(file), options: .atomic)
+      return true
+    } catch {
+      FCITX_ERROR("Failed to save TinyPY home data: \(error)")
+      showingWriteError = true
+      return false
+    }
+  }
+}
+
+struct TinyPYHomeView: View {
+  @StateObject private var model = TinyPYHomeModel()
+  @State private var trialText = ""
+  @State private var showingAccessCheck = false
+  @State private var restoreAllSnapshot: [DeletedPhrase] = []
+  @State private var showingRestoreAll = false
+
+  var body: some View {
+    List {
+      setupSection
+      Section("试一试") {
+        TextField("在这里试打：pingguo", text: $trialText)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("TinyPYHome-TrialField")
+      }
+      Section("英文释义") {
+        Toggle(
+          "显示英文释义",
+          isOn: Binding(
+            get: { model.glossEnabled },
+            set: { model.setGloss(hints: $0, pos: model.partOfSpeechEnabled) })
+        )
+        .disabled(!appGroupAvailable)
+        .accessibilityIdentifier("TinyPYHome-GlossToggle")
+        Toggle(
+          "显示词性（n. / v.）",
+          isOn: Binding(
+            get: { model.partOfSpeechEnabled },
+            set: { model.setGloss(hints: model.glossEnabled, pos: $0) })
+        )
+        .disabled(!appGroupAvailable || !model.glossEnabled)
+        .accessibilityIdentifier("TinyPYHome-PartOfSpeechToggle")
+      }
+      deletedPhrasesSection
+      moreSection
+    }
+    .listStyle(.insetGrouped)
+    .navigationTitle(Text(verbatim: "TinyPY"))
+    .navigationBarTitleDisplayMode(.large)
+    .onAppear { model.refresh() }
+    .onReceive(
+      NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+    ) { _ in
+      model.fullAccess = nil
+    }
+    .onReceive(
+      NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+    ) { _ in
+      model.refresh()
+    }
+    .task {
+      while !Task.isCancelled {
+        model.refreshDeletedPhrases()
+        try? await Task.sleep(nanoseconds: 750_000_000)
+      }
+    }
+    .sheet(isPresented: $showingAccessCheck) {
+      TinyPYAccessCheckView(
+        onResult: { allowed in
+          model.fullAccess = allowed
+          showingAccessCheck = false
+        })
+    }
+    .alert("恢复全部已删除的词？", isPresented: $showingRestoreAll) {
+      Button("取消", role: .cancel) {}
+      Button("全部恢复", role: .destructive) { model.restore(restoreAllSnapshot) }
+        .accessibilityIdentifier("TinyPYHome-ConfirmRestoreAll")
+    } message: {
+      Text("这会取消对当前列表中所有词的屏蔽。")
+    }
+    .alert("未能保存，请重试。", isPresented: $model.showingWriteError) {
+      Button("好", role: .cancel) {}
+    }
+  }
+
+  private var setupSection: some View {
+    Section("启用键盘") {
+      if model.keyboardEnabled && model.fullAccess == true {
+        Label("键盘已启用", systemImage: "checkmark.circle.fill")
+          .foregroundStyle(.green)
+          .accessibilityIdentifier("TinyPYHome-KeyboardEnabled")
+      } else {
+        setupStep(
+          "添加 TinyPY 键盘",
+          path: "设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → TinyPY",
+          complete: model.keyboardEnabled,
+          identifier: "TinyPYHome-KeyboardStep")
+        setupStep(
+          "开启完全访问",
+          path: "再点 TinyPY → 允许完全访问",
+          complete: model.fullAccess,
+          identifier: "TinyPYHome-FullAccessStep")
+        Button("打开设置") {
+          if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+          }
+        }
+        .accessibilityIdentifier("TinyPYHome-OpenSettings")
+        Button("检查完全访问") { showingAccessCheck = true }
+          .accessibilityIdentifier("TinyPYHome-CheckFullAccess")
+      }
+    }
+  }
+
+  private func setupStep(
+    _ title: String,
+    path: String,
+    complete: Bool?,
+    identifier: String
+  ) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 12) {
+      Image(systemName: complete == true ? "checkmark.circle.fill" : "circle")
+        .foregroundStyle(complete == true ? Color.green : Color.secondary)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title)
+        Text(path).font(.footnote).foregroundStyle(.secondary)
+      }
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityValue(complete.map { $0 ? "已完成" : "未启用" } ?? "待检查")
+    .accessibilityIdentifier(identifier)
+  }
+
+  private var deletedPhrasesSection: some View {
+    Section("已删除的词") {
+      if !appGroupAvailable {
+        Text("此安装无法与键盘共享数据。")
+          .foregroundStyle(.secondary)
+          .accessibilityIdentifier("TinyPYHome-SharedDataUnavailable")
+      } else if model.deletedPhrases.isEmpty {
+        Text("还没有删除过词。在候选词上长按可以删词。")
+          .foregroundStyle(.secondary)
+          .accessibilityIdentifier("TinyPYHome-DeletedEmpty")
+      } else {
+        ForEach(model.deletedPhrases) { phrase in
+          HStack {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(phrase.word)
+              Text(phrase.code).font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("恢复") { model.restore([phrase]) }
+              .buttonStyle(.borderless)
+              .accessibilityLabel("恢复\(phrase.word)，\(phrase.code)")
+              .accessibilityIdentifier("TinyPYHome-Restore-\(phrase.code)-\(phrase.word)")
+          }
+        }
+        Button("全部恢复", role: .destructive) {
+          restoreAllSnapshot = model.deletedPhrases
+          showingRestoreAll = true
+        }
+        .accessibilityIdentifier("TinyPYHome-RestoreAll")
+      }
+    }
+  }
+
+  private var moreSection: some View {
+    Section("更多") {
+      ConfigLinkView(title: "剪贴板", uri: "fcitx://config/addon/iosfrontend/Clipboard")
+        .accessibilityIdentifier("TinyPYHome-More-Clipboard")
+      NavigationLink("数据管理", destination: DataManagerView())
+        .accessibilityIdentifier("TinyPYHome-More-DataManager")
+      NavigationLink("同步配置", destination: SyncConfigView())
+        .accessibilityIdentifier("TinyPYHome-More-SyncConfig")
+      NavigationLink("关于", destination: AboutView())
+        .accessibilityIdentifier("TinyPYHome-More-About")
+      ConfigLinkView(title: "高级设置", uri: globalConfigUri)
+        .accessibilityIdentifier("TinyPYHome-More-AdvancedSettings")
+    }
+  }
+}
+
+private struct TinyPYAccessCheckView: View {
+  let onResult: (Bool) -> Void
+  @Environment(\.dismiss) private var dismiss
+  @FocusState private var focused: Bool
+  @State private var probe = syncConfigMagicText
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Text("轻点地球键切换到 TinyPY。")
+        TextField("检查完全访问", text: $probe)
+          .focused($focused)
+          .opacity(0)
+          .accessibilityHidden(true)
+          .onChange(of: probe) { value in
+            if value == syncConfigMagicText + syncConfigFullAccess {
+              onResult(true)
+            } else if value == syncConfigMagicText + syncConfigNoFullAccess {
+              onResult(false)
+            } else if value != syncConfigMagicText {
+              probe = syncConfigMagicText
+            }
+          }
+      }
+      .navigationTitle("检查完全访问")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("取消") { dismiss() }
+            .accessibilityIdentifier("TinyPYHome-CancelAccessCheck")
+        }
+      }
+    }
+    .task { focused = true }
+  }
+}
