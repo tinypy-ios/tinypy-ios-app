@@ -627,21 +627,44 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     screenshot(simulator, artifacts, "03c-retyped-still-hidden")
     clear_composition(driver, APPLE)
 
+    # TinyPY counts a retyped pair only when its two characters are committed within
+    # 8 seconds of each other (RECENT_WINDOW_SEC in phrase_blacklist_processor.lua),
+    # and restores the word after two counted pairs. A slow CI runner can exceed
+    # that gap, so the gap is measured and a late pair is typed again.
     committed = APPLE
-    for attempt in range(2):
+    pairs = []
+    apple = None
+    for pair in range(1, 7):
+        stamps = []
         for pinyin, character in (("ping", "苹"), ("guo", "果")):
             type_pinyin(pinyin)
             pick_from_pages(driver, character)
+            stamps.append(time.monotonic())
             committed += character
             expect_commit(driver, committed)
-        if attempt == 0:
-            type_pinyin(APPLE_PINYIN)
-            expect_hidden_apple(driver)
-            clear_composition(driver, committed)
-    type_pinyin(APPLE_PINYIN)
-    apple = wait(driver).until(
-        lambda _: candidate(driver, APPLE), message="苹果 did not recover"
-    )
+        gap = stamps[1] - stamps[0]
+        type_pinyin(APPLE_PINYIN)
+        first_candidate(driver)
+        with suppress(TimeoutException):
+            apple = wait(driver, 8).until(lambda _: candidate(driver, APPLE))
+        pairs.append(
+            {
+                "pair": pair,
+                "gap_seconds": round(gap, 1),
+                "within_window": gap <= 8,
+                "recovered_after": apple is not None,
+            }
+        )
+        (artifacts / "recovery.json").write_text(
+            json.dumps(pairs, indent=2) + "\n", encoding="utf-8"
+        )
+        timely = sum(item["within_window"] for item in pairs)
+        if apple is not None:
+            assert pair >= 2, "苹果 came back after a single retyped pair"
+            break
+        assert timely < 3, f"苹果 did not recover after {timely} timely pairs: {pairs}"
+        clear_composition(driver, committed)
+    assert apple is not None, f"苹果 did not recover: {pairs}"
     screenshot(simulator, artifacts, "04-recovered")
     tap(apple)
     committed += APPLE

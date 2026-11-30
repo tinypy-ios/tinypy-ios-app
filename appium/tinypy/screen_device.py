@@ -38,31 +38,42 @@ def run(role: str, download: str) -> int:
         and version(item["version"])[:2] <= version(sdk)[:2]
     ]
     assert compatible, f"No installed iOS runtime compatible with SDK {sdk}"
-    runtime = max(compatible, key=lambda item: version(item["version"]))
-    runtime_id = runtime["identifier"]
     types = {
         item["name"]: item["identifier"]
         for item in json.loads(simctl("list", "devicetypes", "-j"))["devicetypes"]
     }
-    supported = {item["identifier"] for item in runtime.get("supportedDeviceTypes", [])}
     existing = json.loads(simctl("list", "devices", "available", "-j"))["devices"]
-    existing_names = {item["name"] for item in existing.get(runtime_id, [])}
+    # Runtimes that already hold simulators first (the one the typing test is proven
+    # on), then newest; a runtime may not offer every phone model, so each is tried.
+    compatible.sort(
+        key=lambda item: (
+            bool(existing.get(item["identifier"])),
+            version(item["version"]),
+        ),
+        reverse=True,
+    )
     selection = artifacts / "device-selection.txt"
     attempts = []
     for name in DEVICES[role]:
         device_type = types.get(name)
-        if not device_type or (supported and device_type not in supported):
-            attempts.append(f"{name}: unsupported by {runtime_id}")
+        if not device_type:
+            attempts.append(f"{name}: no such device type")
             continue
         seed = None
-        if name not in existing_names:
+        runtime_id = None
+        for runtime in compatible:
+            candidate = runtime["identifier"]
+            if name in {item["name"] for item in existing.get(candidate, [])}:
+                runtime_id = candidate
+                break
             try:
-                seed = simctl("create", name, device_type, runtime_id)
+                seed = simctl("create", name, device_type, candidate)
+                runtime_id = candidate
+                break
             except RuntimeError as error:
-                if supported:
-                    raise
-                attempts.append(f"{name}: {error}")
-                continue
+                attempts.append(f"{name} on {candidate}: {error}")
+        if runtime_id is None:
+            continue
         attempts.append(f"{name}: selected on {runtime_id}, SDK {sdk}")
         selection.write_text("\n".join(attempts) + "\n", encoding="utf-8")
         try:
