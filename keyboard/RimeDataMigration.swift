@@ -38,9 +38,10 @@ struct RimeDataMigration {
 
   func mirrorFromGroup(preservingPrivateEdits: Bool) throws {
     let privateFile = privateRime.appendingPathComponent(blacklist)
-    let privateChanged =
-      preservingPrivateEdits
-      && (try readIfPresent(privateFile)) != (try readIfPresent(baseline))
+    var privateChanged = false
+    if preservingPrivateEdits {
+      privateChanged = try readIfPresent(privateFile) != readIfPresent(baseline)
+    }
     let groupFile = groupRime.appendingPathComponent(blacklist)
     if !privateChanged, let groupData = try readIfPresent(groupFile) {
       try storePrivateSnapshot(groupData)
