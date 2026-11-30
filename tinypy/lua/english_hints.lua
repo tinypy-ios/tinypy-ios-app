@@ -395,25 +395,65 @@ local function read_android_override()
         return nil
     end
     local content = fh:read("*l")
-    fh:close()
+    local hints = nil
+    local pos = nil
     if content then
         content = content:gsub("%s+", "")
-        if content == "1" then return true end
-        if content == "0" then return false end
+        if content == "1" then hints = true end
+        if content == "0" then hints = false end
+        local key, value = content:match("^([%w_]+)=([01])$")
+        if key == "hints" then hints = value == "1" end
+        if key == "pos" then pos = value == "1" end
     end
-    return nil
+    for line in fh:lines() do
+        local key, value = line:match("^([%w_]+)%s*=%s*([01])%s*$")
+        if key == "hints" then hints = value == "1" end
+        if key == "pos" then pos = value == "1" end
+    end
+    fh:close()
+    return hints, pos
+end
+
+local function apply_restore_requests()
+    if not (rime_api and rime_api.get_user_data_dir) then return end
+    local ok, dir = pcall(rime_api.get_user_data_dir)
+    if not ok or type(dir) ~= "string" or dir == "" then return end
+    local path = dir .. "/deleted_phrases.restore"
+    local fh = io.open(path, "r")
+    if not fh then return end
+    local requests = {}
+    for line in fh:lines() do
+        local code, word = line:match("^([^%s\t]+)\t([^\t]+)$")
+        if code and word then requests[#requests + 1] = { code, word } end
+    end
+    fh:close()
+    if #requests == 0 then
+        os.remove(path)
+        return
+    end
+    local loaded, store = pcall(require, "phrase_blacklist_store")
+    if not loaded or not store then return end
+    store.load(nil, true)
+    for _, request in ipairs(requests) do
+        store.remove(request[1], request[2])
+    end
+    os.remove(path)
 end
 
 function M.func(input, env)
+    apply_restore_requests()
     local ctx = env.engine and env.engine.context
-    local override = read_android_override()
+    local override, pos_override = read_android_override()
     local enabled
     if override ~= nil then
         enabled = override
     else
         enabled = not (ctx and ctx:get_option("hide_english_hints"))
     end
-    local show_pos = not (ctx and ctx:get_option("hide_english_pos"))
+    local show_pos = pos_override
+    if show_pos == nil then
+        show_pos = not (ctx and ctx:get_option("hide_english_pos"))
+    end
     local committed = ""
     if enabled and ctx and ctx.get_commit_text then
         local ok, txt = pcall(function() return ctx:get_commit_text() end)
@@ -463,6 +503,8 @@ end
 -- Helper exposed for offline unit testing
 M._cache = cache
 M._normalize_reading = normalize_reading
+M._read_runtime_override = read_android_override
+M._apply_restore_requests = apply_restore_requests
 M._utf8_char_count = utf8_char_count
 M._ensure_loaded = ensure_loaded
 M._gloss_for = gloss_for

@@ -13,6 +13,7 @@ file(GLOB CONFIG_UI_FILES CONFIGURE_DEPENDS config/*.swift)
 add_executable(${BUNDLE_NAME} MACOSX_BUNDLE
     meta.swift
     AboutView.swift
+    TinyPYHomeView.swift
     ContentView.swift
     InputMethodsView.swift
     AddonConfigView.swift
