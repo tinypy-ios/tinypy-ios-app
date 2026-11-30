@@ -36,7 +36,11 @@ private final class TinyPYHomeModel: ObservableObject {
           return modeID == identifier || modeID.hasPrefix(identifier + ".")
         }
       } ?? false
-    if !keyboardEnabled { fullAccess = nil }
+    if !keyboardEnabled {
+      fullAccess = nil
+    } else if fullAccess == nil && tinyPYFullAccessSeen() {
+      fullAccess = true
+    }
     if appGroupAvailable {
       refreshGlossSettings()
       showsKeyboardToolbar = isTinyPYToolbarEnabled()
@@ -198,6 +202,7 @@ struct TinyPYHomeView: View {
     .sheet(isPresented: $showingAccessCheck) {
       TinyPYAccessCheckView(
         onResult: { allowed in
+          recordTinyPYFullAccess(allowed)
           model.fullAccess = allowed
           showingAccessCheck = false
         })
@@ -229,7 +234,7 @@ struct TinyPYHomeView: View {
         setupStep(
           "开启完全访问",
           path: "再点 TinyPY → 允许完全访问",
-          complete: model.fullAccess,
+          complete: model.keyboardEnabled ? model.fullAccess : false,
           identifier: "TinyPYHome-FullAccessStep")
         Button("打开设置") {
           if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -243,6 +248,11 @@ struct TinyPYHomeView: View {
     }
   }
 
+  private func setupStepIcon(_ complete: Bool?) -> String {
+    guard let complete else { return "questionmark.circle" }
+    return complete ? "checkmark.circle.fill" : "circle"
+  }
+
   private func setupStep(
     _ title: String,
     path: String,
@@ -250,7 +260,7 @@ struct TinyPYHomeView: View {
     identifier: String
   ) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 12) {
-      Image(systemName: complete == true ? "checkmark.circle.fill" : "circle")
+      Image(systemName: setupStepIcon(complete))
         .foregroundStyle(complete == true ? Color.green : Color.secondary)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {

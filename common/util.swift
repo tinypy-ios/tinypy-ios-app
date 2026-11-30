@@ -28,6 +28,31 @@ public func isTinyPYToolbarEnabled() -> Bool {
   return value?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
 }
 
+public let tinyPYFullAccessMarkerFile = "keyboard_full_access.txt"
+
+private func tinyPYFullAccessMarker() -> URL {
+  return appGroupData.appendingPathComponent("rime", isDirectory: true)
+    .appendingPathComponent(tinyPYFullAccessMarkerFile)
+}
+
+// The keyboard can write to the shared container only with Full Access, so a marker
+// it leaves there tells the app that Full Access was on when the keyboard last showed.
+public func tinyPYFullAccessSeen() -> Bool {
+  guard appGroupAvailable else { return false }
+  return FileManager.default.fileExists(atPath: tinyPYFullAccessMarker().path)
+}
+
+public func recordTinyPYFullAccess(_ allowed: Bool) {
+  guard appGroupAvailable else { return }
+  let url = tinyPYFullAccessMarker()
+  let exists = FileManager.default.fileExists(atPath: url.path)
+  if allowed && !exists {
+    try? "1\n".write(to: url, atomically: true, encoding: .utf8)
+  } else if !allowed && exists {
+    try? FileManager.default.removeItem(at: url)
+  }
+}
+
 public let clipboardDatabases = appGroup.appendingPathComponent("databases")
 public let clipboardStore = ClipboardStore(
   directory: clipboardDatabases,

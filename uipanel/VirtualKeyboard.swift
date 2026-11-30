@@ -27,7 +27,9 @@ weak var client: FcitxProtocol!
 @MainActor
 public func setClient(_ cli: FcitxProtocol) {
   client = cli
-  vm.showsKeyboardToolbar = cli.hasKeyboardFullAccess() && isTinyPYToolbarEnabled()
+  let fullAccess = cli.hasKeyboardFullAccess()
+  recordTinyPYFullAccess(fullAccess)
+  vm.showsKeyboardToolbar = fullAccess && isTinyPYToolbarEnabled()
   setOpenURLPermissionCheck { [weak cli] in
     guard let cli else { return false }
     guard cli.hasKeyboardFullAccess() else {
