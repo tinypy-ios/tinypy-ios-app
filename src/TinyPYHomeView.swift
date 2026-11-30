@@ -1,3 +1,4 @@
+import FcitxIpc
 import SwiftUI
 import SwiftUtil
 import UIKit
