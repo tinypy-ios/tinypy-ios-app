@@ -44,7 +44,8 @@ struct ContextMenuOverlay: View {
               .frame(
                 minWidth: compact ? nil : 0,
                 maxWidth: containerSize.width * 0.6,
-                minHeight: compact ? 36 : nil)
+                minHeight: compact ? 36 : nil
+              )
               .fixedSize(horizontal: compact, vertical: false)
               .contentShape(Rectangle())
           }
