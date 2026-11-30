@@ -42,7 +42,8 @@ struct ContextMenuOverlay: View {
               .padding(.horizontal, compact ? 12 : 0)
               .padding(.vertical, compact ? 0 : 8)
               .frame(
-                minWidth: compact ? nil : 0, maxWidth: containerSize.width * 0.6,
+                minWidth: compact ? nil : 0,
+                maxWidth: containerSize.width * 0.6,
                 minHeight: compact ? 36 : nil)
               .fixedSize(horizontal: compact, vertical: false)
               .contentShape(Rectangle())
