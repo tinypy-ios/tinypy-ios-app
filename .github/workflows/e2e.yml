@@ -2,10 +2,6 @@ name: e2e
 
 on:
   workflow_dispatch:
-    inputs:
-      runs:
-        description: Fresh simulators to run the scenario on
-        default: "3"
   workflow_run:
     workflows: [ci]
     branches: [tinypy]
@@ -28,7 +24,13 @@ jobs:
        (github.event.workflow_run.event == 'push' ||
         github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: xcode-27
-    timeout-minutes: 75
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # Three fresh simulators, each on its own runner: one attempt takes about
+        # 45 minutes, so they run side by side instead of one after another.
+        attempt: [1, 2, 3]
     steps:
       - name: Select the CI artifact and its source revision
         id: ci
@@ -87,18 +89,16 @@ jobs:
           appium driver install xcuitest
           python -m pip install -r appium/requirements.txt
 
-      - name: Run the typing scenario on three fresh simulators
+      - name: Run the typing scenario on a fresh simulator
         env:
-          # Automatic runs use one simulator while the suite is being brought up;
-          # dispatch with runs=3 for gate evidence.
-          TINYPY_E2E_RUNS: ${{ inputs.runs || '1' }}
+          TINYPY_E2E_RUNS: '1'
         run: python appium/tinypy/run_ci.py build/e2e/download
 
       - name: Upload simulator evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: tinypy-e2e
+          name: tinypy-e2e-${{ matrix.attempt }}
           path: artifacts/tinypy/
 
   screens:
@@ -109,7 +109,7 @@ jobs:
        (github.event.workflow_run.event == 'push' ||
         github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: xcode-27
-    timeout-minutes: 55
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
