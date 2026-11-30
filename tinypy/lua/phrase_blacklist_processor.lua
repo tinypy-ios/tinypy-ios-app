@@ -12,6 +12,35 @@ local kRejected = 0
 local kAccepted = 1
 local kNoop = 2
 
+local function append_migration_event(kind, code, word, hits)
+    local path = store.resolve_path(nil)
+    if not path or path == "" then return end
+    path = path:gsub("deleted_phrases%.tsv$", ".tinypy-blacklist-events.tsv")
+    local fh = io.open(path, "ab")
+    if not fh then return end
+    fh:write(tostring(os.time()) .. "\t" .. kind .. "\t" .. code .. "\t" .. word .. "\t"
+        .. tostring(hits or 0) .. "\n")
+    fh:flush()
+    fh:close()
+end
+
+local function record_recovery(word, syllables, raw_code, threshold)
+    local before = {}
+    for key in pairs(store.map) do before[key] = true end
+    local touched, recovered = store.record_commit_recovery(word, syllables, raw_code, threshold)
+    if recovered > 0 then
+        for key in pairs(before) do
+            if store.map[key] == nil then
+                local code, deleted_word = key:match("^([^\t]+)\t(.+)$")
+                if code and deleted_word then
+                    append_migration_event("R", code, deleted_word, 0)
+                end
+            end
+        end
+    end
+    return touched, recovered
+end
+
 local RECENT_WINDOW_SEC = 8
 local RECENT_MAX_CHARS = 4
 
@@ -81,7 +110,7 @@ function M.init(env)
 
             if char_len > 1 and raw_code ~= "" then
                 env._recent_singles = {}
-                store.record_commit_recovery(text, syls, raw_code, env.recover_threshold)
+                record_recovery(text, syls, raw_code, env.recover_threshold)
                 return
             end
 
@@ -109,7 +138,7 @@ function M.init(env)
                     local assembled = table.concat(parts)
                     if store.has_word_deleted(assembled) then
                         local combined_raw = table.concat(combined_syls)
-                        local touched = store.record_commit_recovery(
+                        local touched = record_recovery(
                             assembled,
                             combined_syls,
                             combined_raw,
@@ -196,7 +225,9 @@ function M.func(key, env)
     local code = candidate_code(cand, ctx)
     if code ~= "" then
         -- 1. 写入共享黑名单（可屏蔽系统内置词与用户词，并清零恢复计数）
-        store.add(code, cand.text)
+        if store.add(code, cand.text) then
+            append_migration_event("D", store.normalize_code(code), cand.text, 0)
+        end
     end
 
     -- 2. 若底层 librime-lua 支持，同时从 userdb 降权/删除当前选中项
