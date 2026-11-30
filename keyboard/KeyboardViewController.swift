@@ -366,6 +366,12 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       redirectStderr(dataRoot)
       if hasFullAccess && appGroupAvailable {
         rimeDataMigration.migrateToGroup()
+      } else if appGroupAvailable {
+        do {
+          try rimeDataMigration.migrateToPrivate()
+        } catch {
+          FCITX_ERROR("Failed to migrate RIME data from App Group: \(error)")
+        }
       } else {
         mirrorRimeBlacklist(force: true)
       }

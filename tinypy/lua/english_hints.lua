@@ -18,6 +18,20 @@
 
 local M = {}
 
+local function append_migration_event(kind, code, word, hits)
+    if not (rime_api and rime_api.get_user_data_dir) then return end
+    local ok, path = pcall(rime_api.get_user_data_dir)
+    if not ok or type(path) ~= "string" or path == "" then return end
+    path = path .. "/deleted_phrases.tsv"
+    path = path:gsub("deleted_phrases%.tsv$", ".tinypy-blacklist-events.tsv")
+    local fh = io.open(path, "ab")
+    if not fh then return end
+    fh:write(tostring(os.time()) .. "\t" .. kind .. "\t" .. code .. "\t" .. word .. "\t"
+        .. tostring(hits or 0) .. "\n")
+    fh:flush()
+    fh:close()
+end
+
 local HOT_MAX = 1024
 
 local cache = {
@@ -482,8 +496,12 @@ local function apply_restore_requests()
     store.load(nil, true)
     local failed = {}
     for _, request in ipairs(requests) do
-        if store.is_deleted(request[1], request[2]) and not store.remove(request[1], request[2]) then
-            failed[#failed + 1] = request
+        if store.is_deleted(request[1], request[2]) then
+            if store.remove(request[1], request[2]) then
+                append_migration_event("R", request[1], request[2], 0)
+            else
+                failed[#failed + 1] = request
+            end
         end
     end
     if #failed == 0 then

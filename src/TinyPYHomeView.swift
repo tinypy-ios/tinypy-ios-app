@@ -273,6 +273,9 @@ struct TinyPYHomeView: View {
         Text("关闭后仍可打字；首页的释义开关、工具栏开关和已删除的词需要完全访问。")
           .font(.footnote)
           .foregroundStyle(.secondary)
+        Text("学习记录按完全访问状态分别保留；切换时保留数据量较大的记录，大小相同时保留修改较新的记录。")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
       }
       if !model.keyboardEnabled || model.fullAccess != true {
         Button("打开设置") {
