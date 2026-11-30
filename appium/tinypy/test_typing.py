@@ -409,6 +409,17 @@ def candidate(driver: WebDriver, text: str) -> WebElement | None:
     )
 
 
+def labelled_candidate(driver: WebDriver, text: str) -> WebElement | None:
+    # One predicate query instead of one label read per candidate: reading every
+    # label took about 7 s on CI, which alone overran the 8 s recovery window.
+    found = visible(
+        driver,
+        AppiumBy.IOS_PREDICATE,
+        f'name BEGINSWITH "{CANDIDATE_PREFIX}" AND label == "{text}"',
+    )
+    return found[0] if found else None
+
+
 def first_candidate(driver: WebDriver) -> WebElement:
     return element(driver, f"{CANDIDATE_PREFIX}0", seconds=60)
 
@@ -686,15 +697,14 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     clear_composition(driver, APPLE)
 
     # RECENT_WINDOW_SEC starts a new single-character buffer when the previous
-    # commit is too old. Resolve the first slots before timing so page-source reads
-    # cannot make an otherwise valid pair miss that window.
+    # commit is too old. Warm both syllables up and note whether each character is
+    # on the first candidate page, where one labelled query finds it fast enough.
     committed = APPLE
-    recovery_points: dict[str, tuple[int, int]] = {}
+    first_page: dict[str, bool] = {}
     for pinyin, character in (("ping", "苹"), ("guo", "果")):
         type_pinyin(pinyin)
-        top = first_candidate(driver)
-        if top.get_attribute("label") == character:
-            recovery_points[character] = center(top)
+        first_candidate(driver)
+        first_page[character] = labelled_candidate(driver, character) is not None
         clear_composition(driver, committed)
 
     pairs = []
@@ -703,13 +713,18 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
         modes = []
         for pinyin, character in (("ping", "苹"), ("guo", "果")):
             type_pinyin(pinyin)
-            point = recovery_points.get(character)
-            if point is None:
+            match = None
+            if first_page[character]:
+                with suppress(TimeoutException):
+                    match = wait(driver, 4).until(
+                        lambda _, wanted=character: labelled_candidate(driver, wanted)
+                    )
+            if match is None:
                 pick_from_pages(driver, character)
                 modes.append("search")
             else:
-                tap_points(driver, [point], **typing)
-                modes.append("precomputed-first")
+                tap_points(driver, [center(match)], **typing)
+                modes.append("labelled-first-page")
             stamps.append(time.monotonic())
             committed += character
         gap = stamps[1] - stamps[0]
