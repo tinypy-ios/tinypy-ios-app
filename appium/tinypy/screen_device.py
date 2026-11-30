@@ -1,0 +1,82 @@
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from simulator import simctl
+
+DEVICES = {
+    "largest": ("iPhone 18 Pro Max", "iPhone 17 Pro Max"),
+    "standard": ("iPhone 17",),
+    "smallest": ("iPhone 17e", "iPhone 16e", "iPhone SE (3rd generation)"),
+}
+
+
+def version(value: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in value.split("."))
+
+
+def run(role: str, download: str) -> int:
+    artifacts = Path("artifacts/tinypy")
+    artifacts.mkdir(parents=True, exist_ok=True)
+    for item in ("devicetypes", "runtimes"):
+        (artifacts / f"{item}.txt").write_text(
+            simctl("list", item) + "\n", encoding="utf-8"
+        )
+    sdk = subprocess.check_output(
+        ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"],
+        text=True,
+        timeout=60,
+    ).strip()
+    runtimes = json.loads(simctl("list", "runtimes", "-j"))["runtimes"]
+    compatible = [
+        item
+        for item in runtimes
+        if item["isAvailable"]
+        and ".iOS-" in item["identifier"]
+        and version(item["version"])[:2] <= version(sdk)[:2]
+    ]
+    assert compatible, f"No installed iOS runtime compatible with SDK {sdk}"
+    runtime = max(compatible, key=lambda item: version(item["version"]))
+    runtime_id = runtime["identifier"]
+    types = {
+        item["name"]: item["identifier"]
+        for item in json.loads(simctl("list", "devicetypes", "-j"))["devicetypes"]
+    }
+    supported = {item["identifier"] for item in runtime.get("supportedDeviceTypes", [])}
+    existing = json.loads(simctl("list", "devices", "available", "-j"))["devices"]
+    existing_names = {item["name"] for item in existing.get(runtime_id, [])}
+    selection = artifacts / "device-selection.txt"
+    attempts = []
+    for name in DEVICES[role]:
+        device_type = types.get(name)
+        if not device_type or (supported and device_type not in supported):
+            attempts.append(f"{name}: unsupported by {runtime_id}")
+            continue
+        seed = None
+        if name not in existing_names:
+            try:
+                seed = simctl("create", name, device_type, runtime_id)
+            except RuntimeError as error:
+                if supported:
+                    raise
+                attempts.append(f"{name}: {error}")
+                continue
+        attempts.append(f"{name}: selected on {runtime_id}, SDK {sdk}")
+        selection.write_text("\n".join(attempts) + "\n", encoding="utf-8")
+        try:
+            return subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("run_ci.py")), download],
+                env={**os.environ, "TINYPY_E2E_DEVICE": name},
+                check=False,
+            ).returncode
+        finally:
+            if seed:
+                simctl("delete", seed)
+    selection.write_text("\n".join(attempts) + "\n", encoding="utf-8")
+    raise RuntimeError(f"No simulator for {role}: {'; '.join(attempts)}")
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1], sys.argv[2]))

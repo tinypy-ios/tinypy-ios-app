@@ -30,7 +30,7 @@ def main(download: Path) -> int:
     artifacts.mkdir(parents=True, exist_ok=True)
     app = unpack(download)
     results = []
-    test = Path(__file__).with_name("test_typing.py")
+    test = Path(__file__).with_name(os.environ.get("TINYPY_E2E_TEST", "test_typing.py"))
     runs = int(os.environ.get("TINYPY_E2E_RUNS", "3"))
     for attempt in range(1, runs + 1):
         folder = artifacts / f"run-{attempt}"

@@ -1,4 +1,5 @@
 import json
+import os
 import plistlib
 import re
 import subprocess
@@ -11,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-DEVICE_NAME = "iPhone 17"
+DEVICE_NAME = os.environ.get("TINYPY_E2E_DEVICE", "iPhone 17")
 APPIUM_URL = "http://127.0.0.1:4723"
 FOOTPRINT = re.compile(
     r"^\s*Physical footprint:\s*([\d.]+)\s*([KMGT]?i?B|[KMGT])\b", re.MULTILINE
