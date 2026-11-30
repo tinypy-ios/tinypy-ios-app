@@ -191,19 +191,32 @@ def add_tinypy(driver: WebDriver) -> None:
     pytest.fail("Tapping TinyPY in Add New Keyboard did not add the keyboard")
 
 
+def press(find) -> None:
+    # Settings redraws its lists while they load; an element found a moment ago can
+    # be gone by the time it is tapped. Find it again and retry.
+    for attempt in range(4):
+        try:
+            find().click()
+            return
+        except StaleElementReferenceException:
+            if attempt == 3:
+                raise
+            time.sleep(1)
+
+
 def enable_keyboard(driver: WebDriver) -> None:
     driver.activate_app(SETTINGS)
     driver.update_settings({"defaultActiveApplication": SETTINGS})
-    settings_row(driver, "General").click()
-    settings_row(driver, "Keyboard").click()
+    press(lambda: settings_row(driver, "General"))
+    press(lambda: settings_row(driver, "Keyboard"))
     dump_step(driver, "1-keyboard")
-    settings_cell(driver, "KEYBOARDS", "Keyboards").click()
+    press(lambda: settings_cell(driver, "KEYBOARDS", "Keyboards"))
     dump_step(driver, "2-keyboards")
-    settings_cell(driver, "Add New Keyboard", "AddNewKeyboard").click()
+    press(lambda: settings_cell(driver, "Add New Keyboard", "AddNewKeyboard"))
     dump_step(driver, "3-add")
     add_tinypy(driver)
     dump_step(driver, "4-added")
-    keyboard_setting(driver).click()
+    press(lambda: keyboard_setting(driver))
     dump_step(driver, "5-tinypy")
     switch = wait(driver).until(
         lambda _: next(

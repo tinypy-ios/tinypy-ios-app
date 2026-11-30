@@ -195,7 +195,45 @@ class ScreenRun:
         value = typing.editor_value(self.driver)
         return value.replace("'", "").replace(" ", "")
 
+    def apple_from_menu(self) -> bool:
+        # A tap on the globe only toggles between the two most recent keyboards;
+        # holding it opens the list of all of them.
+        with self.step("steps/apple-globe-menu"):
+            globe = typing.element(self.driver, typing.NEXT_KEYBOARD)
+            rect = globe.rect
+            self.driver.execute_script(
+                "mobile: touchAndHold",
+                {
+                    "x": round(rect["x"] + rect["width"] / 2),
+                    "y": round(rect["y"] + rect["height"] / 2),
+                    "duration": 1.2,
+                },
+            )
+            time.sleep(1)
+            self.save("steps/apple-globe-menu-open")
+            wanted = None
+            for node in self.source().iter():
+                label = (node.get("label") or node.get("name") or "").casefold()
+                if node.get("visible") != "true" or "tinypy" in label:
+                    continue
+                if any(alias in label for alias in ("pinyin", "拼音", "简体")):
+                    wanted = node
+                    break
+            if wanted is None:
+                return False
+            point = (
+                round(int(wanted.get("x")) + int(wanted.get("width")) / 2),
+                round(int(wanted.get("y")) + int(wanted.get("height")) / 2),
+            )
+            typing.tap_points(self.driver, [point], hold=0.09, gap=0.2, single=True)
+            self.require_native("q")
+            self.require_native("p")
+            return True
+
     def apple_letters(self) -> None:
+        with suppress(Exception):
+            if self.apple_from_menu():
+                return
         targets = []
         for attempt in range(1, 6):
             with self.step(f"steps/apple-switch-{attempt}"):
@@ -408,9 +446,9 @@ class ScreenRun:
             self.tap(NUM)
             typing.element(driver, f"{KEY}，")
             self.until(
-                lambda current: (
-                    typing.is_composing(current) and typing.candidate(current, "你好")
-                ),
+                # The number layer shows a back arrow where the letters layer has
+                # the expand control, so only the candidate itself is checked.
+                lambda current: typing.candidate(current, "你好"),
                 "你好 / composing candidate bar disappeared on the 123 layer",
             )
         with self.step("steps/tinypy-punctuation-commit"):
@@ -438,8 +476,14 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
     for appearance in ("light", "dark"):
         run.destination = artifacts / DEVICE_NAME / appearance
         with run.step("tinypy-app"):
-            simctl("ui", simulator.udid, "appearance", appearance)
-            actual = simctl("ui", simulator.udid, "appearance")
+            actual = ""
+            for _ in range(4):
+                # simctl hangs now and then on the CI runner.
+                with suppress(RuntimeError, subprocess.TimeoutExpired):
+                    simctl("ui", simulator.udid, "appearance", appearance, timeout=30)
+                    actual = simctl("ui", simulator.udid, "appearance", timeout=30)
+                    break
+                time.sleep(5)
             assert actual.casefold().rstrip(".").split()[-1:] == [appearance], (
                 f"Simulator did not enter {appearance} appearance: {actual!r}"
             )
