@@ -1,0 +1,14 @@
+name: runner-probe
+on:
+  push:
+    branches: [runner-probe]
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-latest, macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - run: uname -a; sw_vers || true; date -u
