@@ -38,7 +38,8 @@ struct RimeDataMigration {
 
   func mirrorFromGroup(preservingPrivateEdits: Bool) throws {
     let privateFile = privateRime.appendingPathComponent(blacklist)
-    let privateChanged = preservingPrivateEdits
+    let privateChanged =
+      preservingPrivateEdits
       && (try readIfPresent(privateFile)) != (try readIfPresent(baseline))
     let groupFile = groupRime.appendingPathComponent(blacklist)
     if !privateChanged, let groupData = try readIfPresent(groupFile) {
@@ -134,7 +135,8 @@ struct RimeDataMigration {
     let privateInfo = try storeInfo(privateStore)
     let groupInfo = try storeInfo(groupStore)
     guard privateInfo.digest != groupInfo.digest else { return }
-    let privateWins = privateInfo.bytes > groupInfo.bytes
+    let privateWins =
+      privateInfo.bytes > groupInfo.bytes
       || (privateInfo.bytes == groupInfo.bytes && privateInfo.modified > groupInfo.modified)
     if privateWins {
       try moveStoreAside(groupStore)
@@ -198,7 +200,8 @@ struct RimeDataMigration {
     guard files.fileExists(atPath: url.path) else { return Data() }
     let values = try url.resourceValues(forKeys: [.isDirectoryKey])
     if values.isDirectory == true {
-      let urls = files.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey])?
+      let urls =
+        files.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey])?
         .compactMap { $0 as? URL }
         .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
         .sorted { $0.path < $1.path } ?? []
@@ -216,15 +219,18 @@ struct RimeDataMigration {
     var bytes: Int64 = 0
     var modified = Date.distantPast
     let values = try url.resourceValues(forKeys: [
-      .isDirectoryKey, .fileSizeKey, .contentModificationDateKey
+      .isDirectoryKey, .fileSizeKey, .contentModificationDateKey,
     ])
     if values.isDirectory == true {
-      let urls = files.enumerator(at: url, includingPropertiesForKeys: [
-        .isRegularFileKey, .fileSizeKey, .contentModificationDateKey
-      ])?.compactMap { $0 as? URL } ?? []
+      let urls =
+        files.enumerator(
+          at: url,
+          includingPropertiesForKeys: [
+            .isRegularFileKey, .fileSizeKey, .contentModificationDateKey,
+          ])?.compactMap { $0 as? URL } ?? []
       for item in urls {
         let itemValues = try item.resourceValues(forKeys: [
-          .isRegularFileKey, .fileSizeKey, .contentModificationDateKey
+          .isRegularFileKey, .fileSizeKey, .contentModificationDateKey,
         ])
         if itemValues.isRegularFile == true {
           bytes += Int64(itemValues.fileSize ?? 0)
@@ -250,12 +256,13 @@ struct RimeDataMigration {
     let file = root.appendingPathComponent(events)
     guard let data = try readIfPresent(file), let text = String(data: data, encoding: .utf8)
     else { return [] }
-    let sourceDate = try file.resourceValues(forKeys: [.contentModificationDateKey])
+    let sourceDate =
+      try file.resourceValues(forKeys: [.contentModificationDateKey])
       .contentModificationDate ?? .distantPast
     return text.split(whereSeparator: \.isNewline).enumerated().compactMap { index, line in
       let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
       guard fields.count >= 5, let timestamp = Int64(fields[0]),
-        (fields[1] == "D" || fields[1] == "R"), !fields[2].isEmpty, !fields[3].isEmpty
+        fields[1] == "D" || fields[1] == "R", !fields[2].isEmpty, !fields[3].isEmpty
       else { return nil }
       let code = normalizeCode(String(fields[2]))
       let word = String(fields[3])
