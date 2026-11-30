@@ -57,6 +57,7 @@ HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 WORKLOAD = ("nihao", "zhongguo", "shijian", "diannao", "wenti", "yanjiu", "fazhan")
 MIN_HAN = 300
 FOOTPRINT_BUDGET = 60 * 1024**2
+RECOVERY_WINDOW_SEC = 8
 
 
 def wait(driver: WebDriver, seconds: float = 15) -> WebDriverWait:
@@ -655,10 +656,13 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     apple = wait(driver, 60).until(
         lambda _: candidate(driver, APPLE), message="Missing 苹果 for pingguo"
     )
-    gloss = apple.get_attribute("value") or ""
-    assert "apple" in gloss.casefold(), (
-        f"Expected an apple gloss on {APPLE!r}, got {gloss!r}"
+    first = first_candidate(driver)
+    assert first.get_attribute("label") == APPLE, (
+        f"Expected {APPLE!r} at candidate index 0, got {first.get_attribute('label')!r}"
     )
+    apple = first
+    gloss = apple.get_attribute("value") or ""
+    assert gloss == "n. apple", f"Expected {APPLE!r} gloss 'n. apple', got {gloss!r}"
     screenshot(simulator, artifacts, "01-gloss")
     tap(apple)
     expect_commit(driver, APPLE)
@@ -681,44 +685,64 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     screenshot(simulator, artifacts, "03c-retyped-still-hidden")
     clear_composition(driver, APPLE)
 
-    # TinyPY counts a retyped pair only when its two characters are committed within
-    # 8 seconds of each other (RECENT_WINDOW_SEC in phrase_blacklist_processor.lua),
-    # and restores the word after two counted pairs. A slow CI runner can exceed
-    # that gap, so the gap is measured and a late pair is typed again.
+    # RECENT_WINDOW_SEC starts a new single-character buffer when the previous
+    # commit is too old. Resolve the first slots before timing so page-source reads
+    # cannot make an otherwise valid pair miss that window.
     committed = APPLE
+    recovery_points: dict[str, tuple[int, int]] = {}
+    for pinyin, character in (("ping", "苹"), ("guo", "果")):
+        type_pinyin(pinyin)
+        top = first_candidate(driver)
+        if top.get_attribute("label") == character:
+            recovery_points[character] = center(top)
+        clear_composition(driver, committed)
+
     pairs = []
-    apple = None
-    for pair in range(1, 7):
+    for pair in (1, 2):
         stamps = []
+        modes = []
         for pinyin, character in (("ping", "苹"), ("guo", "果")):
             type_pinyin(pinyin)
-            pick_from_pages(driver, character)
+            point = recovery_points.get(character)
+            if point is None:
+                pick_from_pages(driver, character)
+                modes.append("search")
+            else:
+                tap_points(driver, [point], **typing)
+                modes.append("precomputed-first")
             stamps.append(time.monotonic())
             committed += character
-            expect_commit(driver, committed)
         gap = stamps[1] - stamps[0]
-        type_pinyin(APPLE_PINYIN)
-        first_candidate(driver)
-        with suppress(TimeoutException):
-            apple = wait(driver, 8).until(lambda _: candidate(driver, APPLE))
+        assert gap <= RECOVERY_WINDOW_SEC, (
+            f"Recovery pair {pair} exceeded the {RECOVERY_WINDOW_SEC}s window: "
+            f"{gap:.1f}s ({modes})"
+        )
+        expect_commit(driver, committed)
         pairs.append(
             {
                 "pair": pair,
                 "gap_seconds": round(gap, 1),
-                "within_window": gap <= 8,
-                "recovered_after": apple is not None,
+                "within_window": True,
+                "recovered_after": pair == 2,
+                "tap_mode": modes,
             }
         )
         (artifacts / "recovery.json").write_text(
             json.dumps(pairs, indent=2) + "\n", encoding="utf-8"
         )
-        timely = sum(item["within_window"] for item in pairs)
-        if apple is not None:
-            assert pair >= 2, "苹果 came back after a single retyped pair"
-            break
-        assert timely < 3, f"苹果 did not recover after {timely} timely pairs: {pairs}"
-        clear_composition(driver, committed)
-    assert apple is not None, f"苹果 did not recover: {pairs}"
+        type_pinyin(APPLE_PINYIN)
+        if pair == 1:
+            expect_hidden_apple(driver, all_pages=True)
+        else:
+            # The rule promises the word returns, not its rank: learned single
+            # characters may reorder the list, so look on the first page.
+            first_candidate(driver)
+            apple = wait(driver, 8).until(
+                lambda _: candidate(driver, APPLE),
+                message=f"Expected {APPLE!r} after exactly two timely pairs: {pairs}",
+            )
+        if pair == 1:
+            clear_composition(driver, committed)
     screenshot(simulator, artifacts, "04-recovered")
     tap(apple)
     committed += APPLE
