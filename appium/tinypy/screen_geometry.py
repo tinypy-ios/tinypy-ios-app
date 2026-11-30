@@ -35,7 +35,8 @@ def native_keyboard(source: Element) -> Element | None:
         (
             node
             for node in source.iter("XCUIElementTypeKeyboard")
-            if shown(node) and any(shown(child) for child in native_keys(node))
+            # The Keyboard container itself is reported as not visible; its keys are.
+            if any(shown(child) for child in native_keys(node))
         ),
         None,
     )

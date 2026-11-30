@@ -71,7 +71,8 @@ class Simulator:
             ["/usr/bin/vmmap", "-summary", str(pid)],
         )
         with (folder / f"{phase}-memory.txt").open("w", encoding="utf-8") as log:
-            for command in commands:
+            # The tools fail now and then on a busy runner; three rounds.
+            for command in commands * 3:
                 log.write(f"$ {' '.join(command)}\n")
                 try:
                     result = subprocess.run(
@@ -167,7 +168,7 @@ def appium_server(artifacts: Path) -> Generator[str, None, None]:
             stderr=subprocess.STDOUT,
         )
         try:
-            for _ in range(30):
+            for _ in range(180):
                 assert server.poll() is None, f"Appium exited; see {log.name}"
                 try:
                     with urllib.request.urlopen(

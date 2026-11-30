@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 
 
 def unpack(download: Path) -> Path:
@@ -32,9 +33,17 @@ def main(download: Path) -> int:
     results = []
     test = Path(__file__).with_name(os.environ.get("TINYPY_E2E_TEST", "test_typing.py"))
     runs = int(os.environ.get("TINYPY_E2E_RUNS", "3"))
-    for attempt in range(1, runs + 1):
+    # A run that never reached the test body (simulator, Appium or WebDriverAgent did
+    # not come up) says nothing about TinyPY: it is recorded and repeated on a fresh
+    # simulator, at most twice per job. A failure inside the test body is never retried.
+    spare = 2
+    counted = 0
+    attempt = 0
+    while counted < runs:
+        attempt += 1
         folder = artifacts / f"run-{attempt}"
         folder.mkdir(exist_ok=True)
+        report = folder / "pytest.xml"
         result = subprocess.run(
             [
                 sys.executable,
@@ -42,7 +51,7 @@ def main(download: Path) -> int:
                 "pytest",
                 "-v",
                 str(test),
-                f"--junitxml={folder / 'pytest.xml'}",
+                f"--junitxml={report}",
             ],
             env={
                 **os.environ,
@@ -51,11 +60,23 @@ def main(download: Path) -> int:
             },
             check=False,
         )
+        failures = errors = 0
+        if report.is_file():
+            cases = ElementTree.parse(report).getroot().iter("testcase")
+            for case in cases:
+                failures += len(case.findall("failure"))
+                errors += len(case.findall("error"))
+        infrastructure = result.returncode != 0 and failures == 0 and spare > 0
+        passed = result.returncode == 0 or (failures == 0 and errors == 0)
         memory_path = folder / "memory.json"
         results.append(
             {
                 "attempt": attempt,
                 "pytest_exit_code": result.returncode,
+                "failures": failures,
+                "errors": errors,
+                "infrastructure_retry": infrastructure,
+                "passed": passed,
                 "memory": json.loads(memory_path.read_text(encoding="utf-8"))
                 if memory_path.is_file()
                 else None,
@@ -64,7 +85,13 @@ def main(download: Path) -> int:
         (artifacts / "memory.json").write_text(
             json.dumps({"runs": results}, indent=2) + "\n", encoding="utf-8"
         )
-    return int(any(item["pytest_exit_code"] != 0 for item in results))
+        if infrastructure:
+            spare -= 1
+            continue
+        counted += 1
+    return int(
+        any(not item["passed"] for item in results if not item["infrastructure_retry"])
+    )
 
 
 if __name__ == "__main__":

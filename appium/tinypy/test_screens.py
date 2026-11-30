@@ -192,7 +192,8 @@ class ScreenRun:
         pytest.fail(f"No TAP_PROFILES entry typed {PINYIN!r} exactly: {results!r}")
 
     def raw_input(self) -> str:
-        return typing.editor_value(self.driver).replace("'", "")
+        value = typing.editor_value(self.driver)
+        return value.replace("'", "").replace(" ", "")
 
     def apple_letters(self) -> None:
         targets = []

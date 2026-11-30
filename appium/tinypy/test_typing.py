@@ -142,6 +142,30 @@ def add_tinypy(driver: WebDriver) -> None:
     # sheet, where a tap does nothing. Bring it to mid-screen, tap, and confirm
     # that the sheet closed.
     screen = driver.get_window_size()
+    # Preferred route: the sheet has a search field, which avoids scrolling a long
+    # list (on a large phone a swipe once landed as a tap and added another language).
+    fields = visible(
+        driver, AppiumBy.IOS_PREDICATE, 'type == "XCUIElementTypeSearchField"'
+    )
+    if fields:
+        with suppress(Exception):
+            fields[0].click()
+            fields[0].send_keys(KEYBOARD_NAME)
+            dump_step(driver, "3-add-searched")
+            rows = wait(driver, 15).until(
+                lambda _: visible(
+                    driver,
+                    AppiumBy.IOS_PREDICATE,
+                    'type == "XCUIElementTypeCell" '
+                    f'AND label BEGINSWITH "{KEYBOARD_NAME}"',
+                )
+            )
+            rows[0].click()
+            wait(driver, 10).until(lambda _: not by_id(driver, "Add New Keyboard"))
+            return
+        dump_step(driver, "3-add-search-failed")
+        if not by_id(driver, "Add New Keyboard"):
+            pytest.fail("The Add New Keyboard sheet closed without adding TinyPY")
     for attempt in range(5):
         row = keyboard_setting(driver)
         rect = row.rect
