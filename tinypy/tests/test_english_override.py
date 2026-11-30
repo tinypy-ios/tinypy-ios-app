@@ -27,14 +27,22 @@ def main() -> int:
             "# RimeInput-DeletedPhrases-v1\npingguo\tapple\nnihao\thello\n",
             encoding="utf-8",
         )
-        (root / "deleted_phrases.restore").write_text(
+        (root / "deleted_phrases.restore.claimed").write_text(
             "# RimeInput-RestoreRequests-v1\npingguo\tapple\n", encoding="utf-8"
+        )
+        (root / "deleted_phrases.restore").write_text(
+            "# RimeInput-RestoreRequests-v1\nnihao\thello\n", encoding="utf-8"
         )
         lua_path = str(Path(__file__).parents[1] / "rime-config" / "lua").replace("\\", "/")
         runtime.execute("package.path = " + repr(lua_path + "/?.lua"))
         module._apply_restore_requests()
         actual = (root / "deleted_phrases.tsv").read_text(encoding="utf-8")
         assert "pingguo\t" not in actual and "nihao\t" in actual, repr(actual)
+        assert not (root / "deleted_phrases.restore.claimed").exists()
+        assert (root / "deleted_phrases.restore").exists()
+        module._apply_restore_requests()
+        actual = (root / "deleted_phrases.tsv").read_text(encoding="utf-8")
+        assert "nihao\t" not in actual
         assert not (root / "deleted_phrases.restore").exists()
         print("runtime override passed")
         return 0

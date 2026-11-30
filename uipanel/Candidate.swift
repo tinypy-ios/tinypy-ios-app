@@ -25,6 +25,7 @@ struct CandidateView: View {
   let index: Int
   let highlighted: Int
   let height: CGFloat
+  let expanded: Bool
   @State private var isPressed = false
 
   @ViewBuilder
@@ -44,7 +45,8 @@ struct CandidateView: View {
         Text(candidate.comment).font(.system(size: glossSize))
           .foregroundStyle(candidateGlossColor(colorScheme))
       }
-      .lineLimit(1)
+      .lineLimit(expanded ? nil : 1)
+      .truncationMode(.tail)
       .frame(height: height)
     }
   }

@@ -330,7 +330,8 @@ local function compact_gloss(gloss, max_len)
     end
     local cleaned_parts = {}
     for part in (gloss .. " / "):gmatch("(.-) / ") do
-        local p = part:gsub("%s*%b()", ""):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+        local p = part:gsub("%s*%b()", ""):gsub("%s+", " ")
+            :gsub("^%s+", ""):gsub("%s+$", "")
         if p ~= "" and not p:match("^[a-z]+%.$") then
             table.insert(cleaned_parts, p)
         end
@@ -342,13 +343,52 @@ local function compact_gloss(gloss, max_len)
     if #cleaned_parts > 1 and #cleaned_parts[1] <= max_len then
         return cleaned_parts[1]
     end
-    local cut = s:sub(1, max_len - 1)
+    local limit = max_len - 1
+    local end_pos = 0
+    local pos = 1
+    while pos <= #s do
+        local b = string.byte(s, pos)
+        local width = 1
+        if b >= 0xF0 then
+            width = 4
+        elseif b >= 0xE0 then
+            width = 3
+        elseif b >= 0xC0 then
+            width = 2
+        end
+        if pos + width - 1 > limit then break end
+        end_pos = pos + width - 1
+        pos = pos + width
+    end
+    local cut = s:sub(1, end_pos)
     local space_pos = cut:match("^.*()%s")
     if space_pos and space_pos >= math.floor(max_len * 0.5) then
         cut = cut:sub(1, space_pos - 1)
     end
     cut = cut:gsub("[%s/,;:]+$", "")
     return cut .. "…"
+end
+
+local function compact_mobile_gloss(raw)
+    if not raw or raw == "" then return raw end
+    local parts = {}
+    for part in (raw .. " / "):gmatch("(.-) / ") do
+        local p = part:gsub("\194\160", " "):gsub("%s*%([^)]*%)", ""):gsub("%s+", " ")
+            :gsub("^%s+", ""):gsub("%s+$", "")
+        if p ~= "" and not p:match("^[a-z]+%.$") then
+            table.insert(parts, p)
+        end
+    end
+    if #parts == 0 then return raw end
+    if #parts >= 2 then
+        local dual = parts[1] .. " / " .. parts[2]
+        if utf8_char_count(dual) <= 14 then return dual end
+    end
+    return parts[1]
+end
+
+local function format_gloss(gloss, max_len)
+    return compact_mobile_gloss(compact_gloss(gloss, max_len))
 end
 
 function M.init(env)
@@ -419,25 +459,52 @@ local function apply_restore_requests()
     local ok, dir = pcall(rime_api.get_user_data_dir)
     if not ok or type(dir) ~= "string" or dir == "" then return end
     local path = dir .. "/deleted_phrases.restore"
-    local fh = io.open(path, "r")
-    if not fh then return end
+    local claimed = path .. ".claimed"
+    local claimed_fh = io.open(claimed, "r")
+    if not claimed_fh then
+        local renamed = os.rename(path, claimed)
+        if not renamed then return end
+        claimed_fh = io.open(claimed, "r")
+    end
+    if not claimed_fh then return end
     local requests = {}
-    for line in fh:lines() do
+    for line in claimed_fh:lines() do
         local code, word = line:match("^([^%s\t]+)\t([^\t]+)$")
         if code and word then requests[#requests + 1] = { code, word } end
     end
-    fh:close()
+    claimed_fh:close()
     if #requests == 0 then
-        os.remove(path)
+        os.remove(claimed)
         return
     end
     local loaded, store = pcall(require, "phrase_blacklist_store")
     if not loaded or not store then return end
     store.load(nil, true)
+    local failed = {}
     for _, request in ipairs(requests) do
-        store.remove(request[1], request[2])
+        if store.is_deleted(request[1], request[2]) and not store.remove(request[1], request[2]) then
+            failed[#failed + 1] = request
+        end
     end
-    os.remove(path)
+    if #failed == 0 then
+        os.remove(claimed)
+        return
+    end
+
+    local tmp = claimed .. ".tmp"
+    local out = io.open(tmp, "wb")
+    if not out then return end
+    out:write("# RimeInput-RestoreRequests-v1\n")
+    for _, request in ipairs(failed) do
+        out:write(request[1] .. "\t" .. request[2] .. "\n")
+    end
+    out:flush()
+    out:close()
+    local renamed = os.rename(tmp, claimed)
+    if not renamed then
+        os.remove(claimed)
+        os.rename(tmp, claimed)
+    end
 end
 
 function M.func(input, env)
@@ -489,7 +556,7 @@ function M.func(input, env)
                         local g = gloss_for(k, show_pos)
                         if g and g ~= "" then
                             g = apply_context_disambiguation(text, reading, g, show_pos, committed)
-                            new_comment = compact_gloss(g, env.max_len)
+                            new_comment = format_gloss(g, env.max_len)
                         end
                     end
                 end
@@ -508,6 +575,8 @@ M._apply_restore_requests = apply_restore_requests
 M._utf8_char_count = utf8_char_count
 M._ensure_loaded = ensure_loaded
 M._gloss_for = gloss_for
+M._compact_gloss = compact_gloss
+M._format_gloss = format_gloss
 M._bucket_of = bucket_of
 
 function M.fini(env)

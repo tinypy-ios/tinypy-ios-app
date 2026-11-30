@@ -82,7 +82,7 @@ def main() -> int:
     ap.add_argument("--src", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--version", default="2.0.4")
-    ap.add_argument("--gloss-max-len", type=int, default=14)
+    ap.add_argument("--gloss-max-len", type=int, default=36)
     a = ap.parse_args()
 
     name = f"TinyPY-iOS-{a.version}"
@@ -109,8 +109,8 @@ def main() -> int:
     (root / "data").mkdir(exist_ok=True)
     stats = build_gloss_buckets.build(cfg / "data" / "english_gloss.tsv", root / "data" / "english_gloss.bkt")
 
-    # 4b. phone candidate bar is one horizontal line: keep glosses short (Android's shell
-    #     trims to the first sense / 14 characters; the shared default of 36 suits desktop)
+    # 4b. Keep the full Android-selected sense in Lua; Swift shortens only the
+    # collapsed candidate strip at display time.
     custom = root / "rime_ice.custom.yaml"
     text = custom.read_text(encoding="utf-8")
     if "    max_len: 36" not in text:
