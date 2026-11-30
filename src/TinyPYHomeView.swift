@@ -345,9 +345,9 @@ struct TinyPYHomeView: View {
             Button(model.isRestorePending(phrase) ? "待恢复" : "恢复") {
               model.restore([phrase])
             }
-              .buttonStyle(.borderless)
-              .accessibilityLabel("恢复\(phrase.word)，\(phrase.code)")
-              .accessibilityIdentifier("TinyPYHome-Restore-\(phrase.code)-\(phrase.word)")
+            .buttonStyle(.borderless)
+            .accessibilityLabel("恢复\(phrase.word)，\(phrase.code)")
+            .accessibilityIdentifier("TinyPYHome-Restore-\(phrase.code)-\(phrase.word)")
           }
         }
         Button(model.restorePending ? "待恢复" : "全部恢复", role: .destructive) {
