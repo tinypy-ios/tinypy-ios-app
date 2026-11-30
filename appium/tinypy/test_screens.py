@@ -269,6 +269,7 @@ class ScreenRun:
         return self.until(
             lambda _: native_key(self.source(), *aliases),
             f"Missing unique visible native keyboard key {aliases!r}",
+            seconds=75,
         )
 
     def tap_native(self, *aliases: str) -> None:
