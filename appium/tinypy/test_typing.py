@@ -497,7 +497,20 @@ def session(artifacts: Path) -> Generator[tuple[Simulator, WebDriver], None, Non
         options.set_capability("wdaConnectionTimeout", 600000)
         driver = None
         try:
-            driver = webdriver.Remote(server, options=options)
+            # Creating the first session builds WebDriverAgent, which can take longer
+            # than the server keeps the request open; the build survives, so a
+            # second attempt is quick.
+            for attempt in range(1, 4):
+                try:
+                    driver = webdriver.Remote(server, options=options)
+                    break
+                except Exception as error:
+                    (artifacts / f"session-attempt-{attempt}.txt").write_text(
+                        f"{type(error).__name__}: {error}"[:2000], encoding="utf-8"
+                    )
+                    if attempt == 3:
+                        raise
+                    time.sleep(20)
             ACTIVE_DRIVER[:] = [driver]
             yield simulator, driver
         finally:
