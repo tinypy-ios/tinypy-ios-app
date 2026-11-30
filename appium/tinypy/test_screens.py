@@ -462,6 +462,8 @@ class ScreenRun:
             self.legends("中", "拼")
             self.tap_language()
             self.legends("英", "EN")
+            self.open_tiny()
+            self.legends("英", "EN")
             self.type_pinyin("ping")
             typing.expect_commit(driver, "ping")
             assert not typing.candidates(driver), (

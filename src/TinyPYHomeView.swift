@@ -13,7 +13,7 @@ private struct DeletedPhrase: Identifiable, Equatable {
 @MainActor
 private final class TinyPYHomeModel: ObservableObject {
   @Published private(set) var keyboardEnabled = false
-  @Published var fullAccess: Bool?
+  @Published private(set) var fullAccess: Bool?
   @Published private(set) var glossEnabled = true
   @Published private(set) var partOfSpeechEnabled = true
   @Published private(set) var showsKeyboardToolbar = false
@@ -26,6 +26,24 @@ private final class TinyPYHomeModel: ObservableObject {
   private let keyboardIdentifier = Bundle(
     url: appBundleUrl.appendingPathComponent(
       "PlugIns/Rime.appex"))?.bundleIdentifier
+  private var fullAccessCheckStarted = Date()
+
+  func invalidateFullAccess() {
+    fullAccessCheckStarted = Date()
+    fullAccess = nil
+  }
+
+  func refreshFullAccess() {
+    guard keyboardEnabled, fullAccess == nil,
+      tinyPYFullAccessSeen(since: fullAccessCheckStarted)
+    else { return }
+    fullAccess = true
+  }
+
+  func setFullAccess(_ allowed: Bool) {
+    if !allowed { recordTinyPYFullAccess(false) }
+    fullAccess = allowed
+  }
 
   func refresh() {
     keyboardEnabled =
@@ -39,9 +57,8 @@ private final class TinyPYHomeModel: ObservableObject {
       } ?? false
     if !keyboardEnabled {
       fullAccess = nil
-    } else if fullAccess == nil && tinyPYFullAccessSeen() {
-      fullAccess = true
     }
+    refreshFullAccess()
     if appGroupAvailable {
       refreshGlossSettings()
       showsKeyboardToolbar = isTinyPYToolbarEnabled()
@@ -191,10 +208,17 @@ struct TinyPYHomeView: View {
     .navigationTitle(Text(verbatim: "TinyPY"))
     .navigationBarTitleDisplayMode(.large)
     .onAppear { model.refresh() }
+    .task(id: model.fullAccess) {
+      guard appGroupAvailable else { return }
+      while model.fullAccess == nil && !Task.isCancelled {
+        model.refreshFullAccess()
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+      }
+    }
     .onReceive(
-      NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+      NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
     ) { _ in
-      model.fullAccess = nil
+      model.invalidateFullAccess()
     }
     .onReceive(
       NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
@@ -210,8 +234,7 @@ struct TinyPYHomeView: View {
     .sheet(isPresented: $showingAccessCheck) {
       TinyPYAccessCheckView(
         onResult: { allowed in
-          recordTinyPYFullAccess(allowed)
-          model.fullAccess = allowed
+          model.setFullAccess(allowed)
           showingAccessCheck = false
         })
     }
@@ -228,31 +251,39 @@ struct TinyPYHomeView: View {
   }
 
   private var setupSection: some View {
-    Section("启用键盘") {
-      if model.keyboardEnabled && model.fullAccess == true {
-        Label("键盘已启用", systemImage: "checkmark.circle.fill")
-          .foregroundStyle(.green)
-          .accessibilityIdentifier("TinyPYHome-KeyboardEnabled")
-      } else {
-        setupStep(
-          "添加 TinyPY 键盘",
-          path: "设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → TinyPY",
-          complete: model.keyboardEnabled,
-          identifier: "TinyPYHome-KeyboardStep")
-        setupStep(
-          "开启完全访问",
-          path: "再点 TinyPY → 允许完全访问",
-          complete: model.keyboardEnabled ? model.fullAccess : false,
-          identifier: "TinyPYHome-FullAccessStep")
+    let fullAccessTitle: String
+    switch model.fullAccess {
+    case true?: fullAccessTitle = "完全访问已开启"
+    case false?: fullAccessTitle = "完全访问未开启"
+    case nil: fullAccessTitle = "完全访问 · 待检查"
+    }
+    return Section("启用键盘") {
+      setupStep(
+        model.keyboardEnabled ? "键盘已启用" : "添加 TinyPY 键盘",
+        path: model.keyboardEnabled ? "" : "设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → TinyPY",
+        complete: model.keyboardEnabled,
+        identifier: model.keyboardEnabled
+          ? "TinyPYHome-KeyboardEnabled" : "TinyPYHome-KeyboardStep")
+      setupStep(
+        fullAccessTitle,
+        path: model.fullAccess == true ? "" : "再点 TinyPY → 允许完全访问",
+        complete: model.fullAccess,
+        identifier: "TinyPYHome-FullAccessStep")
+      if model.fullAccess == false {
+        Text("关闭后仍可打字；首页的释义开关、工具栏开关和已删除的词需要完全访问。")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+      }
+      if !model.keyboardEnabled || model.fullAccess != true {
         Button("打开设置") {
           if let url = URL(string: UIApplication.openSettingsURLString) {
             UIApplication.shared.open(url)
           }
         }
         .accessibilityIdentifier("TinyPYHome-OpenSettings")
-        Button("检查完全访问") { showingAccessCheck = true }
-          .accessibilityIdentifier("TinyPYHome-CheckFullAccess")
       }
+      Button("检查完全访问") { showingAccessCheck = true }
+        .accessibilityIdentifier("TinyPYHome-CheckFullAccess")
     }
   }
 
@@ -273,7 +304,9 @@ struct TinyPYHomeView: View {
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {
         Text(title)
-        Text(path).font(.footnote).foregroundStyle(.secondary)
+        if !path.isEmpty {
+          Text(path).font(.footnote).foregroundStyle(.secondary)
+        }
       }
     }
     .accessibilityElement(children: .combine)
@@ -353,7 +386,7 @@ private struct TinyPYAccessCheckView: View {
   let onResult: (Bool) -> Void
   @Environment(\.dismiss) private var dismiss
   @FocusState private var focused: Bool
-  @State private var probe = syncConfigMagicText
+  @State private var probe = tinyPYFullAccessMagicText
 
   var body: some View {
     NavigationStack {
@@ -361,15 +394,17 @@ private struct TinyPYAccessCheckView: View {
         Text("轻点地球键切换到 TinyPY。")
         TextField("检查完全访问", text: $probe)
           .focused($focused)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
           .opacity(0)
           .accessibilityHidden(true)
           .onChange(of: probe) { value in
-            if value == syncConfigMagicText + syncConfigFullAccess {
+            if value == tinyPYFullAccessMagicText + syncConfigFullAccess {
               onResult(true)
-            } else if value == syncConfigMagicText + syncConfigNoFullAccess {
+            } else if value == tinyPYFullAccessMagicText + syncConfigNoFullAccess {
               onResult(false)
-            } else if value != syncConfigMagicText {
-              probe = syncConfigMagicText
+            } else if value != tinyPYFullAccessMagicText {
+              probe = tinyPYFullAccessMagicText
             }
           }
       }

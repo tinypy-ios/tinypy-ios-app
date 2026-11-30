@@ -98,8 +98,9 @@ class IosFrontend : public AddonInstance {
     IosInputContext *
     findInputContext(const std::string &program,
                      const std::string &documentIdentifier) const;
-    IosInputContext &ensureInputContext(const std::string &program,
-                                        const std::string &documentIdentifier);
+    IosInputContext &prepareInputContext(const std::string &program,
+                                         const std::string &documentIdentifier,
+                                         bool reset);
     void destroyInputContext(IosInputContext *ic);
 
     static const inline std::string ConfPath = "conf/iosfrontend.conf";
