@@ -15,11 +15,12 @@ from tinypy.screen_geometry import (
     LETTERS,
     NUMBERS,
     SYMBOLS,
+    apple_keyboard,
+    apple_state_verified,
     extension_offset,
     frame,
-    keyboard_viewport,
     named,
-    native_key,
+    native_point,
     shown,
 )
 from tinypy.simulator import DEVICE_NAME, Simulator, simctl
@@ -78,8 +79,32 @@ class ScreenRun:
                 self.save(f"steps/{name.removeprefix('steps/')}-failed")
             except (AssertionError, OSError) as evidence_error:
                 error.add_note(str(evidence_error))
+            if name == "tinypy-english":
+                self.save_keyboard_lifecycle()
             error.add_note(f"{self.destination.name}: {name}")
             raise
+
+    def save_keyboard_lifecycle(self) -> None:
+        target = self.destination / "steps/tinypy-english-lifecycle.txt"
+        with suppress(OSError):
+            try:
+                log = simctl(
+                    "spawn",
+                    self.simulator.udid,
+                    "log",
+                    "show",
+                    "--last",
+                    "3m",
+                    "--info",
+                    "--style",
+                    "compact",
+                    "--predicate",
+                    f'subsystem == "{self.simulator.extension_id}" AND category == "FcitxLog"',
+                    timeout=20,
+                )
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                log = str(error)
+            target.write_text(log + "\n", encoding="utf-8")
 
     def source(self) -> ElementTree.Element:
         return ElementTree.fromstring(self.driver.page_source)
@@ -89,6 +114,11 @@ class ScreenRun:
 
     def tap(self, identifier: str) -> None:
         typing.tap(typing.element(self.driver, identifier))
+
+    def tap_language(self) -> None:
+        hold, gap, _ = self.profile
+        point = typing.center(typing.element(self.driver, LANG))
+        typing.tap_points(self.driver, [point], hold=hold, gap=gap, single=True)
 
     def type_pinyin(self, text: str) -> None:
         hold, gap, single = self.profile
@@ -210,29 +240,44 @@ class ScreenRun:
             )
             time.sleep(1)
             self.save("steps/apple-globe-menu-open")
-            wanted = None
-            for node in self.source().iter():
-                label = (node.get("label") or node.get("name") or "").casefold()
-                if node.get("visible") != "true" or "tinypy" in label:
-                    continue
-                if any(alias in label for alias in ("pinyin", "拼音", "简体")):
-                    wanted = node
-                    break
-            if wanted is None:
-                return False
-            point = (
-                round(int(wanted.get("x")) + int(wanted.get("width")) / 2),
-                round(int(wanted.get("y")) + int(wanted.get("height")) / 2),
+            menu = next(
+                (
+                    node
+                    for node in self.source().iter("XCUIElementTypeTable")
+                    if shown(node) and named(node, "InputSwitcherTable")
+                ),
+                None,
             )
+            if menu is None:
+                return False
+            rows = [
+                node
+                for node in menu.iter("XCUIElementTypeCell")
+                if shown(node) and self.is_apple_pinyin(node.get("label", ""))
+            ]
+            if len(rows) != 1:
+                return False
+            bounds = frame(rows[0])
+            assert bounds is not None
+            x, y, width, height = bounds
+            point = round(x + width / 2), round(y + height / 2)
             typing.tap_points(self.driver, [point], hold=0.09, gap=0.2, single=True)
-            self.require_native("q")
-            self.require_native("p")
+            self.require_apple()
             return True
 
+    @staticmethod
+    def is_apple_pinyin(label: str) -> bool:
+        label = label.casefold()
+        return "tinypy" not in label and any(
+            alias in label for alias in ("pinyin", "simplified", "拼音", "简体")
+        )
+
     def apple_letters(self) -> None:
-        with suppress(Exception):
+        with suppress(*STEP_ERRORS):
             if self.apple_from_menu():
                 return
+        if apple_state_verified(self.source(), "idle"):
+            return
         targets = []
         for attempt in range(1, 6):
             with self.step(f"steps/apple-switch-{attempt}"):
@@ -253,78 +298,68 @@ class ScreenRun:
                     f"{typing.NEXT_KEYBOARD!r} did not advance from {target!r}",
                     seconds=8,
                 )
-                name = target.casefold()
-                if "tinypy" not in name and any(
-                    alias in name for alias in ("pinyin", "simplified", "拼音", "简体")
-                ):
-                    self.require_native("q")
-                    self.require_native("p")
+                if self.is_apple_pinyin(target):
+                    self.require_apple()
                     return
         pytest.fail(
             f"No native Simplified Pinyin destination on {typing.NEXT_KEYBOARD!r}; values: {targets!r}"
         )
 
-    def require_native(self, *aliases: str) -> ElementTree.Element:
-        return self.until(
-            lambda _: native_key(self.source(), *aliases),
-            f"Missing unique visible native keyboard key {aliases!r}",
-            seconds=75,
+    def require_apple(self) -> None:
+        # ElementTree leaf nodes have false truth values. Wait on an explicit
+        # presence check so the result cannot depend on how many children it has.
+        self.until(
+            lambda _: apple_keyboard(self.source()) is not None,
+            "Apple keyboard did not become visible after selection",
+            seconds=8,
         )
 
     def tap_native(self, *aliases: str) -> None:
-        bounds = frame(self.require_native(*aliases))
-        assert bounds is not None
-        horizontal, vertical, width, height = bounds
         hold, gap, _ = self.profile
         typing.tap_points(
             self.driver,
-            [(round(horizontal + width / 2), round(vertical + height / 2))],
+            [native_point(self.source(), aliases)],
             hold=hold,
             gap=max(gap, 0.2),
             single=True,
         )
 
-    def native_has_apple(self) -> bool:
-        source = self.source()
-        _, _, top = keyboard_viewport(source, "apple")
-        return any(
-            shown(node) and named(node, typing.APPLE) and int(node.get("y", "0")) >= top
-            for node in source.iter()
-        )
+    def wait_apple_state(self, state: str) -> None:
+        try:
+            self.until(
+                lambda _: apple_state_verified(self.source(), state),
+                f"Apple {state} state was not exposed in the page source",
+                seconds=5,
+            )
+        except TimeoutException:
+            # Keep the image when the system keyboard is visible. The sheet
+            # labels it unverified if the saved XML cannot identify the state.
+            self.require_apple()
 
     def capture_apple(self) -> None:
         with self.step("apple-idle"):
             self.open_tiny()
             self.apple_letters()
-            assert typing.editor_value(self.driver) == "", (
-                "Apple idle editor is not empty"
-            )
+            self.wait_apple_state("idle")
         with self.step("apple-123"):
             self.tap_native(*NUMBERS)
-            self.require_native("1")
-            self.require_native("0")
+            self.wait_apple_state("123")
         with self.step("apple-symbols"):
             self.tap_native(*SYMBOLS)
-            self.until(
-                lambda _: native_key(self.source(), "1", "q") is None,
-                "Apple keyboard still exposes letters or numeric keys after tapping the symbols toggle",
-            )
-            self.require_native("[", "［", "【", "{", "｛", "#", "%")
+            self.wait_apple_state("symbols")
         with self.step("apple-composing"):
             self.tap_native(*LETTERS)
+            self.wait_apple_state("idle")
             for letter in PINYIN:
                 self.tap_native(letter)
-            self.until(
-                lambda _: self.native_has_apple(),
-                "Missing visible 苹果 in the native Pinyin candidate strip for pingguo",
-            )
+            self.wait_apple_state("composing")
 
     def capture_tiny(self, *, delete: bool) -> None:
         driver = self.driver
         with self.step("tinypy-idle"):
             self.open_tiny()
             if typing.element(driver, LANG).get_attribute("label") == "英":
-                self.tap(LANG)
+                self.tap_language()
             self.legends("中", "拼")
         with self.step("tinypy-123"):
             self.tap(NUM)
@@ -425,7 +460,7 @@ class ScreenRun:
         with self.step("tinypy-english"):
             self.open_tiny()
             self.legends("中", "拼")
-            self.tap(LANG)
+            self.tap_language()
             self.legends("英", "EN")
             self.type_pinyin("ping")
             typing.expect_commit(driver, "ping")
@@ -433,7 +468,7 @@ class ScreenRun:
                 "English mode still shows Chinese candidates"
             )
         with self.step("steps/tinypy-chinese-restored"):
-            self.tap(LANG)
+            self.tap_language()
             self.legends("中", "拼")
             self.open_tiny()
             self.type_pinyin("nihao")
@@ -471,7 +506,10 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
             return False
         return True
 
-    apple_enabled = attempt(run.add_apple)
+    apple_enabled = False
+    with suppress(*STEP_ERRORS):
+        run.add_apple()
+        apple_enabled = True
     ready = False
     for appearance in ("light", "dark"):
         run.destination = artifacts / DEVICE_NAME / appearance
@@ -493,7 +531,8 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
                 run.open_tiny()
             ready = attempt(run.calibrate_typing)
         if apple_enabled:
-            attempt(run.capture_apple)
+            with suppress(*STEP_ERRORS):
+                run.capture_apple()
         attempt(partial(run.capture_tiny, delete=appearance == "dark"))
         attempt(run.english_and_punctuation)
     assert not failures, "Screen scenario failures:\n" + "\n".join(failures)

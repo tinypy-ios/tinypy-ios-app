@@ -3,9 +3,9 @@ from xml.etree.ElementTree import Element
 FRAME_FIELDS = ("x", "y", "width", "height")
 Frame = tuple[int, int, int, int]
 
-NUMBERS = ("more", "numbers", "123")
+NUMBERS = ("more", "numbers", "123", "数字")
 SYMBOLS = ("#+=", "more symbols", "symbols", "shift")
-LETTERS = ("letters", "ABC", "拼音", "字母", "more")
+LETTERS = ("letters", "ABC", "拼音", "字母", "更多字母", "more")
 
 
 def frame(node: Element) -> Frame | None:
@@ -35,8 +35,7 @@ def native_keyboard(source: Element) -> Element | None:
         (
             node
             for node in source.iter("XCUIElementTypeKeyboard")
-            # The Keyboard container itself is reported as not visible; its keys are.
-            if any(shown(child) for child in native_keys(node))
+            if shown(node) or any(shown(child) for child in native_keys(node))
         ),
         None,
     )
@@ -61,6 +60,76 @@ def native_key(source: Element, *aliases: str) -> Element | None:
         if len(matches) == 1:
             return matches[0]
     return None
+
+
+def apple_keyboard(source: Element) -> Element | None:
+    if any(
+        value.startswith("tinypykey-")
+        for node in source.iter()
+        for value in names(node)
+    ):
+        return None
+    if any(shown(node) and named(node, "InputSwitcherTable") for node in source.iter()):
+        return None
+    return native_keyboard(source)
+
+
+def apple_state_verified(source: Element, state: str) -> bool:
+    if apple_keyboard(source) is None:
+        return False
+    if state == "123":
+        return all(native_key(source, digit) is not None for digit in ("1", "0"))
+    if state == "symbols":
+        return (
+            native_key(source, "q") is None
+            and native_key(source, "1") is None
+            and native_key(source, "[", "［", "【", "{", "｛", "#", "%") is not None
+        )
+    editor = next(
+        (node for node in source.iter() if node.get("name") == "ClipboardEditText"),
+        None,
+    )
+    if editor is None or not shown(editor):
+        return False
+    value = editor.get("value", "").translate(str.maketrans("", "", "'’ "))
+    if state == "idle":
+        return not value and all(
+            native_key(source, key) is not None for key in ("q", "p", "数字")
+        )
+    if state == "composing":
+        _, _, top = keyboard_viewport(source, "apple")
+        return value == "pingguo" and any(
+            shown(node) and named(node, "苹果") and int(node.get("y", "0")) >= top
+            for node in source.iter()
+        )
+    raise ValueError(f"Unknown Apple capture state {state!r}")
+
+
+def native_point(source: Element, aliases: tuple[str, ...]) -> tuple[int, int]:
+    keyboard = apple_keyboard(source)
+    assert keyboard is not None, "No unobstructed Apple keyboard for a coordinate tap"
+    key = native_key(source, *aliases)
+    bounds = frame(key) if key is not None else None
+    if bounds is not None:
+        x, y, width, height = bounds
+        return round(x + width / 2), round(y + height / 2)
+
+    bounds = frame(keyboard)
+    assert bounds is not None, "Apple keyboard has no frame for a coordinate tap"
+    x, y, width, height = bounds
+    # The native Keyboard frame contains only the four key rows. The candidate
+    # strip and globe sit outside it on all three recorded screen sizes.
+    if aliases in (NUMBERS, LETTERS, SYMBOLS):
+        return round(x + width * 0.07), round(
+            y + height * (0.625 if aliases == SYMBOLS else 0.875)
+        )
+    for index, letters in enumerate(("qwertyuiop", "asdfghjkl", "zxcvbnm")):
+        if len(aliases) == 1 and len(aliases[0]) == 1 and aliases[0] in letters:
+            column = letters.index(aliases[0]) - (len(letters) - 1) / 2
+            return round(x + width * (0.5 + column * 0.098)), round(
+                y + height * (index + 0.5) / 4
+            )
+    raise AssertionError(f"No Apple key frame or QWERTY position for {aliases!r}")
 
 
 def parents_of(source: Element, target: Element):

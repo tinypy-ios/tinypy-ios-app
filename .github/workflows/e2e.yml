@@ -2,6 +2,11 @@ name: e2e
 
 on:
   workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: CI run whose simulator build is tested (empty = newest green tinypy build)
+        required: false
+        default: ''
   workflow_run:
     workflows: [ci]
     branches: [tinypy]
@@ -36,6 +41,7 @@ jobs:
         id: ci
         env:
           GH_TOKEN: ${{ github.token }}
+          PICKED_RUN: ${{ github.event.inputs.ci_run_id }}
           CI_RUN_ID: ${{ github.event.workflow_run.id }}
           CI_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
@@ -43,6 +49,10 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             source_run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch tinypy --status success --limit 20 --json databaseId,headSha,event --jq 'map(select(.event == "push" or .event == "workflow_dispatch")) | first | [.databaseId, .headSha] | @tsv')
             read -r CI_RUN_ID CI_SHA <<< "$source_run"
+            if [[ "$PICKED_RUN" =~ ^[0-9]+$ ]]; then
+              CI_RUN_ID="$PICKED_RUN"
+              CI_SHA=$(gh run view "$PICKED_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,conclusion --jq 'select(.conclusion == "success") | .headSha')
+            fi
             # A manual run tests the dispatched revision against the newest green build.
             TEST_SHA="$GITHUB_SHA"
           fi
@@ -119,6 +129,7 @@ jobs:
         id: ci
         env:
           GH_TOKEN: ${{ github.token }}
+          PICKED_RUN: ${{ github.event.inputs.ci_run_id }}
           CI_RUN_ID: ${{ github.event.workflow_run.id }}
           CI_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
@@ -126,6 +137,10 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             source_run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch tinypy --status success --limit 20 --json databaseId,headSha,event --jq 'map(select(.event == "push" or .event == "workflow_dispatch")) | first | [.databaseId, .headSha] | @tsv')
             read -r CI_RUN_ID CI_SHA <<< "$source_run"
+            if [[ "$PICKED_RUN" =~ ^[0-9]+$ ]]; then
+              CI_RUN_ID="$PICKED_RUN"
+              CI_SHA=$(gh run view "$PICKED_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,conclusion --jq 'select(.conclusion == "success") | .headSha')
+            fi
             TEST_SHA="$GITHUB_SHA"
           fi
           [[ "$CI_RUN_ID" =~ ^[0-9]+$ && "$CI_SHA" =~ ^[0-9a-f]{40}$ && "$TEST_SHA" =~ ^[0-9a-f]{40}$ ]]

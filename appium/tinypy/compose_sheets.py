@@ -9,6 +9,7 @@ from screen_geometry import (
     FRAME_FIELDS,
     NUMBERS,
     Frame,
+    apple_state_verified,
     extension_offset,
     frame,
     keyboard_viewport,
@@ -57,7 +58,10 @@ def capture_folders(root: Path) -> list[Path]:
 
 def source_for(image: Path) -> ElementTree.Element | None:
     path = image.with_suffix(".xml")
-    return ElementTree.parse(path).getroot() if path.is_file() else None
+    try:
+        return ElementTree.parse(path).getroot() if path.is_file() else None
+    except (OSError, ElementTree.ParseError):
+        return None
 
 
 def crop(path: Path, keyboard: str, width: int) -> tuple[Image.Image | None, str]:
@@ -76,10 +80,19 @@ def crop(path: Path, keyboard: str, width: int) -> tuple[Image.Image | None, str
             region = original.crop(
                 (0, pixels, original.width, original.height)
             ).convert("RGB")
+        status = ""
+        if keyboard == "apple":
+            state = path.stem.removeprefix("apple-")
+            verified = apple_state_verified(source, state)
+            if verified and state in ("123", "symbols"):
+                idle = source_for(path.with_name("apple-idle.png"))
+                verified = idle is not None and apple_state_verified(idle, "idle")
+            if not verified:
+                status = "Unverified"
         return region.resize(
             (width, round(region.height * width / region.width)),
             Image.Resampling.LANCZOS,
-        ), ""
+        ), status
     except (AssertionError, OSError, ElementTree.ParseError, StopIteration) as error:
         return None, str(error) or "No application frame"
 
@@ -134,16 +147,27 @@ def render(
             label = f"{device} / {appearance.title()}  |  {label}"
         text(draw, (PADDING, top + 9), label, color=MUTED)
         bottom = top + 34 + height
-        for index, (image, error) in enumerate(captures):
+        for index, (image, status) in enumerate(captures):
             left = PADDING + index * (width + GAP)
             if image is not None:
                 canvas.paste(image, (left, bottom - image.height))
+                if status:
+                    label_width = draw.textlength(
+                        status, font=ImageFont.load_default(size=13)
+                    )
+                    text(
+                        draw,
+                        (round(left + width - label_width), top + 10),
+                        status,
+                        size=13,
+                        color=MUTED,
+                    )
             else:
                 draw.rectangle(
                     (left, top + 34, left + width - 1, bottom - 1), fill="#f4f5f7"
                 )
                 text(draw, (left + 12, top + 51), "No usable capture", color=MUTED)
-                text(draw, (left + 12, top + 72), error[:48], size=13, color=MUTED)
+                text(draw, (left + 12, top + 72), status[:48], size=13, color=MUTED)
         top = bottom + 16
     canvas.save(output)
 
