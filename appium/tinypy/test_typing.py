@@ -298,18 +298,53 @@ def open_editor(driver: WebDriver, simulator: Simulator) -> None:
     dump_step(driver, "8-editor")
     element(driver, HOST_FIELD, seconds=60).click()
     dump_step(driver, "9-field-tapped")
-    for _ in range(4):
+    for attempt in range(4):
         match = wait(driver, 15).until(
             lambda _: by_id(driver, f"{KEY_PREFIX}p") or by_id(driver, NEXT_KEYBOARD),
             message="No software keyboard switcher or TinyPY keyboard was visible",
         )[0]
         if match.get_attribute("name") == f"{KEY_PREFIX}p":
             return
+        if attempt >= 2:
+            if pick_tinypy_from_globe_menu(driver, match):
+                return
+            continue
         match.click()
         dump_step(driver, "10-switched")
         if by_id(driver, f"{KEY_PREFIX}p"):
             return
     pytest.fail("The system keyboard switcher never selected the TinyPY keyboard")
+
+
+def pick_tinypy_from_globe_menu(driver: WebDriver, globe: WebElement) -> bool:
+    # A tap on the globe only toggles between the two most recent keyboards, so
+    # once the screen test has used Apple's Pinyin, taps alternate between Apple's
+    # keyboards and never reach TinyPY. Holding the globe lists every keyboard.
+    rect = globe.rect
+    driver.execute_script(
+        "mobile: touchAndHold",
+        {
+            "x": round(rect["x"] + rect["width"] / 2),
+            "y": round(rect["y"] + rect["height"] / 2),
+            "duration": 1.2,
+        },
+    )
+    time.sleep(1)
+    dump_step(driver, "10-globe-menu")
+    rows = visible(
+        driver,
+        AppiumBy.IOS_PREDICATE,
+        'type == "XCUIElementTypeCell" AND label CONTAINS "TinyPY"',
+    )
+    if not rows:
+        return False
+    box = rows[0].rect
+    point = (round(box["x"] + box["width"] / 2), round(box["y"] + box["height"] / 2))
+    tap_points(driver, [point], hold=0.09, gap=0.2, single=True)
+    with suppress(TimeoutException):
+        wait(driver, 8).until(lambda _: by_id(driver, f"{KEY_PREFIX}p"))
+    dump_step(driver, "10-switched-menu")
+    return bool(by_id(driver, f"{KEY_PREFIX}p"))
 
 
 # (name, seconds held, seconds between taps, one request per tap)
