@@ -111,6 +111,91 @@ jobs:
           name: tinypy-e2e-${{ matrix.attempt }}
           path: artifacts/tinypy/
 
+  lifecycle:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.event == 'push' ||
+        github.event.workflow_run.event == 'workflow_dispatch'))
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - name: Select the CI artifact and its source revision
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PICKED_RUN: ${{ github.event.inputs.ci_run_id }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          TEST_SHA="$CI_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            source_run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch tinypy --status success --limit 20 --json databaseId,headSha,event --jq 'map(select(.event == "push" or .event == "workflow_dispatch")) | first | [.databaseId, .headSha] | @tsv')
+            read -r CI_RUN_ID CI_SHA <<< "$source_run"
+            if [[ "$PICKED_RUN" =~ ^[0-9]+$ ]]; then
+              CI_RUN_ID="$PICKED_RUN"
+              CI_SHA=$(gh run view "$PICKED_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,conclusion --jq 'select(.conclusion == "success") | .headSha')
+            fi
+            TEST_SHA="$GITHUB_SHA"
+          fi
+          [[ "$CI_RUN_ID" =~ ^[0-9]+$ && "$CI_SHA" =~ ^[0-9a-f]{40}$ && "$TEST_SHA" =~ ^[0-9a-f]{40}$ ]]
+          printf 'run-id=%s\nsha=%s\ntest-sha=%s\n' "$CI_RUN_ID" "$CI_SHA" "$TEST_SHA" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.ci.outputs.test-sha }}
+          persist-credentials: false
+
+      - name: Record the evidence source
+        env:
+          CI_RUN_ID: ${{ steps.ci.outputs.run-id }}
+          CI_SHA: ${{ steps.ci.outputs.sha }}
+          TEST_SHA: ${{ steps.ci.outputs.test-sha }}
+        run: |
+          mkdir -p artifacts/tinypy
+          printf 'ci_run_id=%s\nci_sha=%s\ntest_sha=%s\n' "$CI_RUN_ID" "$CI_SHA" "$TEST_SHA" > artifacts/tinypy/source.txt
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.1'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download SIMULATORARM64 artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: simulator-app
+          path: build/e2e/download
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.ci.outputs.run-id }}
+
+      - name: Install Appium and the XCUITest driver
+        run: |
+          npm install --global appium
+          appium driver install xcuitest
+          python -m pip install -r appium/requirements.txt
+
+      - name: Run the Full Access lifecycle scenario
+        env:
+          TINYPY_E2E_DEVICE: iPhone 18 Pro Max
+          TINYPY_E2E_RUNS: '1'
+          TINYPY_E2E_TEST: test_full_access.py
+        run: python appium/tinypy/run_ci.py build/e2e/download
+
+      - name: Upload lifecycle evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tinypy-lifecycle
+          path: artifacts/tinypy/
+
   screens:
     if: >-
       github.event_name == 'workflow_dispatch' ||
