@@ -280,7 +280,7 @@ struct TinyPYHomeView: View {
         Text("关闭完全访问后仍能打字；但首页的释义、工具栏和已删除词功能需要完全访问。")
           .font(.footnote)
           .foregroundStyle(.secondary)
-        Text("学习记录按完全访问状态分别保留；切换时保留数据量较大的记录，大小相同时保留修改较新的记录。")
+        Text("开关完全访问后，键盘下次启动时会合并两边学过的词；删词和恢复以最后一次操作为准。")
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
