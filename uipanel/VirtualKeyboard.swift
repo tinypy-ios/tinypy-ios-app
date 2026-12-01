@@ -664,6 +664,7 @@ public struct VirtualKeyboardView: View {
         }
       }
       .environment(\.totalHeight, viewModel.totalHeight)
+      .hidesScrollEdgeEffects()
   }
 
   private func updateSize(_ width: CGFloat) {

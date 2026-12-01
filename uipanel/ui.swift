@@ -17,6 +17,20 @@ var usesModernKeyColors: Bool {
   return false
 }
 
+extension View {
+  /// Built with the iOS 26 SDK or later, every scroll view gets a soft edge effect that blurs its
+  /// top row, so the candidate strip and the first row of the expanded grid looked out of focus
+  /// (e2e 46757068785, iPhone 17e). The system keyboard's candidate bar has no such effect.
+  @ViewBuilder
+  func hidesScrollEdgeEffects() -> some View {
+    if #available(iOS 26.0, *) {
+      scrollEdgeEffectHidden(true, for: .all)
+    } else {
+      self
+    }
+  }
+}
+
 private struct ModernPhoneKeycapsKey: EnvironmentKey {
   static let defaultValue = false
 }
