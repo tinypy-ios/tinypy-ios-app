@@ -255,3 +255,30 @@ def test_existing_manual_owner_group_gets_non_destructive_all_builds_group():
     api.responses["/v1/betaTesters"] = []
     assert group["attributes"]["name"] == "Owner - All Builds"
     assert any(kind == "betaGroups" and attrs["name"] == "Owner - All Builds" for kind, attrs, _ in api.created)
+
+
+def test_signed_entitlements_reads_xml_and_falls_back_to_raw_blob():
+    from types import SimpleNamespace
+    wanted = {"application-identifier": "TEAM.app.tinypy.ios", "get-task-allow": False}
+    xml = plistlib.dumps(wanted)
+    blob = bytes.fromhex("fade7171") + struct.pack(">I", len(xml) + 8) + xml
+    calls = []
+
+    def runner(outputs):
+        def run(args, **kwargs):
+            calls.append(args)
+            code, out = outputs[len(calls) - 1]
+            return SimpleNamespace(returncode=code, stdout=out, stderr=b"Executable=/x")
+        return run
+
+    # Current macOS: --xml works.
+    assert release.signed_entitlements("App.app", "App", runner([(0, xml)])) == wanted
+    assert "--xml" in calls[0]
+    # Old codesign: --xml unknown, the raw blob with its header still parses.
+    calls.clear()
+    assert release.signed_entitlements("App.app", "App", runner([(1, b""), (0, blob)])) == wanted
+    # A text dump only (what broke run 46743399817) is refused with a clear message.
+    calls.clear()
+    text = b"[Dict] [Key] get-task-allow [Value] [Bool] false"
+    with pytest.raises(asc.SigningError, match="as a property list"):
+        release.signed_entitlements("App.app", "App", runner([(0, text), (0, text)]))

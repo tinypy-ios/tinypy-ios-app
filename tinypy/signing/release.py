@@ -460,19 +460,35 @@ def stage_app(source, output, identifier, extension_id, app_group):
     return app, extension, info
 
 
+def parse_signed_entitlements(output):
+    """Entitlements from `codesign -d --entitlements`: XML (--xml) or the raw blob with its 8-byte header."""
+    data = output.strip()
+    if data[:4] == bytes.fromhex("fade7171"):  # CSMAGIC_EMBEDDED_ENTITLEMENTS + length
+        data = data[8:]
+    start = data.find(b"<?xml")
+    return plistlib.loads(data[start:] if start > 0 else data)
+
+
+def signed_entitlements(bundle, label, runner=subprocess.run):
+    # Since macOS 12, `--entitlements -` prints a text dump; `--xml` asks for a property list.
+    # `:-` (the raw blob) is the fallback for a codesign without --xml.
+    for args in (["--entitlements", "-", "--xml"], ["--entitlements", ":-"]):
+        result = runner(["codesign", "-d", *args, str(bundle)], capture_output=True, check=False)
+        if result.returncode:
+            continue
+        try:
+            return parse_signed_entitlements(result.stdout)
+        except (plistlib.InvalidFileException, ValueError):
+            continue
+    raise SigningError(f"Cannot read signed {label} entitlements as a property list.")
+
+
 def sign_and_verify(api, scratch, pem, cert_der, app, extension, entitlements):
     intermediate = Path(os.environ["RUNNER_TEMP"], "AppleWWDRCAG3.cer")
     with signing_keychain(api.openssl, scratch, pem, cert_der, intermediate) as (keychain, fingerprint):
         sign_bundle(app, extension, keychain, fingerprint, entitlements)
         for bundle, label in ((app, "App"), (extension, "Keyboard")):
-            signed_result = subprocess.run(["codesign", "-d", "--entitlements", "-", str(bundle)],
-                                           capture_output=True, check=False)
-            if signed_result.returncode:
-                raise SigningError(f"Cannot read signed {label} entitlements.")
-            try:
-                signed = plistlib.loads(signed_result.stdout or signed_result.stderr)
-            except plistlib.InvalidFileException:
-                raise SigningError(f"Signed {label} entitlements are not a property list.") from None
+            signed = signed_entitlements(bundle, label)
             if signed != load_plist(entitlements[bundle]):
                 raise SigningError(f"Signed {label} entitlements differ from the authorized entitlements.")
             print(f"{label}: signed entitlements verified.")
