@@ -115,6 +115,16 @@ struct CandidateBarView: View {
     }
   }
 
+  // Row at the top of the expanded grid. LazyVStack keeps rows that scrolled away
+  // rendered without onDisappear, so visibleRows.min() stayed at 0 and a second tap on
+  // the down arrow scrolled to row 5 again. iOS 18+ reads the real scroll offset.
+  private func topRow(_ rowPitch: CGFloat) -> Int {
+    if #available(iOS 18.0, *), rowPitch > 0 {
+      return max(Int((scrollMetrics.offset / rowPitch).rounded()), 0)
+    }
+    return visibleRows.min() ?? 0
+  }
+
   private func loadMoreCandidates(_ start: Int, _ count: Int) {
     if pendingScroll < start {
       pendingScroll = start
@@ -137,6 +147,7 @@ struct CandidateBarView: View {
     let paddingBottom = max((keyboardHeight - 5 * barHeightExcludePreedit) / 6, 0)
     let expandedListHeight = barHeightExcludePreedit + keyboardHeight - marginTop
     let expandedCandidateHeight = expandedListHeight / 6 - paddingBottom
+    let expandedRowPitch = expandedListHeight / 6  // candidate height + paddingBottom
     let expandedListWidth = width * 4 / 5
     let tabActionColumnWidth = expandedListWidth / 6
     let candidateListWidth =
@@ -274,7 +285,8 @@ struct CandidateBarView: View {
                   onTap: {
                     if pendingScroll >= 0 {
                       withAnimation {
-                        proxy.scrollTo(((visibleRows.min() ?? 0) - 1) / 5 * 5, anchor: .top)
+                        proxy.scrollTo(
+                          max((topRow(expandedRowPitch) - 1) / 5 * 5, 0), anchor: .top)
                       }
                     } else {
                       page(inputContext, false)
@@ -299,7 +311,12 @@ struct CandidateBarView: View {
                   onTap: {
                     if pendingScroll >= 0 {
                       withAnimation {
-                        proxy.scrollTo(((visibleRows.min() ?? 0) + 1) / 5 * 5 + 5, anchor: .top)
+                        // Clamp to the last loaded row: a row id past the end does not scroll.
+                        proxy.scrollTo(
+                          min(
+                            (topRow(expandedRowPitch) + 1) / 5 * 5 + 5,
+                            max(rowItemCount.count - 1, 0)),
+                          anchor: .top)
                       }
                     } else {
                       page(inputContext, true)
