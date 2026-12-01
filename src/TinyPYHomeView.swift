@@ -276,7 +276,8 @@ struct TinyPYHomeView: View {
       fullAccessHint = "在设置中选「TinyPY 拼音 → 允许完全访问」"
     case nil:
       fullAccessTitle = "完全访问 · 等待 TinyPY 键盘"
-      fullAccessHint = model.keyboardEnabled
+      fullAccessHint =
+        model.keyboardEnabled
         ? "在试打框长按地球键，选「TinyPY 拼音」。" : "添加键盘后即可检查。"
     }
     return Section("启用键盘") {

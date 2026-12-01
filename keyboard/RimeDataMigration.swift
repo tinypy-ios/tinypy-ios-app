@@ -374,7 +374,8 @@ struct RimeDataMigration {
     if values.isDirectory == true {
       var traversalError: Error?
       let iterator = files.enumerator(
-        at: url, includingPropertiesForKeys: [.isRegularFileKey], errorHandler: { _, error in
+        at: url, includingPropertiesForKeys: [.isRegularFileKey],
+        errorHandler: { _, error in
           traversalError = error
           return false
         })
