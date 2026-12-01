@@ -26,6 +26,15 @@ HAN_WORD = chr(0x6C49) + chr(0x8BED)
 HAN_PINYIN = "hanyu"
 APPLE_RECOVERY = chr(0x82F9) + chr(0x679C)
 APPLE_SINGLE = (chr(0x82F9), chr(0x679C))
+# The typing jobs calibrate tap timing per run. On the iOS 27 simulators every
+# chained profile typed some letters twice ("piinngguuoo" in e2e 46571154172), and
+# one request per tap typed cleanly in all three jobs while still picking each
+# recovery pair in about 5 s, so this scenario uses that profile directly.
+CLEAN_TAP = next(
+    {"hold": hold, "gap": gap, "single": single}
+    for _, hold, gap, single in typing.TAP_PROFILES
+    if single
+)
 
 
 def save_lifecycle(folder: Path, records: list[dict]) -> None:
@@ -204,12 +213,7 @@ def type_pinyin(
     centers: dict[str, tuple[int, int]],
     text: str,
 ) -> None:
-    typing.tap_points(
-        driver,
-        [centers[letter] for letter in text],
-        hold=typing.TAP_PROFILES[0][1],
-        gap=typing.TAP_PROFILES[0][2],
-    )
+    typing.tap_points(driver, [centers[letter] for letter in text], **CLEAN_TAP)
 
 
 def expect_hidden(driver: WebDriver, text: str) -> None:
@@ -267,12 +271,7 @@ def recover_apple(
                 typing.pick_from_pages(driver, character)
                 modes.append("search")
             else:
-                typing.tap_points(
-                    driver,
-                    [typing.center(match)],
-                    hold=typing.TAP_PROFILES[0][1],
-                    gap=typing.TAP_PROFILES[0][2],
-                )
+                typing.tap_points(driver, [typing.center(match)], **CLEAN_TAP)
                 modes.append("labelled-first-page")
             stamps.append(time.monotonic())
             committed += character
