@@ -1,0 +1,257 @@
+import importlib.util
+import plistlib
+import struct
+import sys
+from pathlib import Path
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "signing" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+asc = load("asc")
+load("identity")
+release = load("release")
+
+
+def test_testflight_build_number_is_date_prefixed_and_deterministic():
+    assert release.testflight_build_number(42, 1) == "4201"
+    assert release.testflight_build_number("000042", 2) == "4202"
+    with pytest.raises(asc.SigningError, match="integer from 1"):
+        release.testflight_build_number(0, 1)
+
+
+def macho(minos=(16, 3, 0), platform=2):
+    version = (minos[0] << 16) | (minos[1] << 8) | minos[2]
+    header = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 1, 24, 0, 0)
+    return header + struct.pack("<6I", 0x32, 24, platform, version, version, 0)
+
+
+TOOLCHAIN = release.toolchain_keys("Xcode 27.1" + chr(10) + "Build version 27B74" + chr(10), "27.1", "24B70", "25B78")
+
+
+def make_bundles(tmp_path, framework_info=None):
+    app = tmp_path / "Fcitx5.app"
+    extension = app / "PlugIns" / "Rime.appex"
+    framework = app / "Frameworks" / "FcitxRuntime.framework"
+    for bundle, executable in ((app, "Fcitx5"), (extension, "Rime"), (framework, "FcitxRuntime")):
+        bundle.mkdir(parents=True, exist_ok=True)
+        (bundle / executable).write_bytes(macho())
+    base = {"CFBundleShortVersionString": "0.1.0", "CFBundleVersion": "0.1.0"}
+    (app / "Info.plist").write_bytes(plistlib.dumps({**base, "CFBundleExecutable": "Fcitx5", "UILaunchScreen": "foo"}))
+    (extension / "Info.plist").write_bytes(plistlib.dumps({**base, "CFBundleExecutable": "Rime"}))
+    # The CI build's framework plist, as shipped in os64-signing-app of ci 46598211492.
+    (framework / "Info.plist").write_bytes(plistlib.dumps(framework_info or {
+        "CFBundleExecutable": "FcitxRuntime", "CFBundleIconFile": "", "CFBundleName": "",
+        "CFBundlePackageType": "FMWK", "CFBundleVersion": "", "CFBundleShortVersionString": "",
+        "CFBundleIdentifier": "app.tinypy.ios.FcitxRuntime"}))
+    return app, extension, framework
+
+
+def test_testflight_plists_add_the_keys_app_store_connect_requires(tmp_path):
+    app, extension, framework = make_bundles(tmp_path)
+    release.set_testflight_plists(app, extension, "4201", TOOLCHAIN)
+    read = lambda bundle: plistlib.loads((bundle / "Info.plist").read_bytes())
+    for bundle, package in ((app, "APPL"), (extension, "XPC!"), (framework, "FMWK")):
+        info = read(bundle)
+        assert info["CFBundleVersion"] == "4201"
+        assert info["CFBundleShortVersionString"] == "0.1.0"
+        assert info["CFBundlePackageType"] == package
+        assert info["CFBundleInfoDictionaryVersion"] == "6.0"
+        assert info["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
+        assert info["MinimumOSVersion"] == "16.3"
+        assert info["DTSDKName"] == "iphoneos27.1" and info["DTXcode"] == "2710" and info["DTXcodeBuild"] == "27B74"
+    for bundle in (app, extension):
+        assert read(bundle)["ITSAppUsesNonExemptEncryption"] is False
+        assert read(bundle)["UIDeviceFamily"] == [1]
+    assert read(app)["UILaunchScreen"] == {}
+    framework_info = read(framework)
+    assert framework_info["CFBundleName"] == "FcitxRuntime"
+    assert "CFBundleIconFile" not in framework_info
+    assert "UIDeviceFamily" not in framework_info and "ITSAppUsesNonExemptEncryption" not in framework_info
+
+
+def test_testflight_plists_keep_values_the_build_already_set(tmp_path):
+    app, extension, _ = make_bundles(tmp_path)
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    info.update({"MinimumOSVersion": "17.0", "UIDeviceFamily": [1, 2], "UILaunchScreen": {"UIColorName": "Launch"},
+                 "ITSAppUsesNonExemptEncryption": True, "DTXcode": "2700"})
+    (app / "Info.plist").write_bytes(plistlib.dumps(info))
+    release.set_testflight_plists(app, extension, "4202", TOOLCHAIN)
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    assert info["MinimumOSVersion"] == "17.0" and info["UIDeviceFamily"] == [1, 2]
+    assert info["UILaunchScreen"] == {"UIColorName": "Launch"}
+    assert info["ITSAppUsesNonExemptEncryption"] is True and info["DTXcode"] == "2700"
+
+
+def test_macho_min_os_and_toolchain_parsing(tmp_path):
+    path = tmp_path / "bin"
+    path.write_bytes(macho((17, 0, 1)))
+    assert release.macho_min_os(path) == "17.0.1"
+    path.write_bytes(macho(platform=7))
+    with pytest.raises(asc.SigningError, match="not built for iOS devices"):
+        release.macho_min_os(path)
+    path.write_bytes(b"#!/bin/sh")
+    with pytest.raises(asc.SigningError, match="not a thin 64-bit"):
+        release.macho_min_os(path)
+    assert release.xcode_number("16.2") == "1620" and release.xcode_number("27.1.1") == "2711"
+    with pytest.raises(asc.SigningError, match="Xcode and iOS SDK"):
+        release.toolchain_keys("no xcode here", "27.1", "24B70", "25B78")
+
+
+def test_app_store_profile_requires_no_devices_and_preserves_group():
+    profile = {
+        "Entitlements": {
+            "com.apple.security.application-groups": ["group.app.tinypy.ios"],
+            "application-identifier": "TEAM123456.app.tinypy.ios",
+            "com.apple.developer.team-identifier": "TEAM123456",
+            "get-task-allow": False,
+            "beta-reports-active": True,
+        },
+        "TeamIdentifier": ["TEAM123456"],
+        "ApplicationIdentifierPrefix": ["TEAM123456"],
+        "DeveloperCertificates": [b"cert"],
+        "ExpirationDate": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).replace(
+            year=2027,
+        ),
+    }
+    assert release.app_store_profile_error(
+        profile, "app.tinypy.ios", "group.app.tinypy.ios", "TEAM123456", b"cert"
+    ) is None
+    profile["ProvisionedDevices"] = ["UDID"]
+    assert "devices" in release.app_store_profile_error(
+        profile, "app.tinypy.ios", "group.app.tinypy.ios", "TEAM123456", b"cert"
+    )
+
+
+def test_privacy_manifest_declares_sources_and_can_be_added_to_both_targets(tmp_path):
+    manifest = ROOT / "signing" / "PrivacyInfo.xcprivacy"
+    data = plistlib.loads(manifest.read_bytes())
+    entries = {item["NSPrivacyAccessedAPIType"]: item["NSPrivacyAccessedAPITypeReasons"]
+               for item in data["NSPrivacyAccessedAPITypes"]}
+    assert entries == {
+        "NSPrivacyAccessedAPICategoryFileTimestamp": ["C617.1"],
+        "NSPrivacyAccessedAPICategoryActiveKeyboards": ["3EC4.1"],
+    }
+    app = tmp_path / "App.app"
+    extension = app / "PlugIns" / "Rime.appex"
+    extension.mkdir(parents=True)
+    framework = app / "Frameworks" / "FcitxRuntime.framework"
+    framework.mkdir(parents=True)
+    framework_manifest = ROOT / "signing" / "PrivacyInfo.framework.xcprivacy"
+    release.add_privacy_manifests(app, extension, manifest, framework_manifest)
+    assert (app / "PrivacyInfo.xcprivacy").read_bytes() == manifest.read_bytes()
+    assert (extension / "PrivacyInfo.xcprivacy").read_bytes() == manifest.read_bytes()
+    assert (framework / "PrivacyInfo.xcprivacy").read_bytes() == framework_manifest.read_bytes()
+
+
+def test_upload_command_uses_xcode_altool_api_key_flags(tmp_path):
+    command = release.upload_command(
+        tmp_path / "TinyPY-TestFlight.ipa", "1234567890", "app.tinypy.ios", "20261202000042", "2.1.4",
+        "KEY123", "ISSUER",
+    )
+    assert command == (
+        "xcrun", "altool", "--upload-package", str(tmp_path / "TinyPY-TestFlight.ipa"),
+        "--platform", "ios", "--apple-id", "1234567890", "--bundle-id", "app.tinypy.ios",
+        "--bundle-version", "20261202000042", "--bundle-short-version-string", "2.1.4",
+        "--api-key", "KEY123", "--api-issuer", "ISSUER",
+    )
+    assert "p8" not in " ".join(command).lower()
+
+
+class FakeAPI:
+    def __init__(self):
+        self.created = []
+        self.requests = []
+        self.responses = {
+            "/v1/apps": [{"id": "123", "attributes": {"bundleId": "app.tinypy.ios", "appleId": "123"}}],
+            "/v1/builds": [{"id": "build-1", "attributes": {"version": "42", "processingState": "VALID"}}],
+            "/v1/betaGroups": [],
+            "/v1/betaTesters": [],
+            "/v1/users": [{"id": "user-1", "attributes": {"roles": ["ACCOUNT_HOLDER"], "username": "owner@example.com"}}],
+        }
+
+    def items(self, path, query=None):
+        if path.endswith("/betaTesters") and "/betaGroups/" in path:
+            return iter(self.responses.get(path, []))
+        return iter(self.responses.get(path, []))
+
+    def create(self, kind, attributes, relationships=None):
+        self.created.append((kind, attributes, relationships))
+        if kind == "betaGroups":
+            group = {"id": "group-1", "attributes": attributes}
+            self.responses["/v1/betaGroups/group-1/betaTesters"] = []
+            return group
+        if kind == "betaTesters":
+            group_ids = ((relationships or {}).get("betaGroups") or {}).get("data") or []
+            for group in group_ids:
+                self.responses[f"/v1/betaGroups/{group['id']}/betaTesters"] = [{
+                    "id": "tester-1", "attributes": {"email": attributes["email"]},
+                }]
+            return {"id": "tester-1", "attributes": attributes}
+        raise AssertionError(kind)
+
+    def request(self, method, path, *, query=None, data=None):
+        self.requests.append((method, path, query, data))
+        if method == "GET" and path == "/v1/builds":
+            return {"data": self.responses["/v1/builds"]}
+        if method == "POST" and "/relationships/betaTesters" in path:
+            group_id = path.split("/")[3]
+            tester_id = data[0]["id"]
+            self.responses[f"/v1/betaGroups/{group_id}/betaTesters"] = [{
+                "id": tester_id, "attributes": {"email": "owner@example.com"},
+            }]
+        return {"data": data}
+
+
+def test_recorded_asc_fixture_resolves_app_build_group_and_account_holder():
+    api = FakeAPI()
+    assert release.exact_app(api, "app.tinypy.ios")["id"] == "123"
+    build = release.wait_for_processed_build(api, "123", "2.1.4", "42", attempts=1)
+    assert release.processing_state(build) == "VALID"
+    group = release.ensure_internal_group(api, "123", "owner@example.com")
+    assert group["id"] == "group-1"
+    assert release.account_holder_email(api) == "owner@example.com"
+    assert any(kind == "betaGroups" and attrs["hasAccessToAllBuilds"] for kind, attrs, _ in api.created)
+    tester = next(item for item in api.created if item[0] == "betaTesters")
+    assert tester[1]["email"] == "owner@example.com"
+    assert tester[2]["betaGroups"]["data"] == [{"type": "betaGroups", "id": "group-1"}]
+    assert not any(path.endswith("/relationships/betaTesters") for _, path, _, _ in api.requests)
+
+
+def test_missing_app_record_is_actionable():
+    api = FakeAPI()
+    api.responses["/v1/apps"] = []
+    with pytest.raises(asc.SigningError, match="create the app record"):
+        release.exact_app(api, "app.tinypy.ios")
+
+
+def test_processing_failure_and_timeout_are_bounded():
+    api = FakeAPI()
+    api.responses["/v1/builds"] = [{"id": "build-1", "attributes": {"version": "42", "processingState": "FAILED"}}]
+    with pytest.raises(asc.SigningError, match="processing failed: FAILED"):
+        release.wait_for_processed_build(api, "123", "2.1.4", "42", attempts=1)
+    api.responses["/v1/builds"] = []
+    with pytest.raises(asc.SigningError, match="Timed out"):
+        release.wait_for_processed_build(api, "123", "2.1.4", "42", attempts=2, delay=0, sleep=lambda _: None)
+
+
+def test_existing_manual_owner_group_gets_non_destructive_all_builds_group():
+    api = FakeAPI()
+    api.responses["/v1/betaGroups"] = [{
+        "id": "manual", "attributes": {"name": "Owner", "isInternalGroup": True, "hasAccessToAllBuilds": False},
+    }]
+    group = release.ensure_internal_group(api, "123", "owner@example.com")
+    api.responses["/v1/betaGroups/Owner - All Builds/betaTesters"] = []
+    api.responses["/v1/betaTesters"] = []
+    assert group["attributes"]["name"] == "Owner - All Builds"
+    assert any(kind == "betaGroups" and attrs["name"] == "Owner - All Builds" for kind, attrs, _ in api.created)

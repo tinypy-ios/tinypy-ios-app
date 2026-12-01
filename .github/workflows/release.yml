@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Apple setup, artifact preflight, certificate backup, or signed IPA
+        description: Apple setup, artifact preflight, certificate backup, Ad Hoc release, or TestFlight upload
         type: choice
         required: true
         options:
@@ -12,13 +12,14 @@ on:
           - bootstrap-certificate
           - check-release-inputs
           - release
+          - testflight
           - renew-certificate
       bundle_identifier:
         description: CMake BUNDLE_IDENTIFIER
         type: string
         default: app.tinypy.ios
       ci_run_id:
-        description: Successful tinypy ci run ID (check-release-inputs or release)
+        description: Successful tinypy ci run ID (check-release-inputs, release, or testflight)
         type: string
       e2e_run_ids:
         description: E2E run IDs for that build (three typing passes total; lifecycle and all sizes per run)
@@ -67,12 +68,12 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-python@v5
-        if: inputs.operation == 'release'
+        if: inputs.operation == 'release' || inputs.operation == 'testflight'
         with:
           python-version: '3.12'
 
       - name: Check release inputs before signing
-        if: inputs.operation == 'release'
+        if: inputs.operation == 'release' || inputs.operation == 'testflight'
         env:
           GH_TOKEN: ${{ github.token }}
           CI_RUN_ID: ${{ inputs.ci_run_id }}
@@ -88,6 +89,8 @@ jobs:
           brew install openssl@3
           if [[ "$OPERATION" == release ]]; then
             brew install sevenzip
+          fi
+          if [[ "$OPERATION" == release || "$OPERATION" == testflight ]]; then
             if ! curl -fsSL --retry 2 https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/AppleWWDRCAG3.cer"; then
               echo 'Could not fetch WWDR G3; checking the installed macOS certificate chain instead.'
             fi

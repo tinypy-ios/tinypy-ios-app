@@ -112,6 +112,8 @@ class AppleAPI:
                 ),
                 timeout=30,
             ) as response:
+                if response.status == 204:
+                    return None
                 return json.load(response)
         except HTTPError as error:
             route = re.sub(r"^/v1/([^/]+).*", r"/v1/\1", parsed.path)
