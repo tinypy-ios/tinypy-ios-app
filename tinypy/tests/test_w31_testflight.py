@@ -282,3 +282,13 @@ def test_signed_entitlements_reads_xml_and_falls_back_to_raw_blob():
     text = b"[Dict] [Key] get-task-allow [Value] [Bool] false"
     with pytest.raises(asc.SigningError, match="as a property list"):
         release.signed_entitlements("App.app", "App", runner([(0, text), (0, text)]))
+
+
+def test_altool_report_keeps_apple_errors_and_hides_identifiers():
+    raw = (b"Running altool at path ...\nKEYID123 issuer-uuid\n"
+           b"*** Error: Validation failed (409) Invalid Bundle. ITMS-90056: missing CFBundleVersion\n"
+           b"-----BEGIN PRIVATE KEY-----\n")
+    report = release.altool_report(raw, "KEYID123", "issuer-uuid")
+    assert "ITMS-90056" in report and "KEYID123" not in report and "issuer-uuid" not in report
+    assert "PRIVATE KEY" not in report
+    assert len(release.altool_report(b"x\n" * 200).splitlines()) == 80

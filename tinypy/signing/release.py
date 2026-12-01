@@ -594,6 +594,17 @@ def sign_testflight(api, scratch, source, output, app, extension, identifier, ex
     return output / TESTFLIGHT_IPA_NAME
 
 
+def altool_report(raw, *secrets, limit=80):
+    """altool's own messages for the log: the last lines, without the key ID or issuer, never the key."""
+    text = raw.decode("utf-8", "replace")
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    lines = [line.rstrip()[:400] for line in text.splitlines() if line.strip()]
+    lines = [line for line in lines if "PRIVATE KEY" not in line]
+    return "\n".join(lines[-limit:])
+
+
 def upload_testflight(api, scratch, ipa, app_id, identifier, build_number, version):
     if not re.fullmatch(r"[A-Za-z0-9]+", api.key_id):
         raise SigningError("Invalid ASC_KEY_ID for altool.")
@@ -609,10 +620,13 @@ def upload_testflight(api, scratch, ipa, app_id, identifier, build_number, versi
         result = subprocess.run(command, env=env, capture_output=True, check=False, timeout=1200)
     except subprocess.TimeoutExpired:
         raise SigningError("altool timed out after 20 minutes; check App Store Connect before retrying.") from None
+    output = altool_report(result.stdout + b"\n" + result.stderr, api.key_id, api.issuer)
+    if output:
+        print("altool says:\n" + output, flush=True)
     if result.returncode:
-        codes = sorted(set(re.findall(rb"\bITMS-[0-9]{5}\b", result.stdout + result.stderr)))
-        detail = f": {', '.join(code.decode('ascii') for code in codes)}" if codes else ""
-        raise SigningError(f"altool upload failed (exit {result.returncode}{detail}). Check App Store Connect delivery logs.")
+        codes = sorted(set(re.findall(r"\bITMS-[0-9]{5}\b", output)))
+        detail = f": {', '.join(codes)}" if codes else ""
+        raise SigningError(f"altool upload failed (exit {result.returncode}{detail}); its messages are printed above.")
 
 
 def main():
