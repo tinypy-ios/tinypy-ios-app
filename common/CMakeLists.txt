@@ -9,6 +9,7 @@ add_library(FcitxRuntime SHARED
     runtime_keyboard.cpp
     runtime_config.cpp
     keycode.cpp
+    RimeUserDataBridge.cpp
 )
 set_target_properties(FcitxRuntime PROPERTIES
     FRAMEWORK TRUE
@@ -18,6 +19,8 @@ target_include_directories(FcitxRuntime PRIVATE
     "${PROJECT_SOURCE_DIR}/fcitx5/src/modules/notifications"
     "${PROJECT_SOURCE_DIR}/fcitx5/src/modules/unicode"
     "${PROJECT_SOURCE_DIR}/fcitx5/src/modules/quickphrase"
+    # rime_api.h for RimeUserDataBridge.cpp: librime is linked in through the rime addon.
+    "${PREBUILDER_INCLUDE_DIR}"
 )
 target_compile_definitions(FcitxRuntime PRIVATE TINYPY_BUNDLE_ID="${BUNDLE_IDENTIFIER}")
 target_compile_options(FcitxRuntime PRIVATE

@@ -21,7 +21,6 @@ function(add_keyboard_extension keyboard language targets)
     add_executable(${extension} MACOSX_BUNDLE
         "${PROJECT_SOURCE_DIR}/keyboard/KeyboardViewController.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/RimeDataMigration.swift"
-        "${PROJECT_SOURCE_DIR}/keyboard/RimeUserDataBridge.cpp"
         "${PROJECT_SOURCE_DIR}/keyboard/UndoRedo.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/util.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/SyncConfig.swift"
@@ -46,7 +45,6 @@ function(add_keyboard_extension keyboard language targets)
         "${PROJECT_BINARY_DIR}/iosfrontend"
         "${PROJECT_BINARY_DIR}/uipanel"
         "${PROJECT_BINARY_DIR}/protocol"
-        "${PREBUILDER_INCLUDE_DIR}"
     )
 
     target_compile_options(${extension} PUBLIC
