@@ -177,9 +177,9 @@ struct SyncConfigView: View {
           .fill(isServerRunning ? Color.green : Color.red)
           .frame(width: 12, height: 12)
         if isServerRunning {
-          Text("Local server is running")
+          Text("本机服务正在运行")
         } else {
-          Text("Local server is not running")
+          Text("本机服务未运行")
         }
       }
       HStack {
@@ -189,13 +189,13 @@ struct SyncConfigView: View {
         if hasFullAccess == nil {
           Text("请切换到 TinyPY 拼音键盘")
         } else if hasFullAccess == true {
-          Text("Keyboard has full access")
+          Text("键盘已获完全访问")
         } else {
-          Text("Keyboard requires full access")
+          Text("键盘还没有完全访问")
           Button {
             UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
           } label: {
-            Text("Grant")
+            Text("去开启")
           }
         }
       }
@@ -207,8 +207,8 @@ struct SyncConfigView: View {
           Text(
             String(
               format: completedKeyboards.contains(info.id)
-                ? NSLocalizedString("%@ keyboard synced", comment: "")
-                : NSLocalizedString("%@ keyboard not synced", comment: ""),
+                ? NSLocalizedString("%@ 键盘已同步", comment: "")
+                : NSLocalizedString("%@ 键盘未同步", comment: ""),
               info.displayName))
         }
       }
@@ -231,7 +231,7 @@ struct SyncConfigView: View {
       Spacer()
     }
     .padding(.horizontal)
-    .navigationTitle(NSLocalizedString("Sync config", comment: ""))
+    .navigationTitle(NSLocalizedString("同步配置", comment: ""))
     .navigationBarTitleDisplayMode(.inline)
     .onReceive(
       NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
@@ -263,7 +263,7 @@ struct SyncConfigView: View {
       isTextFieldFocused = true
       ServerManager.onDone = { keyboard in
         completedKeyboards.insert(keyboard)
-        toastMessage = NSLocalizedString("Sync config completed", comment: "")
+        toastMessage = NSLocalizedString("同步配置完成", comment: "")
         toastIcon = "success"
         showToast = true
       }

@@ -184,7 +184,7 @@ struct TinyPYHomeView: View {
             .autocorrectionDisabled()
             .accessibilityIdentifier("TinyPYHome-TrialField")
           if model.keyboardEnabled {
-            Text("如果出现的不是 TinyPY，按住地球键选「TinyPY 拼音」。")
+            Text("如果出现的不是 TinyPY，请按住地球键，选「TinyPY 拼音」。")
               .font(.footnote)
               .foregroundStyle(.secondary)
           }
@@ -250,7 +250,7 @@ struct TinyPYHomeView: View {
       Button("全部恢复", role: .destructive) { model.restore(restoreAllSnapshot) }
         .accessibilityIdentifier("TinyPYHome-ConfirmRestoreAll")
     } message: {
-      Text("这会取消对当前列表中所有词的屏蔽。")
+      Text("当前列表里的词都会恢复，之后会重新出现在候选中。")
     }
     .alert("未能保存，请重试。", isPresented: $model.showingWriteError) {
       Button("好", role: .cancel) {}
@@ -277,7 +277,7 @@ struct TinyPYHomeView: View {
         complete: model.fullAccess,
         identifier: "TinyPYHome-FullAccessStep")
       if model.fullAccess == false {
-        Text("关闭后仍可打字；首页的释义开关、工具栏开关和已删除的词需要完全访问。")
+        Text("关闭完全访问后仍能打字；但首页的释义、工具栏和已删除词功能需要完全访问。")
           .font(.footnote)
           .foregroundStyle(.secondary)
         Text("学习记录按完全访问状态分别保留；切换时保留数据量较大的记录，大小相同时保留修改较新的记录。")
@@ -330,39 +330,44 @@ struct TinyPYHomeView: View {
         Text("此安装无法与键盘共享数据。")
           .foregroundStyle(.secondary)
           .accessibilityIdentifier("TinyPYHome-SharedDataUnavailable")
-      } else if model.deletedPhrases.isEmpty {
-        Text("还没有删除过词。在候选词上长按可以删词。")
-          .foregroundStyle(.secondary)
-          .accessibilityIdentifier("TinyPYHome-DeletedEmpty")
       } else {
-        ForEach(model.deletedPhrases) { phrase in
-          HStack {
-            VStack(alignment: .leading, spacing: 2) {
-              Text(phrase.word)
-              Text(phrase.code).font(.footnote).foregroundStyle(.secondary)
-              if model.isRestorePending(phrase) {
-                Text("待恢复").font(.footnote).foregroundStyle(.secondary)
-              }
-            }
-            Spacer()
-            Button(model.isRestorePending(phrase) ? "待恢复" : "恢复") {
-              model.restore([phrase])
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("恢复\(phrase.word)，\(phrase.code)")
-            .accessibilityIdentifier("TinyPYHome-Restore-\(phrase.code)-\(phrase.word)")
-          }
-        }
-        Button(model.restorePending ? "待恢复" : "全部恢复", role: .destructive) {
-          restoreAllSnapshot = model.deletedPhrases
-          showingRestoreAll = true
-        }
-        .accessibilityIdentifier("TinyPYHome-RestoreAll")
-        if model.restorePending {
-          Text("恢复会在下次使用 TinyPY 打字时生效。")
-            .font(.footnote)
+        Text("在键盘上恢复：逐字打两遍，如 `ping` 选「苹」、`guo` 选「果」，再来一遍。每个字在上一个字后 8 秒内选好。")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+        if model.deletedPhrases.isEmpty {
+          Text("还没有删过词。长按候选词就能删除它。")
             .foregroundStyle(.secondary)
-            .accessibilityIdentifier("TinyPYHome-RestorePending")
+            .accessibilityIdentifier("TinyPYHome-DeletedEmpty")
+        } else {
+          ForEach(model.deletedPhrases) { phrase in
+            HStack {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(phrase.word)
+                Text(phrase.code).font(.footnote).foregroundStyle(.secondary)
+                if model.isRestorePending(phrase) {
+                  Text("待恢复").font(.footnote).foregroundStyle(.secondary)
+                }
+              }
+              Spacer()
+              Button(model.isRestorePending(phrase) ? "待恢复" : "恢复") {
+                model.restore([phrase])
+              }
+              .buttonStyle(.borderless)
+              .accessibilityLabel("恢复\(phrase.word)，\(phrase.code)")
+              .accessibilityIdentifier("TinyPYHome-Restore-\(phrase.code)-\(phrase.word)")
+            }
+          }
+          Button(model.restorePending ? "待恢复" : "全部恢复", role: .destructive) {
+            restoreAllSnapshot = model.deletedPhrases
+            showingRestoreAll = true
+          }
+          .accessibilityIdentifier("TinyPYHome-RestoreAll")
+          if model.restorePending {
+            Text("恢复会在你下次用 TinyPY 打字时生效。")
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+              .accessibilityIdentifier("TinyPYHome-RestorePending")
+          }
         }
       }
     }
