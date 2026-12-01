@@ -9,7 +9,7 @@
       <array>
         <dict>
           <key>kind</key><string>software-package</string>
-          <key>url</key><string>{{IPA_URL}}</string>
+          <key>url</key><string>{{SIGNED_IPA_URL}}</string>
         </dict>
       </array>
       <key>metadata</key>
