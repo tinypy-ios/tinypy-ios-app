@@ -2,7 +2,7 @@
 """Assemble the TinyPY config pack for an iOS RIME keyboard (仓输入法 / Hamster).
 
 Inputs:
-    --win       TinyPY-Windows-2.0.4.zip -> rime-ice/ (Windows path)
+    --win       TinyPY-Windows-2.1.4.zip -> rime-ice/ (Windows path)
     --rime-ice  checked-out rime-ice tree (Linux/CI path)
     --src       source root containing rime-config/, or rime-config/ itself
 Output:
@@ -11,7 +11,7 @@ Output:
 
 Differences from the Windows layout:
     - weasel.custom.yaml (Windows candidate-window look) is left out
-    - data/english_gloss.tsv is replaced by data/english_gloss.bkt (bucketed, read on demand)
+    - the Chinese->English and English->Chinese tables are combined into data/english_gloss.bkt
     - lua/english_hints.lua is the low-memory version from ../lua/
 """
 from __future__ import annotations
@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import runpy
 import shutil
 import subprocess
 import zipfile
@@ -62,7 +63,10 @@ def copy_zip(src: Path, root: Path) -> int:
             if info.is_dir() or not info.filename.startswith("rime-ice/"):
                 continue
             rel = info.filename[len("rime-ice/"):]
-            if not rel or rel in SKIP_ICE or rel.startswith(".github/") or Path(rel).name == "weasel.custom.yaml":
+            if (not rel or rel in SKIP_ICE or rel.startswith((".github/", "opencc/tinypy_gloss."))
+                    or rel == "opencc/tinypy_gloss_seg.txt"
+                    or Path(rel).name in {"weasel.custom.yaml", "user_english_gloss.tsv",
+                                          "english_gloss.tsv", "en_to_zh_gloss.tsv"}):
                 continue
             dst = root / rel
             if target_root not in dst.resolve().parents:
@@ -81,12 +85,15 @@ def main() -> int:
     source.add_argument("--rime-ice", type=Path, help="checked-out rime-ice directory")
     ap.add_argument("--src", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
-    ap.add_argument("--version", default="2.0.4")
+    ap.add_argument("--version", default="2.1.4")
     ap.add_argument("--gloss-max-len", type=int, default=36)
     a = ap.parse_args()
 
     name = f"TinyPY-iOS-{a.version}"
-    root = a.out / name
+    output = a.out.resolve()
+    root = output / name
+    if root.resolve().parent != output or root.name != name:
+        ap.error("version must form a single directory name within --out")
     if root.exists():
         shutil.rmtree(root)
     root.mkdir(parents=True)
@@ -96,6 +103,10 @@ def main() -> int:
     cfg = a.src / "rime-config" if (a.src / "rime-config").is_dir() else a.src
     if not (cfg / "custom" / "default.custom.yaml").is_file():
         raise SystemExit(f"rime-config not found under {a.src}")
+    clean_staged_dicts = runpy.run_path(str(cfg / "tools" / "clean_cn_dicts.py"))["clean_staged_dicts"]
+    clean_stats = clean_staged_dicts(
+        root / "cn_dicts", cfg / "data" / "typo_banlist.txt", cfg / "data" / "typo_corrector.tsv"
+    )
     # 2. shared custom config (no weasel.custom.yaml)
     for f in ("default.custom.yaml", "rime_ice.custom.yaml", "personal_symbols.txt"):
         shutil.copy2(cfg / "custom" / f, root / f)
@@ -107,7 +118,11 @@ def main() -> int:
         shutil.copy2(f, root / "lua" / f.name)
     # 4. gloss table as buckets
     (root / "data").mkdir(exist_ok=True)
-    stats = build_gloss_buckets.build(cfg / "data" / "english_gloss.tsv", root / "data" / "english_gloss.bkt")
+    stats = build_gloss_buckets.build(
+        cfg / "data" / "english_gloss.tsv",
+        root / "data" / "english_gloss.bkt",
+        en_to_zh=cfg / "data" / "en_to_zh_gloss.tsv",
+    )
 
     # 4b. Keep the full Android-selected sense in Lua; Swift shortens only the
     # collapsed candidate strip at display time.
@@ -142,6 +157,7 @@ def main() -> int:
         "pack": str(zpath), "zip_bytes": zpath.stat().st_size, "sha256": sha,
         "files": len(files), "unpacked_bytes": sum(p.stat().st_size for p in files),
         "rime_ice_files": n_ice, "converted_to_lf": n_lf, "gloss_max_len": a.gloss_max_len, "gloss": stats,
+        "dict_clean": clean_stats,
     }, ensure_ascii=False, indent=1))
     return 0
 

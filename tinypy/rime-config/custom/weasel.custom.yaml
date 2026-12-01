@@ -21,7 +21,7 @@ patch:
     hover_type: none
     paging_on_scroll: true
     enhanced_position: true
-    display_tray_icon: true
+    display_tray_icon: false
     layout:
       align_type: center
       corner_radius: 8

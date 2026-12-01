@@ -2,21 +2,28 @@
 """Compare iOS's formatted glosses with Android's mobile formatter."""
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from lupa import lua54
 
 
 ASCII_SPACE = re.compile(r"[ \t\r\n\f\v]+")
+POS = re.compile(r"\b(n|v|vt|vi|adj|adv|prep|conj|pron|num|art|int|aux|abbr|phr|idiom|part|cl|det)\.")
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def android_shell(raw: str) -> str:
     # compactMobileGloss in apply-tinypy-android.py; Kotlin's \s does not match U+00A0.
     raw = raw.strip()
-    if not raw:
-        return ""
+    has_cjk = any("\u4e00" <= char <= "\u9fff" for char in raw)
+    if has_cjk and "(" in raw and " / " not in raw and not POS.search(raw):
+        return raw
     parts = [
         ASCII_SPACE.sub(" ", re.sub(r"[ \t\r\n\f\v]*\([^)]*\)", "", part)).strip()
         for part in raw.split(" / ")
@@ -26,7 +33,7 @@ def android_shell(raw: str) -> str:
         return raw
     if len(parts) >= 2:
         dual = f"{parts[0]} / {parts[1]}"
-        if len(dual) <= 14:
+        if len(dual.encode("utf-16-le")) // 2 <= (9 if has_cjk else 14):
             return dual
     return parts[0]
 
@@ -44,7 +51,7 @@ def main() -> int:
     _, module = load_module(lua_file, False)
     original_path = lua_file.parents[1] / "rime-config" / "lua" / "english_hints.lua"
     _, android_lua = load_module(original_path, True)
-    formatter = module._format_gloss
+    formatter = module._compact_gloss
     rows = 0
     formatted = 0
     differences = 0
@@ -64,7 +71,7 @@ def main() -> int:
             for show_pos, raw in ((True, with_pos), (False, plain)):
                 if not raw:
                     continue
-                ours = formatter(raw, 36)
+                ours = android_shell(formatter(raw, 36, False))
                 android = android_shell(android_lua._compact_gloss(raw, 36))
                 formatted += 1
                 if ours != android:
@@ -75,10 +82,10 @@ def main() -> int:
                     named[word] = (ours, android)
 
     expected = {
-        "平菇": "oyster mushroom",
-        "枰": "chess-like game",
-        "司马辽太郎": "SHIBA Ryotarō, Japanese author of…",
-        "哈季奇": "Goran Hadžić, Croatian Serb…",
+        "平菇": "n. oyster mushroom",
+        "枰": "n. chessboard",
+        "司马辽太郎": "n. Shiba Ryotaro",
+        "哈季奇": "n. Goran Hadžić",
     }
     for word, value in expected.items():
         actual = named.get(word)
@@ -97,6 +104,39 @@ def main() -> int:
             f" android={android.encode('unicode_escape').decode()}"
         )
     return 1 if differences else 0
+
+
+def test_chinese_gloss_cap():
+    _, module = load_module(ROOT / "tinypy/lua/english_hints.lua", False)
+    table = ROOT / "tinypy/rime-config/data/en_to_zh_gloss.tsv"
+    for row in table.read_text(encoding="utf-8").splitlines()[1:]:
+        word, with_pos, plain = row.split("\t")
+        for gloss in (with_pos, plain):
+            actual = module._compact_gloss(gloss, 36, True)
+            assert len(actual) <= 18 and "\ufffd" not in actual, (word, actual)
+    assert module._compact_gloss("学" * 16 + "，术" * 8, 36, True) == "学" * 16 + "…"
+
+
+def test_swift_collapsed_formatter(tmp_path):
+    swift = shutil.which("swift")
+    if not swift:
+        pytest.skip("Swift interpreter unavailable")
+    source = (ROOT / "uipanel/Candidate.swift").read_text(encoding="utf-8")
+    prefix = "private let candidatePartOfSpeechPattern"
+    formatter = prefix + source.split(prefix, 1)[1].split("struct CandidateAction", 1)[0]
+    script = tmp_path / "Formatter.swift"
+    cases = [
+        "int. 你好", "你好", "奢侈(chǐ)品", "代金券(quàn)", "n. 嗨 / 喂",
+        "n. 你好 / 再见", "adj. good / v. like", "a (detail) / b", "n.", "",
+    ]
+    script.write_text(
+        "import Foundation\n" + formatter
+        + "let inputs = " + json.dumps(cases, ensure_ascii=False) + "\n"
+        + "for input in inputs { print(compactMobileGloss(input)) }\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run([swift, str(script)], capture_output=True, encoding="utf-8", check=True)
+    assert result.stdout.splitlines() == [android_shell(raw) for raw in cases]
 
 
 if __name__ == "__main__":

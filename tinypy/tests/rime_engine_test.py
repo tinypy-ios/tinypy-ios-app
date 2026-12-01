@@ -90,7 +90,7 @@ class Engine:
         t.user_data_dir = d
         t.distribution_name = b"TinyPY-test"
         t.distribution_code_name = b"tinypy-test"
-        t.distribution_version = b"2.0.4"
+        t.distribution_version = b"2.1.4"
         t.app_name = b"rime.tinypy-test"
         t.min_log_level = 1
         t.log_dir = str(log_dir).encode("utf-8")
@@ -168,8 +168,29 @@ def main() -> int:
     e.option("hide_english_hints", False)
     c = e.type("pingguo")
     mem_gloss = private_mb()
-    first = dict(c)
-    check("pingguo -> 苹果 with 'apple'", "苹果" in first and "apple" in first.get("苹果", "").lower(), str(c[:3]))
+    check("pingguo -> 苹果 with 'apple'", c[:1] == [("苹果", "n. apple")], str(c[:3]))
+
+    for pinyin, expected in (("sheshipin", ("奢侈品", "奢侈(chǐ)品")),
+                             ("daijinjuan", ("代金券", "代金券(quàn)"))):
+        candidates = e.type(pinyin)
+        check(f"{pinyin} -> {expected[0]} with correction", candidates[:1] == [expected], str(candidates))
+
+    for hide_hints, hide_pos, expected in ((False, False, "int. 你好"),
+                                          (False, True, "你好"), (True, False, "")):
+        e.option("hide_english_hints", hide_hints)
+        e.option("hide_english_pos", hide_pos)
+        candidates = e.type("hello")
+        check(f"hello; hide hints={hide_hints}, hide POS={hide_pos}",
+              ("hello", expected) in candidates, str(candidates))
+    candidates = e.type("sheshipin")
+    check("corrector reminder survives hidden hints",
+          candidates[:1] == [("奢侈品", "奢侈(chǐ)品")], str(candidates))
+    e.option("hide_english_hints", False)
+
+    for pinyin, expected in (("shechipin", "奢侈品"), ("daijinquan", "代金券")):
+        candidates = e.type(pinyin)
+        check(f"{pinyin} ranks {expected} first", bool(candidates) and candidates[0][0] == expected,
+              str(candidates))
 
     c = e.type("diannao")
     check("diannao -> 电脑 with 'computer'", "computer" in dict(c).get("电脑", "").lower(), str(c[:3]))
@@ -259,10 +280,18 @@ def main() -> int:
     def spell_out():
         e.clear()
         return pick("ping", "苹") and pick("guo", "果")
-    ok1 = spell_out(); e.commit()
-    ok2 = spell_out(); e.commit()
-    back = [t for t, _ in e.type("pingguo")]
-    check("phrase returns after being spelled out twice", ok1 and ok2 and target in back, f"spelled={ok1},{ok2} {back}")
+    e.type("pingguo")
+    e.keys("{Control+Shift+Delete}")
+    ok1 = spell_out()
+    first_commit = e.commit()
+    still_hidden = target not in dict(e.type("pingguo"))
+    ok2 = spell_out()
+    second_commit = e.commit()
+    back = e.type("pingguo")
+    check("phrase returns only after being spelled out twice",
+          ok1 and ok2 and first_commit == second_commit == target and still_hidden
+          and (target, "n. apple") in back,
+          f"commits={first_commit!r},{second_commit!r}; hidden after first={still_hidden}; {back}")
 
     # 8. Control+Alt+N deletes the Nth candidate on the page (touch keyboards)
     c = [t for t, _ in e.type("shijian")]

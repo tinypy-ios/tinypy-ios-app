@@ -202,7 +202,7 @@ local function bucket_lookup(k)
     local hit = cache.hot[k]
     if hit ~= nil then
         if hit == false then return nil, nil end
-        return hit[1], hit[2]
+        return hit[1] or nil, hit[2] or nil
     end
     local wp, pl
     local b = bucket_of(k, cache.buckets)
@@ -243,6 +243,15 @@ local function bucket_lookup(k)
     return wp, pl
 end
 
+local function release_cache()
+    if not cache.loaded then return end
+    close_buckets()
+    cache.offsets, cache.path = nil, nil
+    cache.with_pos, cache.plain, cache.hot = {}, {}, {}
+    cache.buckets, cache.hot_n = 0, 0
+    cache.bucketed, cache.loaded = false, false
+end
+
 -- 统一查词入口：语义与原版 `show_pos and with_pos[k] or plain[k]` 相同
 local function gloss_for(k, show_pos)
     if cache.bucketed then
@@ -250,6 +259,16 @@ local function gloss_for(k, show_pos)
         return (show_pos and wp) or pl or nil
     end
     return show_pos and cache.with_pos[k] or cache.plain[k]
+end
+
+local function lookup_en(word, show_pos)
+    if not cache.bucketed then return nil end
+    local with_pos, plain = bucket_lookup("en|" .. word)
+    local lower = word:lower()
+    if not (with_pos or plain) and lower ~= word then
+        with_pos, plain = bucket_lookup("en|" .. lower)
+    end
+    return (show_pos and with_pos) or plain
 end
 
 local function ensure_loaded(env)
@@ -324,8 +343,26 @@ local function apply_context_disambiguation(word, reading, gloss, show_pos, comm
     return gloss
 end
 
-local function compact_gloss(gloss, max_len)
-    if not gloss or gloss == "" or not max_len or max_len <= 0 or #gloss <= max_len then
+local function is_pure_english_word(text)
+    return #text >= 2 and #text <= 32 and text:match("^[A-Za-z][A-Za-z0-9._+-]*$") ~= nil
+end
+
+local function has_two_typed_letters(cand, ctx)
+    local pre = ctx and ctx.input
+    if pre and cand.start and cand._end then
+        pre = pre:sub(cand.start + 1, cand._end)
+    elseif not pre then
+        pre = cand.preedit or ""
+    end
+    return pre:match("[A-Za-z].*[A-Za-z]") ~= nil
+end
+
+local function compact_gloss(gloss, max_len, is_zh_gloss)
+    if not gloss or gloss == "" or not max_len or max_len <= 0 then
+        return gloss
+    end
+    local limit = is_zh_gloss and math.min(max_len, 18) or max_len
+    if utf8_char_count(gloss) <= limit then
         return gloss
     end
     local cleaned_parts = {}
@@ -337,58 +374,31 @@ local function compact_gloss(gloss, max_len)
         end
     end
     local s = (#cleaned_parts > 0) and table.concat(cleaned_parts, " / ") or gloss
-    if #s <= max_len then
+    if utf8_char_count(s) <= limit then
         return s
     end
-    if #cleaned_parts > 1 and #cleaned_parts[1] <= max_len then
+    if #cleaned_parts > 1 and utf8_char_count(cleaned_parts[1]) <= limit then
         return cleaned_parts[1]
     end
-    local limit = max_len - 1
-    local end_pos = 0
     local pos = 1
-    while pos <= #s do
-        local b = string.byte(s, pos)
-        local width = 1
-        if b >= 0xF0 then
-            width = 4
-        elseif b >= 0xE0 then
-            width = 3
-        elseif b >= 0xC0 then
-            width = 2
+    for _ = 1, limit - 1 do
+        local byte = string.byte(s, pos)
+        pos = pos + (byte < 0x80 and 1 or byte < 0xE0 and 2 or byte < 0xF0 and 3 or 4)
+    end
+    local cut = s:sub(1, pos - 1)
+    if not is_zh_gloss then
+        local space_pos = cut:match("^.*()%s")
+        if space_pos and space_pos >= math.floor(#cut * 0.5) then
+            cut = cut:sub(1, space_pos - 1)
         end
-        if pos + width - 1 > limit then break end
-        end_pos = pos + width - 1
-        pos = pos + width
     end
-    local cut = s:sub(1, end_pos)
-    local space_pos = cut:match("^.*()%s")
-    if space_pos and space_pos >= math.floor(max_len * 0.5) then
-        cut = cut:sub(1, space_pos - 1)
+    while true do
+        cut = cut:gsub("[%s/,;:]+$", "")
+        local last = cut:sub(-3)
+        if last ~= "，" and last ~= "；" and last ~= "、" then break end
+        cut = cut:sub(1, -4)
     end
-    cut = cut:gsub("[%s/,;:]+$", "")
     return cut .. "…"
-end
-
-local function compact_mobile_gloss(raw)
-    if not raw or raw == "" then return raw end
-    local parts = {}
-    for part in (raw .. " / "):gmatch("(.-) / ") do
-        local p = part:gsub("\194\160", " "):gsub("%s*%([^)]*%)", ""):gsub("%s+", " ")
-            :gsub("^%s+", ""):gsub("%s+$", "")
-        if p ~= "" and not p:match("^[a-z]+%.$") then
-            table.insert(parts, p)
-        end
-    end
-    if #parts == 0 then return raw end
-    if #parts >= 2 then
-        local dual = parts[1] .. " / " .. parts[2]
-        if utf8_char_count(dual) <= 14 then return dual end
-    end
-    return parts[1]
-end
-
-local function format_gloss(gloss, max_len)
-    return compact_mobile_gloss(compact_gloss(gloss, max_len))
 end
 
 function M.init(env)
@@ -396,6 +406,7 @@ function M.init(env)
     env.delimiter = " "
     env.strict_full_pinyin = false
     env.strict_single_char_full_pinyin = true
+    env.enable_en_to_zh = true
     env.max_len = 36
     env.data_path = nil
     if config then
@@ -415,6 +426,8 @@ function M.init(env)
         if ml and ml > 0 then
             env.max_len = ml
         end
+        local en_to_zh = config:get_bool("english_hints/enable_en_to_zh")
+        if en_to_zh ~= nil then env.enable_en_to_zh = en_to_zh end
         local custom_path = config:get_string("english_hints/data_path")
         if custom_path and custom_path ~= "" then
             env.data_path = custom_path
@@ -535,6 +548,8 @@ function M.func(input, env)
     end
     if enabled then
         ensure_loaded(env)
+    else
+        release_cache()
     end
 
     for cand in input:iter() do
@@ -561,12 +576,21 @@ function M.func(input, env)
                         local g = gloss_for(k, show_pos)
                         if g and g ~= "" then
                             g = apply_context_disambiguation(text, reading, g, show_pos, committed)
-                            new_comment = format_gloss(g, env.max_len)
+                            new_comment = compact_gloss(g, env.max_len, false)
                         end
                     end
                 end
             end
             genuine.comment = new_comment
+        elseif enabled and env.enable_en_to_zh and cache.loaded and comment == "" then
+            local text = cand.text or ""
+            if is_pure_english_word(text) and has_two_typed_letters(cand, ctx) then
+                local gloss = lookup_en(text, show_pos)
+                if gloss then
+                    local genuine = cand.get_genuine and cand:get_genuine() or cand
+                    genuine.comment = compact_gloss(gloss, env.max_len, true)
+                end
+            end
         end
         yield(cand)
     end
@@ -580,13 +604,12 @@ M._apply_restore_requests = apply_restore_requests
 M._utf8_char_count = utf8_char_count
 M._ensure_loaded = ensure_loaded
 M._gloss_for = gloss_for
+M._lookup_en = lookup_en
 M._compact_gloss = compact_gloss
-M._format_gloss = format_gloss
 M._bucket_of = bucket_of
 
 function M.fini(env)
-    -- 释放文件句柄；下次使用时按需重新打开
-    close_buckets()
+    release_cache()
 end
 
 return M
