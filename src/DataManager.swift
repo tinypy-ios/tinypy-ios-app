@@ -16,6 +16,24 @@ private let backupArchive = BackupArchive(
   databasesDirectory: clipboardDatabases,
   clipboardStore: clipboardStore)
 
+private func withDataManagerLock<T>(_ body: @escaping () throws -> T) throws -> T {
+  var coordinationError: NSError?
+  var result: Result<T, Error>?
+  let coordinator = NSFileCoordinator(filePresenter: nil)
+  coordinator.coordinate(
+    writingItemAt: appGroup,
+    options: [],
+    error: &coordinationError
+  ) { _ in
+    result = Result { try body() }
+  }
+  if let coordinationError {
+    throw coordinationError
+  }
+  guard let result else { throw CocoaError(.fileReadUnknown) }
+  return try result.get()
+}
+
 private func archiveFileName(_ date: Date) -> String {
   let formatter = ISO8601DateFormatter()
   formatter.formatOptions = [.withInternetDateTime]
@@ -69,7 +87,9 @@ struct DataManagerView: View {
     exporting = true
     exportTask = Task.detached(priority: .userInitiated) {
       do {
-        try backupArchive.export(to: url, date: date)
+        try withDataManagerLock {
+          try backupArchive.export(to: url, date: date)
+        }
         guard !Task.isCancelled else {
           try? FileManager.default.removeItem(at: url)
           return
@@ -99,7 +119,9 @@ struct DataManagerView: View {
     importing = true
     importTask = Task.detached(priority: .userInitiated) {
       do {
-        try importArchive(from: url, source: source)
+        try withDataManagerLock {
+          try importArchive(from: url, source: source)
+        }
         try Task.checkCancellation()
         await MainActor.run {
           importing = false
