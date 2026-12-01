@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   format:
-    runs-on: xcode-27
+    runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || vars.MAC_RUNNER || 'xcode-27' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
