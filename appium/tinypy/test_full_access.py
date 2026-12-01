@@ -1,0 +1,475 @@
+import json
+import time
+from contextlib import suppress
+from pathlib import Path
+
+import pytest
+from appium.webdriver.common.appiumby import AppiumBy
+from appium.webdriver.webdriver import WebDriver
+from selenium.common.exceptions import (
+    StaleElementReferenceException,
+    TimeoutException,
+    WebDriverException,
+)
+
+from tinypy import test_typing as typing
+from tinypy.simulator import Simulator
+
+artifacts = typing.artifacts
+session = typing.session
+
+FULL_ACCESS_ID = "TinyPYHome-FullAccessStep"
+FULL_ACCESS_SWITCH = 'type == "XCUIElementTypeSwitch" AND label == "Allow Full Access"'
+HAN_WORD = chr(0x6C49) + chr(0x8BED)
+HAN_PINYIN = "hanyu"
+APPLE_RECOVERY = chr(0x82F9) + chr(0x679C)
+APPLE_SINGLE = (chr(0x82F9), chr(0x679C))
+
+
+def save_lifecycle(folder: Path, records: list[dict]) -> None:
+    (folder / "lifecycle.json").write_text(
+        json.dumps({"assertions": records}, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def assertion(folder: Path, records: list[dict], name: str, action) -> object:
+    try:
+        detail = action()
+    except Exception as error:
+        records.append(
+            {
+                "name": name,
+                "passed": False,
+                "error": f"{type(error).__name__}: {error}",
+            }
+        )
+        save_lifecycle(folder, records)
+        raise
+    records.append({"name": name, "passed": True, "detail": detail})
+    save_lifecycle(folder, records)
+    return detail
+
+
+def active_switch(driver: WebDriver, on: bool | None = None):
+    predicate = FULL_ACCESS_SWITCH
+    if on is True:
+        predicate += ' AND value == "1"'
+    if on is False:
+        predicate += ' AND value != "1"'
+    return next(
+        iter(typing.visible(driver, AppiumBy.IOS_PREDICATE, predicate)),
+        None,
+    )
+
+
+def accept_access_confirmation(driver: WebDriver) -> bool:
+    try:
+        typing.element(driver, "Allow", seconds=8).click()
+        return True
+    except (TimeoutException, StaleElementReferenceException):
+        pass
+    try:
+        driver.execute_script(
+            "mobile: alert", {"action": "accept", "buttonLabel": "Allow"}
+        )
+        return True
+    except WebDriverException:
+        return False
+
+
+def open_tinypy_settings(driver: WebDriver):
+    driver.activate_app(typing.SETTINGS)
+    driver.update_settings({"defaultActiveApplication": typing.SETTINGS})
+    switch = active_switch(driver)
+    if switch is not None:
+        return switch
+    with suppress(WebDriverException):
+        driver.back()
+        time.sleep(1)
+    switch = active_switch(driver)
+    if switch is not None:
+        return switch
+    typing.press(lambda: typing.settings_row(driver, "General"))
+    typing.press(lambda: typing.settings_row(driver, "Keyboard"))
+    typing.press(lambda: typing.settings_cell(driver, "KEYBOARDS", "Keyboards"))
+    typing.press(lambda: typing.keyboard_setting(driver))
+    return typing.wait(driver, 15).until(
+        lambda _: active_switch(driver),
+        message="Missing Allow Full Access switch for TinyPY",
+    )
+
+
+def set_full_access(driver: WebDriver, on: bool) -> dict:
+    switch = open_tinypy_settings(driver)
+    was_on = switch.get_attribute("value") == "1"
+    if was_on == on:
+        return {"changed": False, "on": was_on}
+    for attempt in range(4):
+        current = active_switch(driver) or switch
+        rect = current.rect
+        typing.tap_points(
+            driver,
+            [
+                (
+                    round(rect["x"] + rect["width"] - 30),
+                    round(rect["y"] + rect["height"] / 2),
+                )
+            ],
+        )
+        typing.dump_step(driver, f"lifecycle-switch-{on}-{attempt + 1}")
+        accepted = accept_access_confirmation(driver) if on else False
+        try:
+            typing.wait(driver, 30 if accepted else 10).until(
+                lambda _: active_switch(driver, on),
+                message=f"Allow Full Access did not turn {'on' if on else 'off'}",
+            )
+            return {"changed": True, "on": on, "confirmation": accepted}
+        except TimeoutException:
+            if attempt == 3:
+                raise
+            time.sleep(2)
+    raise AssertionError(f"Could not switch Allow Full Access to {on}")
+
+
+def home_access_state(
+    driver: WebDriver,
+    simulator: Simulator,
+    expected: bool,
+) -> dict:
+    driver.activate_app(simulator.bundle_id)
+    driver.update_settings({"defaultActiveApplication": simulator.bundle_id})
+    title = (
+        "".join(map(chr, (0x5B8C, 0x5168, 0x8BBF, 0x95EE, 0x5DF2, 0x5F00, 0x542F)))
+        if expected
+        else "".join(map(chr, (0x5B8C, 0x5168, 0x8BBF, 0x95EE, 0x672A, 0x5F00, 0x542F)))
+    )
+    value = (
+        "".join(map(chr, (0x5DF2, 0x5B8C, 0x6210)))
+        if expected
+        else "".join(map(chr, (0x672A, 0x542F, 0x7528)))
+    )
+
+    def read_state(_):
+        matches = typing.by_id(driver, FULL_ACCESS_ID)
+        if not matches:
+            return False
+        item = matches[0]
+        label = item.get_attribute("label") or ""
+        current_value = item.get_attribute("value") or ""
+        if title in label and current_value == value:
+            return {"label": label, "value": current_value}
+        return False
+
+    return typing.wait(driver, 30).until(
+        read_state,
+        message=f"Home screen did not report Full Access {expected}",
+    )
+
+
+def keyboard_pid(driver: WebDriver, simulator: Simulator) -> int:
+    def find(_):
+        with suppress(AssertionError):
+            return simulator.keyboard_pid()
+        return False
+
+    return typing.wait(driver, 30).until(
+        find,
+        message="TinyPY keyboard process was not visible",
+    )
+
+
+def type_pinyin(
+    driver: WebDriver,
+    centers: dict[str, tuple[int, int]],
+    text: str,
+) -> None:
+    typing.tap_points(
+        driver,
+        [centers[letter] for letter in text],
+        hold=typing.TAP_PROFILES[0][1],
+        gap=typing.TAP_PROFILES[0][2],
+    )
+
+
+def expect_hidden(driver: WebDriver, text: str) -> None:
+    typing.first_candidate(driver)
+    typing.tap(typing.element(driver, typing.EXPAND))
+    typing.element(driver, typing.NEXT_PAGE)
+    typing.wait(driver).until(
+        lambda _: (
+            typing.is_composing(driver)
+            and bool(typing.by_id(driver, f"{typing.CANDIDATE_PREFIX}0"))
+            and typing.candidate(driver, text) is None
+        ),
+        message=f"{text!r} is still on the visible candidate page",
+    )
+    for _ in range(60):
+        if not typing.advance_candidate_page(driver):
+            break
+        assert typing.candidate(driver, text) is None, (
+            f"{text!r} resurfaced on a later page"
+        )
+    else:
+        pytest.fail("Candidate scan exceeded 60 page advances without reaching the end")
+    typing.tap(typing.element(driver, typing.EXPAND))
+    typing.element(driver, f"{typing.KEY_PREFIX}p")
+
+
+def recover_apple(
+    driver: WebDriver,
+    centers: dict[str, tuple[int, int]],
+    folder: Path,
+) -> dict:
+    committed = ""
+    first_page: dict[str, bool] = {}
+    for pinyin, character in zip(("ping", "guo"), APPLE_SINGLE):
+        type_pinyin(driver, centers, pinyin)
+        typing.first_candidate(driver)
+        first_page[character] = typing.labelled_candidate(driver, character) is not None
+        typing.clear_composition(driver, committed)
+
+    pairs = []
+    for pair in (1, 2):
+        stamps = []
+        modes = []
+        for pinyin, character in zip(("ping", "guo"), APPLE_SINGLE):
+            type_pinyin(driver, centers, pinyin)
+            match = None
+            if first_page[character]:
+                with suppress(TimeoutException):
+                    match = typing.wait(driver, 4).until(
+                        lambda _, wanted=character: typing.labelled_candidate(
+                            driver, wanted
+                        )
+                    )
+            if match is None:
+                typing.pick_from_pages(driver, character)
+                modes.append("search")
+            else:
+                typing.tap_points(
+                    driver,
+                    [typing.center(match)],
+                    hold=typing.TAP_PROFILES[0][1],
+                    gap=typing.TAP_PROFILES[0][2],
+                )
+                modes.append("labelled-first-page")
+            stamps.append(time.monotonic())
+            committed += character
+        gap = stamps[1] - stamps[0]
+        assert gap <= typing.RECOVERY_WINDOW_SEC, (
+            f"Recovery pair {pair} exceeded the "
+            f"{typing.RECOVERY_WINDOW_SEC}s window: {gap:.1f}s ({modes})"
+        )
+        typing.expect_commit(driver, committed)
+        pairs.append(
+            {
+                "pair": pair,
+                "gap_seconds": round(gap, 1),
+                "within_window": True,
+                "recovered_after": pair == 2,
+                "tap_mode": modes,
+            }
+        )
+        (folder / "recovery-lifecycle.json").write_text(
+            json.dumps(pairs, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        type_pinyin(driver, centers, typing.APPLE_PINYIN)
+        if pair == 1:
+            typing.expect_hidden_apple(driver, all_pages=True)
+            typing.clear_composition(driver, committed)
+        else:
+            typing.first_candidate(driver)
+            apple = typing.wait(driver, 8).until(
+                lambda _: typing.candidate(driver, typing.APPLE),
+                message=f"Expected {typing.APPLE!r} after two recovery pairs",
+            )
+    return {"pairs": pairs, "candidate": apple.get_attribute("label")}
+
+
+def test_full_access_lifecycle(
+    session: tuple[Simulator, WebDriver], artifacts: Path
+) -> None:
+    simulator, driver = session
+    folder = artifacts
+    records: list[dict] = [
+        {
+            "name": "environment",
+            "simulator_udid": simulator.udid,
+            "runtime": simulator.runtime,
+            "keyboard_bundle_id": simulator.extension_id,
+        }
+    ]
+    save_lifecycle(folder, records)
+
+    typing.enable_keyboard(driver)
+    state = assertion(
+        folder,
+        records,
+        "1-home-full-access-on",
+        lambda: home_access_state(driver, simulator, True),
+    )
+    typing.screenshot(simulator, folder, "01-home-full-access-on")
+    records.append(
+        {
+            "name": "01-home-full-access-on-screenshot",
+            "file": "01-home-full-access-on.png",
+            "state": state,
+        }
+    )
+    save_lifecycle(folder, records)
+
+    typing.open_editor(driver, simulator)
+    typing.calibrate_keyboard(driver)
+    centers = {
+        letter: typing.center(typing.element(driver, f"{typing.KEY_PREFIX}{letter}"))
+        for letter in set(typing.APPLE_PINYIN + HAN_PINYIN)
+    }
+    type_pinyin(driver, centers, typing.APPLE_PINYIN)
+    apple = typing.wait(driver, 60).until(
+        lambda _: typing.candidate(driver, typing.APPLE),
+        message=f"Missing {typing.APPLE!r} for {typing.APPLE_PINYIN}",
+    )
+    hold_x, hold_y = typing.center(apple)
+    driver.execute_script(
+        "mobile: touchAndHold", {"x": hold_x, "y": hold_y, "duration": 0.9}
+    )
+    typing.tap(typing.element(driver, typing.DELETE_WORD_ID))
+    assertion(
+        folder,
+        records,
+        "2-apple-hidden-with-full-access-on",
+        lambda: typing.expect_hidden_apple(driver, all_pages=True),
+    )
+    typing.clear_composition(driver, "")
+    pid_on = keyboard_pid(driver, simulator)
+    records.append({"name": "2-keyboard-pid-full-access-on", "pid": pid_on})
+    save_lifecycle(folder, records)
+    typing.screenshot(simulator, folder, "02-apple-hidden-full-access-on")
+
+    switch_result = set_full_access(driver, False)
+    records.append({"name": "3-settings-full-access-off", "result": switch_result})
+    save_lifecycle(folder, records)
+    state = assertion(
+        folder,
+        records,
+        "3-home-full-access-off",
+        lambda: home_access_state(driver, simulator, False),
+    )
+    typing.screenshot(simulator, folder, "03-home-full-access-off")
+    records.append(
+        {
+            "name": "03-home-full-access-off-screenshot",
+            "file": "03-home-full-access-off.png",
+            "state": state,
+        }
+    )
+    save_lifecycle(folder, records)
+
+    typing.open_editor(driver, simulator)
+    typing.calibrate_keyboard(driver)
+    centers = {
+        letter: typing.center(typing.element(driver, f"{typing.KEY_PREFIX}{letter}"))
+        for letter in set(typing.APPLE_PINYIN + HAN_PINYIN)
+    }
+    pid_off = keyboard_pid(driver, simulator)
+    records.append(
+        {
+            "name": "3-keyboard-pid-full-access-off",
+            "pid": pid_off,
+            "changed_from_on": pid_off != pid_on,
+        }
+    )
+    save_lifecycle(folder, records)
+
+    type_pinyin(driver, centers, typing.APPLE_PINYIN)
+    assertion(
+        folder,
+        records,
+        "4-apple-still-hidden-with-full-access-off",
+        lambda: typing.expect_hidden_apple(driver, all_pages=True),
+    )
+    typing.clear_composition(driver, "")
+    recovery = assertion(
+        folder,
+        records,
+        "4-apple-recovery-two-timed-pairs",
+        lambda: recover_apple(driver, centers, folder),
+    )
+    apple = typing.candidate(driver, typing.APPLE)
+    typing.tap(apple or typing.element(driver, f"{typing.CANDIDATE_PREFIX}0"))
+    typing.expect_commit(driver, APPLE_RECOVERY * 2 + typing.APPLE)
+    records.append({"name": "4-apple-recovered", "detail": recovery})
+    save_lifecycle(folder, records)
+
+    type_pinyin(driver, centers, HAN_PINYIN)
+    han = typing.wait(driver, 60).until(
+        lambda _: typing.candidate(driver, HAN_WORD),
+        message=f"Missing {HAN_WORD!r} for {HAN_PINYIN}",
+    )
+    hold_x, hold_y = typing.center(han)
+    driver.execute_script(
+        "mobile: touchAndHold", {"x": hold_x, "y": hold_y, "duration": 0.9}
+    )
+    typing.tap(typing.element(driver, typing.DELETE_WORD_ID))
+    assertion(
+        folder,
+        records,
+        "4-hanyu-hidden-with-full-access-off",
+        lambda: expect_hidden(driver, HAN_WORD),
+    )
+    typing.screenshot(simulator, folder, "04-off-recovered-apple-hidden-hanyu")
+
+    switch_result = set_full_access(driver, True)
+    records.append({"name": "5-settings-full-access-on", "result": switch_result})
+    save_lifecycle(folder, records)
+    state = assertion(
+        folder,
+        records,
+        "5-home-full-access-on-again",
+        lambda: home_access_state(driver, simulator, True),
+    )
+    typing.screenshot(simulator, folder, "05-home-full-access-on-again")
+    records.append(
+        {
+            "name": "05-home-full-access-on-again-screenshot",
+            "file": "05-home-full-access-on-again.png",
+            "state": state,
+        }
+    )
+    save_lifecycle(folder, records)
+
+    typing.open_editor(driver, simulator)
+    typing.calibrate_keyboard(driver)
+    centers = {
+        letter: typing.center(typing.element(driver, f"{typing.KEY_PREFIX}{letter}"))
+        for letter in set(typing.APPLE_PINYIN + HAN_PINYIN)
+    }
+    type_pinyin(driver, centers, typing.APPLE_PINYIN)
+    assertion(
+        folder,
+        records,
+        "6-apple-present-after-full-access-returns",
+        lambda: (
+            typing.wait(driver, 30)
+            .until(lambda _: typing.candidate(driver, typing.APPLE))
+            .get_attribute("label")
+        ),
+    )
+    typing.clear_composition(driver, "")
+    type_pinyin(driver, centers, HAN_PINYIN)
+    assertion(
+        folder,
+        records,
+        "6-hanyu-still-hidden-after-full-access-returns",
+        lambda: expect_hidden(driver, HAN_WORD),
+    )
+    typing.screenshot(simulator, folder, "06-final-editor-state")
+    records.append(
+        {
+            "name": "06-final-editor-state-screenshot",
+            "file": "06-final-editor-state.png",
+        }
+    )
+    save_lifecycle(folder, records)
