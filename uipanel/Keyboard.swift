@@ -125,7 +125,8 @@ struct KeyboardView: View {
       ForEach(Array(keys.enumerated()), id: \.offset) { index, key in
         if let type = key["type"] as? String {
           let slotWidth = flexes[index] * unit
-          let narrowEndKey = (hasNarrowEndKeys && (type == "shift" || type == "backspace"))
+          let narrowEndKey =
+            (hasNarrowEndKeys && (type == "shift" || type == "backspace"))
             || (numericPunctuation && (index == 0 || index == keys.count - 1))
           let keyWidth = narrowEndKey ? 1.3 * unit : slotWidth
           let edgeOffset = type == "backspace" ? slotWidth - keyWidth : 0
