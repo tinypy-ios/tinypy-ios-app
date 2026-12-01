@@ -26,6 +26,7 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from appium import webdriver
+from tinypy.lifecycle_helpers import candidate_snapshot
 from tinypy.simulator import (
     DEVICE_NAME,
     Simulator,
@@ -54,6 +55,11 @@ KEYBOARD_NAME = "TinyPY"
 APPLE = "苹果"
 APPLE_PINYIN = "pingguo"
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+TYPING_FEATURE_EXPECTED = {
+    "sheshipin": {"candidate": "奢侈品", "comment_contains": "奢侈(chǐ)品"},
+    "hello": {"candidate": "hello", "comment_contains_han": True},
+    "pingguo": {"candidate": APPLE, "comment_contains": "apple"},
+}
 WORKLOAD = ("nihao", "zhongguo", "shijian", "diannao", "wenti", "yanjiu", "fazhan")
 MIN_HAN = 300
 FOOTPRINT_BUDGET = 60 * 1024**2
@@ -566,8 +572,10 @@ def expect_hidden_apple(driver: WebDriver, *, all_pages: bool = False) -> None:
     element(driver, f"{KEY_PREFIX}p")
 
 
-def clear_composition(driver: WebDriver, committed: str) -> None:
-    for _ in APPLE_PINYIN:
+def clear_composition(
+    driver: WebDriver, committed: str, pinyin: str = APPLE_PINYIN
+) -> None:
+    for _ in pinyin:
         if not is_composing(driver):
             break
         tap(element(driver, BACKSPACE))
@@ -660,7 +668,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     open_editor(driver, simulator)
     calibrate_keyboard(driver)
     expect_commit(driver, "")
-    letters = set("".join((APPLE_PINYIN, *WORKLOAD)))
+    letters = set("".join((APPLE_PINYIN, *WORKLOAD, *TYPING_FEATURE_EXPECTED.keys())))
     key_centers = {
         letter: center(element(driver, f"{KEY_PREFIX}{letter}"))
         for letter in sorted(letters)
@@ -686,6 +694,60 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     def raw_input() -> str:
         # RIME separates syllables in the preedit with a space or an apostrophe.
         return editor_value(driver).replace("'", "").replace(" ", "")
+
+    def feature_candidate_snapshot() -> list[dict[str, str]]:
+        return candidate_snapshot(
+            (item.get_attribute("label"), item.get_attribute("value"))
+            for item in candidates(driver)
+        )
+
+    def expect_214_feature(step: str, pinyin: str) -> None:
+        expected = TYPING_FEATURE_EXPECTED[step]
+        try:
+            match = wait(driver, 60).until(
+                lambda _: candidate(driver, expected["candidate"])
+            )
+        except TimeoutException as error:
+            seen = feature_candidate_snapshot()
+            screenshot(simulator, artifacts, f"06-{step}-failed")
+            (artifacts / f"06-{step}-candidates.json").write_text(
+                json.dumps(
+                    {"typed_keys": pinyin, "candidates": seen},
+                    indent=2,
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            raise AssertionError(
+                f"{step}: typed keys {pinyin!r}; expected candidate "
+                f"{expected['candidate']!r}; candidates seen: {seen}"
+            ) from error
+
+        seen = feature_candidate_snapshot()
+        screenshot(simulator, artifacts, f"06-{step}")
+        (artifacts / f"06-{step}-candidates.json").write_text(
+            json.dumps(
+                {"typed_keys": pinyin, "candidates": seen},
+                indent=2,
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        comment = match.get_attribute("value") or ""
+        if "comment_contains" in expected:
+            assert expected["comment_contains"] in comment, (
+                f"{step}: typed keys {pinyin!r}; expected candidate "
+                f"{expected['candidate']!r} comment to contain "
+                f"{expected['comment_contains']!r}; candidates seen: {seen}"
+            )
+        if expected.get("comment_contains_han"):
+            assert HAN.search(comment), (
+                f"{step}: typed keys {pinyin!r}; expected candidate "
+                f"{expected['candidate']!r} comment to contain Chinese characters; "
+                f"candidates seen: {seen}"
+            )
 
     def calibrate_typing() -> None:
         # Finds a tap timing under which each tap types its letter exactly once,
@@ -742,6 +804,18 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     tap(apple)
     expect_commit(driver, APPLE)
     screenshot(simulator, artifacts, "02-commit")
+
+    type_pinyin("sheshipin")
+    expect_214_feature("sheshipin", "sheshipin")
+    clear_composition(driver, APPLE, "sheshipin")
+
+    type_pinyin("hello")
+    expect_214_feature("hello", "hello")
+    clear_composition(driver, APPLE, "hello")
+
+    type_pinyin(APPLE_PINYIN)
+    expect_214_feature("pingguo", APPLE_PINYIN)
+    clear_composition(driver, APPLE)
 
     type_pinyin(APPLE_PINYIN)
     apple = wait(driver).until(lambda _: candidate(driver, APPLE))
