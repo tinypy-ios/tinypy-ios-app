@@ -7,8 +7,45 @@ let candidateCountInScreen = 36
 let expandIconRatio = 0.3
 let expandButtonRatio = 0.8
 let expandDividerRatio = 0.6
-let expandDividerColor = Color(
+private let expandDividerColor = Color(
   .sRGB, red: 179 / 255.0, green: 180 / 255.0, blue: 186 / 255.0, opacity: 1)
+private let modernExpandButtonWidth: CGFloat = 45
+private let modernExpandIconWidth: CGFloat = 16
+private let modernExpandDividerHeight: CGFloat = 34
+private let candidateTrailingFadeWidth: CGFloat = 16
+
+private struct CandidateTrailingFade: ViewModifier {
+  @State private var hasTrailingOverflow = true
+
+  @ViewBuilder
+  func body(content: Content) -> some View {
+    if #available(iOS 18, *) {
+      content.onScrollGeometryChange(for: Bool.self) { geometry in
+        geometry.contentOffset.x + geometry.containerSize.width
+          < geometry.contentSize.width + geometry.contentInsets.trailing - 1
+      } action: { _, overflows in
+        hasTrailingOverflow = overflows
+      }
+      .mask(alignment: .trailing) {
+        if hasTrailingOverflow {
+          fadeMask
+        } else {
+          Rectangle()
+        }
+      }
+    } else {
+      content.mask(alignment: .trailing) { fadeMask }
+    }
+  }
+
+  private var fadeMask: some View {
+    HStack(spacing: 0) {
+      Rectangle()
+      LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+        .frame(width: candidateTrailingFadeWidth)
+    }
+  }
+}
 
 private func preeditWithCaret(_ preedit: String, _ caret: Int) -> String {
   if preedit.isEmpty {
@@ -30,6 +67,7 @@ private func preeditWithCaret(_ preedit: String, _ caret: Int) -> String {
 
 struct CandidateBarView: View {
   @Environment(\.colorScheme) var colorScheme
+  @Environment(\.displayScale) private var displayScale
   @Environment(\.totalHeight) var totalHeight
 
   let width: CGFloat
@@ -87,8 +125,14 @@ struct CandidateBarView: View {
   var body: some View {
     let barHeight = getBarHeight(totalHeight)
     let keyboardHeight = getKeyboardHeight(totalHeight)
+    let modern = usesModernPhoneLayout
+    let dividerColor = modern ? modernCandidateDividerColor(colorScheme) : expandDividerColor
     let hasAuxPreedit = !auxUp.isEmpty || !preedit.isEmpty
-    let barHeightExcludePreedit = hasAuxPreedit ? barHeight * (1 - auxPreeditRatio) : barHeight
+    let compactPreedit = modern && !expanded
+    let preeditHeight: CGFloat = compactPreedit ? 11 : barHeight * auxPreeditRatio
+    let expandWidth = modern && !expanded ? modernExpandButtonWidth : barHeight * expandButtonRatio
+    let iconWidth = modern && !expanded ? modernExpandIconWidth : barHeight * expandIconRatio
+    let barHeightExcludePreedit = hasAuxPreedit ? barHeight - preeditHeight : barHeight
     let marginTop = max((5 * barHeightExcludePreedit - keyboardHeight) / 11, 0)
     let paddingBottom = max((keyboardHeight - 5 * barHeightExcludePreedit) / 6, 0)
     let expandedListHeight = barHeightExcludePreedit + keyboardHeight - marginTop
@@ -102,10 +146,10 @@ struct CandidateBarView: View {
       HStack(spacing: 0) {
         VStack(alignment: .leading, spacing: 0) {
           if hasAuxPreedit {
-            Text(auxUp + preeditWithCaret(preedit, caret)).font(.system(size: preeditFontSize))
-              .frame(
-                height: barHeight * auxPreeditRatio
-              )
+            Text(auxUp + preeditWithCaret(preedit, caret))
+              .font(.system(size: compactPreedit ? 9 : preeditFontSize))
+              .lineLimit(compactPreedit ? 1 : nil)
+              .frame(height: preeditHeight)
               .padding([.leading], 4)
           }
 
@@ -181,7 +225,8 @@ struct CandidateBarView: View {
               // Re-render so the first candidate exists when scrolling back to it.
               .id(batch)
             }.scrollIndicators(.hidden)  // Hide scroll bar as native keyboard.
-              .padding([.leading], columnGap / 2)
+              .modifier(CandidateTrailingFade())
+              .padding(.leading, modern ? modernPhoneKeySideInset + 3 : columnGap / 2)
               .onChange(of: [batch, highlighted]) { newValues in
                 // Watch batch so loading more candidates does not reset the scroll position.
                 let newHighlighted = newValues[1]
@@ -195,8 +240,12 @@ struct CandidateBarView: View {
 
         let expandButton = VStack {
           Image(systemName: expanded ? "chevron.up" : "chevron.down").resizable()
-            .aspectRatio(contentMode: .fit).frame(width: barHeight * expandIconRatio)
-        }.frame(width: barHeight * expandButtonRatio, height: barHeight).onTapGesture {
+            .aspectRatio(contentMode: .fit)
+            .frame(width: iconWidth)
+        }
+        .frame(width: expandWidth, height: barHeight)
+        .contentShape(Rectangle())
+        .onTapGesture {
           expanded.toggle()
         }
         .accessibilityLabel(expanded ? Text("收起候选") : Text("展开候选"))
@@ -276,8 +325,13 @@ struct CandidateBarView: View {
           if candidates.isEmpty {
             DismissKeyboardButton()
           } else {
-            Rectangle().frame(width: 1, height: barHeight * expandDividerRatio).foregroundColor(
-              expandDividerColor)
+            Rectangle()
+              .frame(
+                width: modern ? 2 / displayScale : 1,
+                height: modern ? modernExpandDividerHeight : barHeight * expandDividerRatio
+              )
+              .foregroundStyle(dividerColor)
+              .accessibilityHidden(true)
             expandButton
           }
         }

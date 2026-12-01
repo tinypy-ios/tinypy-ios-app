@@ -85,9 +85,6 @@ struct KeyModifier: ViewModifier {
   private var verticalGap: CGFloat {
     vMargin ?? (modernPhoneKeycaps ? modernPhoneKeyRowGap : rowGap)
   }
-  private var cornerRadius: CGFloat {
-    radius ?? (modernPhoneKeycaps ? modernPhoneKeyCornerRadius : keyCornerRadius)
-  }
   var bubbleWidth: CGFloat { max(0, width - horizontalGap) }
   var bubbleHeight: CGFloat { max(0, height - verticalGap) }
 
@@ -291,7 +288,8 @@ struct KeyModifier: ViewModifier {
   }
 
   func body(content: Content) -> some View {
-    VStack {
+    let cornerRadius = radius ?? (modernPhoneKeycaps ? modernPhoneCornerRadius() : keyCornerRadius)
+    return VStack {
       if isPressed, let pressedView = pressedView {
         AnyView(pressedView)
       } else {

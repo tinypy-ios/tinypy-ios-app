@@ -55,13 +55,13 @@ struct KeyboardView: View {
   var body: some View {
     let rows = rowsByLayer[layer] ?? []
     let keyboardHeight = getKeyboardHeight(totalHeight)
-    let height = rows.isEmpty ? 0 : keyboardHeight / CGFloat(rows.count)
+    let height = getKeyRowHeight(totalHeight, rowCount: rows.count)
     // Put the first visible cap directly below the candidate band.
     let topOffset = usesModernPhoneLayout ? modernPhoneKeyRowGap / 2 : 0
 
     ZStack {
-      ForEach(Array(rows.enumerated()), id: \.offset) { i, row in
-        renderRow(row, CGFloat(i) * height - topOffset, width, height)
+      ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+        renderRow(row, index, CGFloat(index) * height - topOffset, width, height)
       }
       if bubbleLabel != nil || !bubbleItems.isEmpty {
         BubbleView(
@@ -97,26 +97,39 @@ struct KeyboardView: View {
     rowsByLayer = parsedRows
   }
 
-  func renderRow(_ row: [String: Any], _ y: CGFloat, _ width: CGFloat, _ height: CGFloat)
-    -> some View
-  {
+  private func renderRow(
+    _ row: [String: Any], _ rowIndex: Int, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat
+  ) -> some View {
     let sideInset = usesModernPhoneLayout ? modernPhoneKeySideInset : 0
     let rowWidth = width - 2 * sideInset
-    guard rowWidth > 0, let keys = row["keys"] as? [[String: Any]], !keys.isEmpty else {
+    guard rowWidth > 0, var keys = row["keys"] as? [[String: Any]], !keys.isEmpty else {
       return AnyView(EmptyView())
     }
-    let flexes = getFlexes(keys)
+    let modernNumeric = usesModernPhoneLayout && (layer == "numpad" || layer == "symbol")
+    let numericPunctuation = modernNumeric && rowIndex == 2 && keys.count == 8
+    let flexes: [CGFloat]
+    if modernNumeric && rowIndex == 3
+      && keys.compactMap({ $0["type"] as? String }) == ["pinyin", "space", "enter"]
+    {
+      keys.insert(["type": "lang"], at: 1)
+      flexes = [1.25, 1.25, 5, 2.5]
+    } else if numericPunctuation {
+      flexes = [1.4, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.4]
+    } else {
+      flexes = getFlexes(keys)
+    }
     let flexSums = flexes.partialSums()
     let unit = rowWidth / flexes.reduce(0, +)
     let hasNarrowEndKeys = usesModernPhoneLayout && (layer == "default" || layer == "shift")
     return AnyView(
-      ForEach(Array(keys.enumerated()), id: \.offset) { i, key in
+      ForEach(Array(keys.enumerated()), id: \.offset) { index, key in
         if let type = key["type"] as? String {
-          let slotWidth = flexes[i] * unit
-          let narrowEndKey = hasNarrowEndKeys && (type == "shift" || type == "backspace")
+          let slotWidth = flexes[index] * unit
+          let narrowEndKey = (hasNarrowEndKeys && (type == "shift" || type == "backspace"))
+            || (numericPunctuation && (index == 0 || index == keys.count - 1))
           let keyWidth = narrowEndKey ? 1.3 * unit : slotWidth
           let edgeOffset = type == "backspace" ? slotWidth - keyWidth : 0
-          let x = sideInset + flexSums[i] * unit + edgeOffset
+          let x = sideInset + flexSums[index] * unit + edgeOffset
           switch type {
           case "key":
             if let label = key["label"] as? String,
@@ -129,7 +142,7 @@ struct KeyboardView: View {
                 x: x, y: y, width: keyWidth, height: height,
                 label: label, key: k, code: key["code"] as? String ?? "",
                 forward: key["forward"] as? Bool ?? false, subLabel: subLabel,
-                swipeUp: swipeUp, longPress: longPress)
+                swipeUp: swipeUp, longPress: longPress, modernNumeric: modernNumeric)
             }
           case "space":
             SpaceView(

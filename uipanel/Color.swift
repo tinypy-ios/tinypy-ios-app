@@ -15,6 +15,17 @@ func getKeyBackground(
     ? getFunctionBackground(colorScheme) : getNormalBackground(colorScheme)
 }
 
+func modernCandidateDividerColor(_ colorScheme: ColorScheme) -> Color {
+  if colorScheme == .dark {
+    return Color(.sRGB, white: 55 / 255.0)
+  }
+  return Color(.sRGB, red: 177 / 255.0, green: 178 / 255.0, blue: 182 / 255.0, opacity: 1)
+}
+
+func modernSpaceLegendColor(_ colorScheme: ColorScheme) -> Color {
+  Color(.sRGB, white: (colorScheme == .dark ? 126 : 204) / 255.0)
+}
+
 func candidateGlossColor(_ colorScheme: ColorScheme) -> Color {
   // Contrast: dark 6.6:1 on the strip (Android's dark gloss green); light 4.7:1 on the
   // strip (210, 212, 218) and 6.5:1 on a highlighted candidate.
