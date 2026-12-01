@@ -141,7 +141,10 @@ class AppleAPI:
         return self.request("POST", f"/v1/{kind}", data=data)["data"]
 
     def prepare(self, identifier, title):
-        candidates = list(self.items("/v1/bundleIds", {"filter[identifier]": identifier}))
+        # Apple's identifier filter also returns longer identifiers that start with this one
+        # (app.tinypy.ios finds app.tinypy.ios.Rime too), so keep exact matches only.
+        candidates = [item for item in self.items("/v1/bundleIds", {"filter[identifier]": identifier})
+                      if item["attributes"].get("identifier") == identifier]
         if len(candidates) > 1:
             raise SigningError("The explicit bundle identifier matched multiple Apple records.")
         entry = candidates[0] if candidates else self.create(
@@ -157,7 +160,8 @@ class AppleAPI:
     def devices(self, wanted):
         device_ids = []
         for udid, name in wanted.items():
-            items = list(self.items("/v1/devices", {"filter[udid]": udid}))
+            items = [item for item in self.items("/v1/devices", {"filter[udid]": udid})
+                     if str(item["attributes"].get("udid", "")).upper() == udid.upper()]
             if len(items) > 1:
                 raise SigningError("A requested device matched multiple Apple records.")
             device = items[0] if items else self.create("devices", {"udid": udid, "name": name, "platform": "IOS"})
