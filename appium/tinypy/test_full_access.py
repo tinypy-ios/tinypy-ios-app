@@ -242,7 +242,7 @@ def teach_candidate(
         typing.pick_from_pages(driver, target)
         committed += target
         typing.expect_commit(driver, committed)
-        type_pinyin(driver, pinyin)
+        type_pinyin(driver, centers, pinyin)
         after.append(candidate_index(visible_candidate_labels(driver), target))
         typing.pick_from_pages(driver, target)
         committed += target
