@@ -100,10 +100,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     RimeDataMigration(
       privateRime: documents.appendingPathComponent("data/rime"),
       groupRime: appGroupData.appendingPathComponent("rime"),
-      sharedData: appBundleUrl.appendingPathComponent("share/rime-data"))
+      sharedData: Bundle.main.bundleURL.appendingPathComponent("share/rime-data"))
   }
 
-  // The migration opens librime itself (setup / initialize / finalize), so it may run only
+  // The migration opens librime itself, so it may run only
   // before startKeyboardFcitx. If Full Access changes while this process keeps running,
   // log it and leave the marker unchanged: the next keyboard start migrates safely.
   private func noteStorageModeChange() {
@@ -115,26 +115,27 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   private func migrateRimeDataIfNeeded() {
-    guard appGroupAvailable else { return }
-    let mode = hasFullAccess
+    let mode = hasFullAccess && appGroupAvailable
     if Self.lastMigrationMode == mode { return }
     let marker = documents.appendingPathComponent("data/rime/.tinypy-migration-mode")
-    if Self.lastMigrationMode == nil,
-      let saved = try? String(contentsOf: marker, encoding: .utf8),
-      saved.trimmingCharacters(in: .whitespacesAndNewlines) == (mode ? "group" : "private")
-    {
+    let completed = mode ? "group-v2\n" : (appGroupAvailable ? "private-v2\n" : "local-v2\n")
+    let saved = try? String(contentsOf: marker, encoding: .utf8)
+    if saved == completed {
       Self.lastMigrationMode = mode
       return
     }
     do {
+      try FileManager.default.createDirectory(
+        at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+      if saved != "pending-v2\n" {
+        try "pending-v2\n".write(to: marker, atomically: true, encoding: .utf8)
+      }
       if mode {
         try rimeDataMigration.migrateToGroup()
       } else {
-        try rimeDataMigration.migrateToPrivate()
+        try rimeDataMigration.migrateToPrivate(readGroup: appGroupAvailable)
       }
-      try FileManager.default.createDirectory(
-        at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
-      try (mode ? "group\n" : "private\n").write(to: marker, atomically: true, encoding: .utf8)
+      try completed.write(to: marker, atomically: true, encoding: .utf8)
       Self.lastMigrationMode = mode
     } catch {
       FCITX_ERROR("Failed to migrate RIME data for storage mode \(mode): \(error)")
@@ -404,9 +405,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       logPaths()
       let dataRoot = keyboardDataRoot
       redirectStderr(dataRoot)
-      if appGroupAvailable {
-        migrateRimeDataIfNeeded()
-      } else {
+      migrateRimeDataIfNeeded()
+      if !appGroupAvailable {
         mirrorRimeBlacklist(force: true)
       }
       initProfile(dataRoot)
