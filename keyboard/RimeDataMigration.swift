@@ -59,21 +59,21 @@ struct RimeDataMigration {
     let groupFile = groupRime.appendingPathComponent(blacklist)
     let groupData = try readIfPresent(groupFile)
     let privateData = try readIfPresent(privateRime.appendingPathComponent(blacklist))
+    let decisions = try latestEvents(readEvents(at: groupRime) + readEvents(at: privateRime))
     let merged = try mergeBlacklist(
       group: groupData,
       local: privateData,
       baseline: try readBaseline(),
-      groupEvents: try readEvents(at: groupRime),
-      privateEvents: try readEvents(at: privateRime))
+      decisions: decisions)
     if merged != groupData {
       try merged.write(to: groupFile, options: .atomic)
     }
-    try finishBlacklistSync(merged)
+    try finishBlacklistSync(merged, decisions: decisions)
   }
 
   // Without Full Access the keyboard may at most read the App Group, so this path never
   // writes there. It folds the group's state into the private copy and keeps the baseline
-  // and both event logs untouched: migrateToGroup merges them when Full Access returns.
+  // and the group event log untouched: migrateToGroup merges again when Full Access returns.
   private func synchronizeBlacklistToPrivate() throws {
     let privateFile = privateRime.appendingPathComponent(blacklist)
     let privateData = try readIfPresent(privateFile)
@@ -86,22 +86,23 @@ struct RimeDataMigration {
       FCITX_INFO("App Group not readable without Full Access; keeping private blacklist")
       return
     }
+    let decisions = try latestEvents(groupEvents + readEvents(at: privateRime))
     let merged = try mergeBlacklist(
       group: groupData,
       local: privateData,
       baseline: try readBaseline(),
-      groupEvents: groupEvents,
-      privateEvents: try readEvents(at: privateRime))
+      decisions: decisions)
     if merged != privateData {
       try merged.write(to: privateFile, options: .atomic)
     }
+    try compactEvents(at: privateRime, decisions: decisions)
   }
 
-  private func finishBlacklistSync(_ data: Data) throws {
+  private func finishBlacklistSync(_ data: Data, decisions: [String: Event]) throws {
     try storePrivateSnapshot(data)
     try data.write(to: baseline, options: .atomic)
-    try compactEvents(at: groupRime, baseline: data)
-    try compactEvents(at: privateRime, baseline: data)
+    try compactEvents(at: groupRime, decisions: decisions)
+    try compactEvents(at: privateRime, decisions: decisions)
   }
 
   private func migrateUserDatabaseToGroup() throws {
@@ -224,37 +225,24 @@ struct RimeDataMigration {
     return data
   }
 
-  private func compactEvents(at root: URL, baseline: Data) throws {
+  private func compactEvents(at root: URL, baseline _: Data) throws {
+    try compactEvents(at: root, decisions: latestEvents(readEvents(at: groupRime)))
+  }
+
+  private func compactEvents(at root: URL, decisions: [String: Event]) throws {
     let file = root.appendingPathComponent(events)
-    guard files.fileExists(atPath: file.path) else { return }
-    let rows = try parseRows(baseline)
-    let latest = try readEvents(at: root).reduce(into: [String: Event]()) { result, event in
-      result[event.key] = event
-    }
-    let retained = latest.values.filter { event in
-      rows[event.key] != event.row
-    }.sorted {
-      if $0.timestamp != $1.timestamp { return $0.timestamp < $1.timestamp }
-      return $0.order < $1.order
-    }
-    if retained.isEmpty {
-      try files.removeItem(at: file)
+    let previous = try readIfPresent(file)
+    if decisions.isEmpty {
+      if previous != nil { try files.removeItem(at: file) }
       return
     }
-    let lines = retained.compactMap { event -> String? in
-      let fields = event.key.split(separator: "\t", maxSplits: 1)
-      guard fields.count == 2 else { return nil }
-      let operation = event.row == nil ? "R" : "D"
-      let hits: String
-      if let row = event.row {
-        let rowFields = row.split(separator: "\t", omittingEmptySubsequences: false)
-        hits = rowFields.count == 3 ? String(rowFields[2]) : "0"
-      } else {
-        hits = "0"
-      }
-      return "\(event.timestamp)\t\(operation)\t\(fields[0])\t\(fields[1])\t\(hits)"
+    let lines = decisions.values.sorted { $0.key < $1.key }.map { event in
+      let operation = event.restored ? "R" : "D"
+      let identity = event.decision.map { "\t\($0)" } ?? ""
+      return "\(event.timestamp)\t\(operation)\t\(event.key)\t\(event.hits)\(identity)"
     }
-    try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: file, options: .atomic)
+    let data = Data((lines.joined(separator: "\n") + "\n").utf8)
+    if data != previous { try data.write(to: file, options: .atomic) }
   }
 
   private func digest(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
@@ -311,34 +299,48 @@ struct RimeDataMigration {
   private struct Event {
     let timestamp: Int64
     let order: Int
-    let sourceDate: Date
     let key: String
-    let row: String?
+    let hits: Int
+    let restored: Bool
+    let decision: Int64?
+
+    private var clock: Int64 { decision ?? timestamp * 1_000_000 }
+
+    func preferred(over other: Event) -> Bool {
+      if clock != other.clock { return clock > other.clock }
+      if decision == nil && other.decision == nil { return order >= other.order }
+      if restored != other.restored { return restored }
+      if hits != other.hits { return hits > other.hits }
+      if (decision != nil) != (other.decision != nil) { return decision != nil }
+      return timestamp >= other.timestamp
+    }
   }
 
   private func readEvents(at root: URL) throws -> [Event] {
     let file = root.appendingPathComponent(events)
     guard let data = try readIfPresent(file), let text = String(data: data, encoding: .utf8)
     else { return [] }
-    let sourceDate =
-      try file.resourceValues(forKeys: [.contentModificationDateKey])
-      .contentModificationDate ?? .distantPast
     return text.split(whereSeparator: \.isNewline).enumerated().compactMap { index, line in
       let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
-      guard fields.count >= 5, let timestamp = Int64(fields[0]),
-        fields[1] == "D" || fields[1] == "R", !fields[2].isEmpty, !fields[3].isEmpty
+      guard (5...6).contains(fields.count), let timestamp = Int64(fields[0]),
+        (0...(Int64.max / 1_000_000)).contains(timestamp),
+        fields[1] == "D" || fields[1] == "R", !fields[2].isEmpty, !fields[3].isEmpty,
+        let hits = Int(fields[4]), hits >= 0
       else { return nil }
       let code = normalizeCode(String(fields[2]))
-      let word = String(fields[3])
       guard !code.isEmpty else { return nil }
-      let key = code + "\t" + word
-      if fields[1] == "R" {
-        return Event(
-          timestamp: timestamp, order: index, sourceDate: sourceDate, key: key, row: nil)
-      }
-      let hits = Int(fields[4]) ?? 0
-      let row = hits > 0 ? "\(code)\t\(word)\t\(hits)" : "\(code)\t\(word)"
-      return Event(timestamp: timestamp, order: index, sourceDate: sourceDate, key: key, row: row)
+      let decision = fields.count == 6 ? Int64(fields[5]) : nil
+      if fields.count == 6, (decision ?? -1) < 0 { return nil }
+      return Event(
+        timestamp: timestamp, order: index, key: "\(code)\t\(fields[3])",
+        hits: hits, restored: fields[1] == "R", decision: decision)
+    }
+  }
+
+  private func latestEvents(_ events: [Event]) -> [String: Event] {
+    events.reduce(into: [:]) { latest, event in
+      if let existing = latest[event.key], !event.preferred(over: existing) { return }
+      latest[event.key] = event
     }
   }
 
@@ -346,66 +348,58 @@ struct RimeDataMigration {
     group: Data?,
     local: Data?,
     baseline: Data?,
-    groupEvents: [Event],
-    privateEvents: [Event]
+    decisions: [String: Event]
   ) throws -> Data {
     let groupRows = try parseRows(group)
     let privateRows = try parseRows(local)
     let baselineRows = try parseRows(baseline)
-    let events = (groupEvents + privateEvents).sorted {
-      if $0.timestamp != $1.timestamp { return $0.timestamp < $1.timestamp }
-      if $0.sourceDate != $1.sourceDate { return $0.sourceDate < $1.sourceDate }
-      return $0.order < $1.order
-    }
-    var latest = [String: String?]()
-    for event in events { latest[event.key] = event.row }
-
-    if baseline == nil {
-      var merged = groupRows
-      for (key, row) in privateRows { merged[key] = merged[key] ?? row }
-      for (key, row) in latest {
-        if let row { merged[key] = row } else { merged.removeValue(forKey: key) }
-      }
-      return rowsData(merged)
-    }
-
-    var keys = Set(baselineRows.keys)
-    keys.formUnion(groupRows.keys)
+    var keys = Set(groupRows.keys)
     keys.formUnion(privateRows.keys)
-    keys.formUnion(latest.keys)
-    var merged = [String: String]()
-    for key in keys.sorted() {
-      if let decision = latest[key] {
-        if let row = decision { merged[key] = row }
+    keys.formUnion(decisions.keys)
+    var merged = [String: Int]()
+    for key in keys {
+      let groupHits = groupRows[key]
+      let privateHits = privateRows[key]
+      if let event = decisions[key] {
+        if !event.restored {
+          merged[key] =
+            event.decision == nil || event.decision == 0
+            ? max(event.hits, groupHits ?? 0, privateHits ?? 0) : event.hits
+        }
         continue
       }
       let base = baselineRows[key]
-      let groupRow = groupRows[key]
-      let privateRow = privateRows[key]
-      if groupRow == privateRow {
-        if let row = groupRow { merged[key] = row }
-      } else if groupRow == base {
-        if let row = privateRow { merged[key] = row }
-      } else if privateRow == base {
-        if let row = groupRow { merged[key] = row }
-      } else if let row = groupRow ?? privateRow {
-        merged[key] = row
+      if let groupHits, let privateHits {
+        merged[key] = max(groupHits, privateHits)
+      } else if baseline == nil {
+        merged[key] = groupHits ?? privateHits
+      } else if groupHits == base {
+        merged[key] = privateHits
+      } else if privateHits == base {
+        merged[key] = groupHits
+      } else {
+        merged[key] = groupHits ?? privateHits
       }
     }
     return rowsData(merged)
   }
 
-  private func rowsData(_ rows: [String: String]) -> Data {
-    let lines = ["# RimeInput-DeletedPhrases-v1"] + rows.values.sorted()
+  private func rowsData(_ rows: [String: Int]) -> Data {
+    let lines =
+      ["# RimeInput-DeletedPhrases-v1"]
+      + rows.keys.sorted().map { key in
+        let hits = rows[key, default: 0]
+        return hits > 0 ? "\(key)\t\(hits)" : key
+      }
     return Data((lines.joined(separator: "\n") + "\n").utf8)
   }
 
-  private func parseRows(_ data: Data?) throws -> [String: String] {
+  private func parseRows(_ data: Data?) throws -> [String: Int] {
     guard let data else { return [:] }
     guard let text = String(data: data, encoding: .utf8) else {
       throw CocoaError(.fileReadInapplicableStringEncoding)
     }
-    var rows = [String: String]()
+    var rows = [String: Int]()
     for line in text.split(whereSeparator: \.isNewline) where !line.hasPrefix("#") {
       let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
       guard (2...3).contains(fields.count), !fields[0].isEmpty, !fields[1].isEmpty else {
@@ -416,7 +410,7 @@ struct RimeDataMigration {
       let hits = fields.count == 3 ? (Int(fields[2]) ?? 0) : 0
       let word = String(fields[1])
       let key = code + "\t" + word
-      rows[key] = hits > 0 ? "\(code)\t\(word)\t\(hits)" : "\(code)\t\(word)"
+      rows[key] = max(rows[key, default: 0], hits)
     }
     return rows
   }
