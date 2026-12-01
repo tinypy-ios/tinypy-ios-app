@@ -8,12 +8,21 @@ import re
 import subprocess
 import sys
 import tarfile
+from datetime import datetime
 from pathlib import Path
 from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile
 
 RUN_ID = re.compile(r"[1-9][0-9]*")
 SHA = re.compile(r"[0-9a-f]{40}")
 TYPING_JOB = re.compile(r"simulator \(([123])\)")
+REQUIRED_E2E = {
+    "lifecycle": ("tinypy-lifecycle", "test_full_access_lifecycle"),
+    **{
+        f"screens ({size})": (f"tinypy-screens-{size}", "test_screens")
+        for size in ("largest", "standard", "smallest")
+    },
+}
 CI_WORKFLOW = ".github/workflows/ci.yml"
 E2E_WORKFLOW = ".github/workflows/e2e.yml"
 APP = Path("src/Fcitx5.app")
@@ -60,17 +69,15 @@ def test_only(comparison):
     )
 
 
-def qualifying_slots(jobs):
-    return sorted(
-        {
-            match[1]
-            for job in jobs
-            if (match := TYPING_JOB.fullmatch(job["name"])) and job["conclusion"] == "success"
-        }
-    )
+def required_job(jobs, name, run_id):
+    job = jobs.get(name)
+    if job is None or job["conclusion"] != "success":
+        result = "missing" if job is None else f"attempt {job['run_attempt']}: {job['conclusion']}"
+        raise InputError(f"run {run_id}: latest {name} job must succeed ({result})")
+    return job
 
 
-def typing_pass(root):
+def scenario_pass(root, test_name):
     runs = json.loads((root / "memory.json").read_text(encoding="utf-8"))["runs"]
     counted = [run for run in runs if run["infrastructure_retry"] is False]
     if len(counted) != 1:
@@ -82,7 +89,7 @@ def typing_pass(root):
     cases = list(ElementTree.parse(report).getroot().iter("testcase"))
     return (
         len(cases) == 1
-        and cases[0].get("name") == "test_typing"
+        and cases[0].get("name") == test_name
         and all(cases[0].find(tag) is None for tag in ("failure", "error", "skipped"))
     )
 
@@ -108,24 +115,60 @@ def run_info(repo, run_id, path, events):
         or not SHA.fullmatch(info["head_sha"])
     ):
         raise InputError(f"run {run_id} is not a completed {path} run in {repo}")
-    # Re-runs are accepted: GitHub cancels macOS jobs that get no runner, and a re-run
-    # builds the same commit with the same workflow file. download() refuses an artifact
-    # name that appears more than once, so one attempt can never shadow another.
     return info
 
 
-def single_artifact(artifacts, name):
-    matches = [item for item in artifacts if item["name"] == name and not item.get("expired")]
+def latest_jobs(repo, run_id):
+    listing = api(repo, f"actions/runs/{run_id}/jobs?filter=latest&per_page=100")
+    jobs = {job["name"]: job for job in listing["jobs"]}
+    if len(jobs) != listing["total_count"]:
+        raise InputError(f"run {run_id}: incomplete or ambiguous latest job listing")
+    return jobs
+
+
+def attempt_artifact(artifacts, name, job):
+    started = datetime.fromisoformat(job["started_at"])
+    completed = datetime.fromisoformat(job["completed_at"])
+    matches = [
+        item
+        for item in artifacts
+        if item["name"] == name
+        and started <= datetime.fromisoformat(item["created_at"]) <= completed
+    ]
     if len(matches) != 1:
-        raise InputError(f"expected exactly one artifact named {name!r}, found {len(matches)}")
+        raise InputError(
+            f"expected one {name!r} artifact during {job['name']} attempt {job['run_attempt']}, "
+            f"found {len(matches)}"
+        )
+    if matches[0]["expired"]:
+        raise InputError(f"{name!r} artifact for attempt {job['run_attempt']} has expired")
     return matches[0]
 
 
-def download(repo, run_id, name, root):
+def download(repo, run_id, name, root, job):
     listing = api(repo, f"actions/runs/{run_id}/artifacts?per_page=100&name={name}")
-    single_artifact(listing["artifacts"], name)
+    if len(listing["artifacts"]) != listing["total_count"]:
+        raise InputError(f"run {run_id}: incomplete {name!r} artifact listing")
+    artifact = attempt_artifact(listing["artifacts"], name, job)
     root.mkdir()
-    gh("run", "download", run_id, "--repo", repo, "--name", name, "--dir", str(root))
+    archive = root.with_suffix(".zip")
+    endpoint = f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"
+    try:
+        with archive.open("wb") as target:
+            result = subprocess.run(
+                ["gh", "api", endpoint],
+                stdout=target,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                check=False,
+            )
+        if result.returncode != 0:
+            raise InputError(f"gh api {endpoint}: {result.stderr.strip()}")
+        with ZipFile(archive) as packed:
+            packed.extractall(root)
+    finally:
+        archive.unlink(missing_ok=True)
+    return artifact["id"]
 
 
 def digest(path):
@@ -178,51 +221,77 @@ def check_release_inputs(repo, ci_run_id, e2e_run_ids, bundle_id, output):
     if ci_info["head_branch"] != "tinypy" or ci_info["conclusion"] != "success":
         raise InputError("the selected CI run must be successful on tinypy")
     ci_sha = ci_info["head_sha"]
-    output.mkdir(parents=True)
-    device = output / "device"
-    download(repo, ci_run_id, "os64-signing-app", device)
-    check_source((device / "source.txt").read_text(encoding="utf-8"), ci_run_id, ci_sha)
-    ipa = output / "unsigned-ipa"
-    download(repo, ci_run_id, "Fcitx5.ipa", ipa)
-    unpack_device(device, ipa, bundle_id)
-
-    passes = []
+    e2e_inputs = []
     for run_id in e2e_run_ids:
         info = run_info(repo, run_id, E2E_WORKFLOW, {"workflow_run", "workflow_dispatch"})
         test_sha = ci_sha if info["event"] == "workflow_run" else info["head_sha"]
         if test_sha != ci_sha and not test_only(api(repo, f"compare/{ci_sha}...{test_sha}")):
             raise InputError(f"run {run_id}: manual test revision is not a test-only descendant")
-        # The latest attempt of each job: a simulator that passed on a re-run counts.
-        jobs = api(repo, f"actions/runs/{run_id}/jobs?filter=latest&per_page=100")["jobs"]
-        slots = qualifying_slots(jobs)
-        if not slots:
+        jobs = latest_jobs(repo, run_id)
+        required = [
+            (required_job(jobs, job_name, run_id), name, test_name)
+            for job_name, (name, test_name) in REQUIRED_E2E.items()
+        ]
+        typing = [
+            (job, f"tinypy-e2e-{match[1]}", "test_typing")
+            for job_name, job in sorted(jobs.items())
+            if (match := TYPING_JOB.fullmatch(job_name)) and job["conclusion"] == "success"
+        ]
+        if not typing:
             raise InputError(f"run {run_id} has no successful typing jobs")
-        for slot in slots:
-            name = f"tinypy-e2e-{slot}"
+        e2e_inputs.append((run_id, info["run_attempt"], test_sha, required + typing))
+
+    device_job = required_job(latest_jobs(repo, ci_run_id), "build (OS64)", ci_run_id)
+    output.mkdir(parents=True)
+    device = output / "device"
+    download(repo, ci_run_id, "os64-signing-app", device, device_job)
+    check_source((device / "source.txt").read_text(encoding="utf-8"), ci_run_id, ci_sha)
+    ipa = output / "unsigned-ipa"
+    download(repo, ci_run_id, "Fcitx5.ipa", ipa, device_job)
+    unpack_device(device, ipa, bundle_id)
+
+    passes = []
+    required_passes = []
+    for run_id, _, test_sha, scenarios in e2e_inputs:
+        for job, name, test_name in scenarios:
             root = output / f"{run_id}-{name}"
-            download(repo, run_id, name, root)
             try:
+                artifact_id = download(repo, run_id, name, root, job)
                 check_source(
                     (root / "source.txt").read_text(encoding="utf-8"),
                     ci_run_id,
                     ci_sha,
                     test_sha=test_sha,
                 )
-                if not typing_pass(root):
-                    raise InputError("expected exactly one non-skipped, passing test_typing result")
-            except (OSError, ValueError, KeyError, ElementTree.ParseError) as error:
+                if not scenario_pass(root, test_name):
+                    raise InputError(
+                        f"expected exactly one non-skipped, passing {test_name} result"
+                    )
+            except (OSError, ValueError, KeyError, BadZipFile, ElementTree.ParseError) as error:
                 raise InputError(f"run {run_id} / {name}: {error}") from error
-            passes.append(f"{run_id}/{slot} @ {test_sha}")
+            verified = (
+                f"{run_id}/{job['name']} attempt {job['run_attempt']} "
+                f"artifact {artifact_id} @ {test_sha}"
+            )
+            (passes if test_name == "test_typing" else required_passes).append(verified)
     if len(passes) < 3:
         raise InputError(
             f"verified {len(passes)} typing passes for CI {ci_run_id}; need at least 3"
         )
 
-    run_info(repo, ci_run_id, CI_WORKFLOW, {"push", "workflow_dispatch"})
-    for run_id in e2e_run_ids:
-        run_info(repo, run_id, E2E_WORKFLOW, {"workflow_run", "workflow_dispatch"})
+    current_ci = run_info(repo, ci_run_id, CI_WORKFLOW, {"push", "workflow_dispatch"})
+    if current_ci["run_attempt"] != ci_info["run_attempt"]:
+        raise InputError(f"CI run {ci_run_id} was rerun during preflight; run the check again")
+    for run_id, attempt, _, _ in e2e_inputs:
+        current = run_info(repo, run_id, E2E_WORKFLOW, {"workflow_run", "workflow_dispatch"})
+        if current["run_attempt"] != attempt:
+            raise InputError(f"e2e run {run_id} was rerun during preflight; run the check again")
     print(f"CI {ci_run_id} @ {ci_sha}: OS64 archive and unsigned IPA checked and unpacked")
-    print(f"Verified {len(passes)} typing passes: {', '.join(passes)}")
+    print(
+        f"Verified {len(passes)} typing passes and {len(required_passes)} lifecycle/screen passes:"
+    )
+    for verified in passes + required_passes:
+        print(f"  {verified}")
 
 
 def main():
@@ -245,7 +314,14 @@ def main():
         check_release_inputs(
             args.repository, args.ci_run_id, runs, args.bundle_identifier, args.output
         )
-    except (OSError, ValueError, KeyError, tarfile.TarError, ElementTree.ParseError) as error:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        BadZipFile,
+        tarfile.TarError,
+        ElementTree.ParseError,
+    ) as error:
         sys.exit(f"Release input check failed: {error}")
     if args.dry_run:
         print("Dry run complete; no Apple calls or signing.")

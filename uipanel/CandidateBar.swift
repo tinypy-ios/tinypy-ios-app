@@ -14,37 +14,40 @@ private let modernExpandIconWidth: CGFloat = 16
 private let modernExpandDividerHeight: CGFloat = 34
 private let candidateTrailingFadeWidth: CGFloat = 16
 
-private struct CandidateTrailingFade: ViewModifier {
-  @State private var hasTrailingOverflow = true
+private enum CandidateCoordinateSpace: Hashable {
+  case grid, strip
+}
 
-  @ViewBuilder
-  func body(content: Content) -> some View {
-    if #available(iOS 18, *) {
-      content.onScrollGeometryChange(for: Bool.self) { geometry in
-        geometry.contentOffset.x + geometry.containerSize.width
-          < geometry.contentSize.width + geometry.contentInsets.trailing - 1
-      } action: { _, overflows in
-        hasTrailingOverflow = overflows
-      }
-      .mask(alignment: .trailing) {
-        if hasTrailingOverflow {
-          fadeMask
-        } else {
-          Rectangle()
-        }
-      }
-    } else {
-      content.mask(alignment: .trailing) { fadeMask }
-    }
+private struct CandidateViewport: PreferenceKey {
+  struct Frames: Equatable {
+    var content: CGRect?
+    var viewport: CGSize?
+    var firstCandidate: CGRect?
   }
 
-  private var fadeMask: some View {
-    HStack(spacing: 0) {
-      Rectangle()
-      LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-        .frame(width: candidateTrailingFadeWidth)
-    }
+  static let defaultValue = Frames()
+
+  static func reduce(value: inout Frames, nextValue: () -> Frames) {
+    let next = nextValue()
+    value.content = next.content ?? value.content
+    value.viewport = next.viewport ?? value.viewport
+    value.firstCandidate = next.firstCandidate ?? value.firstCandidate
   }
+}
+
+private func candidatePageRows(
+  offset: CGFloat, contentHeight: CGFloat, viewportHeight: CGFloat,
+  rowPitch: CGFloat, rowCount: Int
+) -> (first: Int, up: Int?, down: Int?) {
+  guard rowCount > 0, rowPitch > 0, viewportHeight > 0, contentHeight > 0 else {
+    return (0, nil, nil)
+  }
+  let end = max(contentHeight - viewportHeight, 0)
+  let position = min(max(offset, 0), end)
+  let first = min(max(Int((position / rowPitch - 0.000_001).rounded(.up)), 0), rowCount - 1)
+  let up = position > 1 ? max((first - 1) / 5 * 5, 0) : nil
+  let down = position < end - 1 ? min((first / 5 + 1) * 5, rowCount - 1) : nil
+  return (first, up, down)
 }
 
 private func preeditWithCaret(_ preedit: String, _ caret: Int) -> String {
@@ -90,40 +93,8 @@ struct CandidateBarView: View {
   let showsLayerBackButton: Bool
   @Binding var expanded: Bool
   @Binding var pendingScroll: Int
-  @State private var visibleRows = Set<Int>()
-  @State private var scrollMetrics = ScrollMetrics()
-
-  // iOS 18+ reads the real scroll offset; older iOS approximates via visibleRows
-  // (the first/last row has fully left the viewport).
-  private var scrollDisabledState: (up: Bool, down: Bool) {
-    let isBulk = pendingScroll >= 0
-    if #available(iOS 18.0, *) {
-      return (
-        isBulk ? scrollMetrics.offset <= 1 : !hasPrev,
-        isBulk
-          ? scrollEnd
-            && scrollMetrics.offset
-              >= scrollMetrics.contentHeight - scrollMetrics.containerHeight - 1
-          : !hasNext
-      )
-    } else {
-      return (
-        isBulk ? (visibleRows.min() ?? 0) == 0 : !hasPrev,
-        isBulk
-          ? scrollEnd && (visibleRows.max() ?? -1) >= rowItemCount.count - 1 : !hasNext
-      )
-    }
-  }
-
-  // Row at the top of the expanded grid. LazyVStack keeps rows that scrolled away
-  // rendered without onDisappear, so visibleRows.min() stayed at 0 and a second tap on
-  // the down arrow scrolled to row 5 again. iOS 18+ reads the real scroll offset.
-  private func topRow(_ rowPitch: CGFloat) -> Int {
-    if #available(iOS 18.0, *), rowPitch > 0 {
-      return max(Int((scrollMetrics.offset / rowPitch).rounded()), 0)
-    }
-    return visibleRows.min() ?? 0
-  }
+  @State private var gridContent = CGRect.zero
+  @State private var stripFadeWidth: CGFloat = 0
 
   private func loadMoreCandidates(_ start: Int, _ count: Int) {
     if pendingScroll < start {
@@ -147,11 +118,21 @@ struct CandidateBarView: View {
     let paddingBottom = max((keyboardHeight - 5 * barHeightExcludePreedit) / 6, 0)
     let expandedListHeight = barHeightExcludePreedit + keyboardHeight - marginTop
     let expandedCandidateHeight = expandedListHeight / 6 - paddingBottom
-    let expandedRowPitch = expandedListHeight / 6  // candidate height + paddingBottom
+    let expandedRowPitch = expandedListHeight / 6
+    let pageRows = candidatePageRows(
+      offset: -gridContent.minY, contentHeight: gridContent.height,
+      viewportHeight: expandedListHeight, rowPitch: expandedRowPitch, rowCount: rowItemCount.count)
+    let isBulk = pendingScroll >= 0
+    let upDisabled = isBulk ? pageRows.up == nil : !hasPrev
+    let downDisabled = isBulk ? pageRows.down == nil && scrollEnd : !hasNext
     let expandedListWidth = width * 4 / 5
     let tabActionColumnWidth = expandedListWidth / 6
     let candidateListWidth =
       tabActions.isEmpty ? expandedListWidth : expandedListWidth - tabActionColumnWidth
+    let stripInset = modern ? modernPhoneKeySideInset + 3 : columnGap / 2
+    let dividerWidth = modern ? 2 / displayScale : 1
+    let stripAccessoryWidth = showsLayerBackButton ? width / 7 : expandWidth + dividerWidth
+    let stripWidth = max(1, width - stripInset - stripAccessoryWidth)
 
     ScrollViewReader { proxy in
       HStack(spacing: 0) {
@@ -192,25 +173,32 @@ struct CandidateBarView: View {
                           .id(revision)
                         }
                       }
-                    }.onAppear {
-                      visibleRows.insert(row)
-                      if pendingScroll >= 0 && !scrollEnd && row == rowItemCount.count - 5 {
+                    }
+                    .padding(.bottom, paddingBottom)
+                    .id(row)
+                    .onAppear {
+                      if isBulk && !scrollEnd && row == max(rowItemCount.count - 5, 0) {
                         loadMoreCandidates(candidates.count, candidateCountInScreen)
                       }
-                    }.onDisappear {
-                      visibleRows.remove(row)
-                    }
-                    if paddingBottom > 0 {
-                      Spacer().frame(height: paddingBottom)
                     }
                   }
                 }
+                .background {
+                  GeometryReader { geometry in
+                    let rect = geometry.frame(in: .named(CandidateCoordinateSpace.grid))
+                    Color.clear.preference(
+                      key: CandidateViewport.self, value: .init(content: rect))
+                  }
+                }
               }.frame(width: candidateListWidth, height: expandedListHeight)
+                .coordinateSpace(name: CandidateCoordinateSpace.grid)
                 .scrollIndicators(.hidden)  // Hide scroll bar as native keyboard.
                 .onChange(of: batch) { _ in
-                  proxy.scrollTo(0, anchor: .leading)
+                  proxy.scrollTo(0, anchor: .top)
                 }
-                .onScrollMetricsChange { scrollMetrics = $0 }
+                .onPreferenceChange(CandidateViewport.self) { frames in
+                  gridContent = frames.content ?? .zero
+                }
             }
           } else {
             ScrollView(.horizontal) {
@@ -221,7 +209,19 @@ struct CandidateBarView: View {
                     candidate: candidate, inputContext: inputContext,
                     revision: revision, index: index, highlighted: highlighted,
                     height: barHeightExcludePreedit, expanded: false, minimumWidth: nil
-                  ).onAppear {
+                  )
+                  .minimumScaleFactor(index == 0 ? 0.5 : 1)
+                  .frame(maxWidth: index == 0 ? stripWidth : nil)
+                  .background {
+                    if index == 0 {
+                      GeometryReader { geometry in
+                        let rect = geometry.frame(in: .named(CandidateCoordinateSpace.strip))
+                        Color.clear.preference(
+                          key: CandidateViewport.self, value: .init(firstCandidate: rect))
+                      }
+                    }
+                  }
+                  .onAppear {
                     if pendingScroll >= 0 && !scrollEnd
                       && index == candidates.count - candidateCountInRow
                     {
@@ -229,15 +229,47 @@ struct CandidateBarView: View {
                     }
                   }
                 }
-                Spacer()
               }.frame(
                 height: barHeightExcludePreedit
               )
               // Re-render so the first candidate exists when scrolling back to it.
               .id(batch)
-            }.scrollIndicators(.hidden)  // Hide scroll bar as native keyboard.
-              .modifier(CandidateTrailingFade())
-              .padding(.leading, modern ? modernPhoneKeySideInset + 3 : columnGap / 2)
+              .background {
+                GeometryReader { geometry in
+                  let rect = geometry.frame(in: .named(CandidateCoordinateSpace.strip))
+                  Color.clear.preference(key: CandidateViewport.self, value: .init(content: rect))
+                }
+              }
+            }.frame(width: candidates.isEmpty && !showsLayerBackButton ? nil : stripWidth)
+              .background {
+                GeometryReader { geometry in
+                  Color.clear.preference(
+                    key: CandidateViewport.self, value: .init(viewport: geometry.size))
+                }
+              }
+              .coordinateSpace(name: CandidateCoordinateSpace.strip)
+              .onPreferenceChange(CandidateViewport.self) { frames in
+                guard let content = frames.content, let viewport = frames.viewport,
+                  content.maxX > viewport.width + 1
+                else {
+                  stripFadeWidth = 0
+                  return
+                }
+                let firstEnd = max(0, frames.firstCandidate?.maxX ?? 0)
+                stripFadeWidth = max(0, min(candidateTrailingFadeWidth, viewport.width - firstEnd))
+              }
+              .scrollIndicators(.hidden)
+              .mask(alignment: .trailing) {
+                HStack(spacing: 0) {
+                  Rectangle()
+                  if stripFadeWidth > 0 {
+                    LinearGradient(
+                      colors: [.black, .clear], startPoint: .leading, endPoint: .trailing
+                    ).frame(width: stripFadeWidth)
+                  }
+                }
+              }
+              .padding(.leading, stripInset)
               .onChange(of: [batch, highlighted]) { newValues in
                 // Watch batch so loading more candidates does not reset the scroll position.
                 let newHighlighted = newValues[1]
@@ -278,22 +310,21 @@ struct CandidateBarView: View {
                 x: 0, y: 0, width: keyWidth, height: keyHeight,
                 background: getFunctionBackground(colorScheme),
                 pressedBackground: getNormalBackground(colorScheme),
-                foreground: scrollDisabledState.up
+                foreground: upDisabled
                   ? disabledForeground : getNormalForeground(colorScheme),
                 shadow: getShadow(colorScheme),
                 action: GestureAction(
                   onTap: {
-                    if pendingScroll >= 0 {
-                      withAnimation {
-                        proxy.scrollTo(
-                          max((topRow(expandedRowPitch) - 1) / 5 * 5, 0), anchor: .top)
+                    if isBulk {
+                      if let row = pageRows.up {
+                        withAnimation { proxy.scrollTo(row, anchor: .top) }
                       }
                     } else {
                       page(inputContext, false)
                     }
                   }
                 ),
-                disable: scrollDisabledState.up
+                disable: upDisabled
               )
 
             Image(systemName: "arrow.down")
@@ -304,29 +335,26 @@ struct CandidateBarView: View {
                 x: 0, y: 0, width: keyWidth, height: keyHeight,
                 background: getFunctionBackground(colorScheme),
                 pressedBackground: getNormalBackground(colorScheme),
-                foreground: scrollDisabledState.down
+                foreground: downDisabled
                   ? disabledForeground : getNormalForeground(colorScheme),
                 shadow: getShadow(colorScheme),
                 action: GestureAction(
                   onTap: {
-                    if pendingScroll >= 0 {
-                      withAnimation {
-                        // Clamp to the last loaded row: a row id past the end does not scroll.
-                        proxy.scrollTo(
-                          min(
-                            (topRow(expandedRowPitch) + 1) / 5 * 5 + 5,
-                            max(rowItemCount.count - 1, 0)),
-                          anchor: .top)
+                    if isBulk {
+                      if let row = pageRows.down {
+                        withAnimation { proxy.scrollTo(row, anchor: .top) }
+                      } else if !scrollEnd {
+                        loadMoreCandidates(candidates.count, candidateCountInScreen)
                       }
                     } else {
                       page(inputContext, true)
                     }
                   }
                 ),
-                disable: scrollDisabledState.down
+                disable: downDisabled
               )
               .accessibilityLabel(Text("下一页候选"))
-              .accessibilityValue(Text(verbatim: scrollDisabledState.down ? "end" : "more"))
+              .accessibilityValue(Text(verbatim: downDisabled ? "end" : "more"))
               .accessibilityIdentifier("TinyPYNextCandidates")
 
             BackspaceView(x: 0, y: 0, width: keyWidth, height: keyHeight)
@@ -344,7 +372,7 @@ struct CandidateBarView: View {
           } else {
             Rectangle()
               .frame(
-                width: modern ? 2 / displayScale : 1,
+                width: dividerWidth,
                 height: modern ? modernExpandDividerHeight : barHeight * expandDividerRatio
               )
               .foregroundStyle(dividerColor)

@@ -184,10 +184,10 @@ struct SyncConfigView: View {
       }
       HStack {
         Circle()
-          .fill(hasFullAccess == true ? Color.green : Color.red)
+          .fill(hasFullAccess.map { $0 ? Color.green : Color.red } ?? Color.secondary)
           .frame(width: 12, height: 12)
         if hasFullAccess == nil {
-          Text("请切换到 TinyPY 拼音键盘")
+          Text("长按地球键，选「TinyPY 拼音」。")
         } else if hasFullAccess == true {
           Text("键盘已获完全访问")
         } else {

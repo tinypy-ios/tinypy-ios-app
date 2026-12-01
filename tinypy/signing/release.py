@@ -17,6 +17,7 @@ from identity import create_identity, load_identity, password, run, signing_keyc
 
 GROUPS = "com.apple.security.application-groups"
 PROFILE_TYPE = "IOS_APP_ADHOC"
+SIGNED_IPA_NAME = "TinyPY.ipa"
 MACH_O = {bytes.fromhex(value) for value in (
     "feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca",
 )}
@@ -147,7 +148,7 @@ def signing_entitlements(template_path, profile, identifier, app_group, team, pa
 
 def write_ota(output, base, info):
     template = Path(__file__).with_name("manifest.plist.in").read_text("utf-8")
-    manifest = template.replace("{{IPA_URL}}", html.escape(f"{base}/TinyPY.ipa"))
+    manifest = template.replace("{{SIGNED_IPA_URL}}", html.escape(f"{base}/{SIGNED_IPA_NAME}"))
     manifest = manifest.replace("{{BUNDLE_IDENTIFIER}}", html.escape(info["CFBundleIdentifier"]))
     manifest = manifest.replace("{{BUNDLE_VERSION}}", html.escape(info["CFBundleVersion"]))
     plistlib.loads(manifest.encode())
@@ -212,12 +213,12 @@ def release(api, scratch, source, artifacts, identifier, extension_id, app_group
                 raise SigningError(f"Signed {label} entitlements differ from the authorized entitlements.")
             print(f"{label}: signed App Group and application-identifier verified.")
 
-    run("Could not package TinyPY.ipa.", "zip", "-q", "-y", "-r", "TinyPY.ipa", "Payload", cwd=output)
+    run(f"Could not package {SIGNED_IPA_NAME}.", "zip", "-q", "-y", "-r", SIGNED_IPA_NAME, "Payload", cwd=output)
     write_ota(output, base, info)
     artifacts.mkdir(parents=True, exist_ok=True)
     archive = artifacts.resolve() / "TinyPY-Ad-Hoc.7z"
     run("Could not encrypt the release archive.", "7zz", "a", "-t7z", "-mx=1", "-mhe=on",
-        f"-p{asset_password}", str(archive), "TinyPY.ipa", "manifest.plist", "index.html", cwd=output)
+        f"-p{asset_password}", str(archive), SIGNED_IPA_NAME, "manifest.plist", "index.html", cwd=output)
     run("Encrypted release archive failed integrity check.", "7zz", "t", f"-p{asset_password}", str(archive))
 
 

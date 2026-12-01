@@ -21,7 +21,7 @@ on:
         description: Successful tinypy ci run ID (check-release-inputs or release)
         type: string
       e2e_run_ids:
-        description: Comma-separated e2e run IDs with typing passes on that build
+        description: E2E run IDs for that build (three typing passes total; lifecycle and all sizes per run)
         type: string
 
 permissions:
@@ -121,7 +121,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - uses: actions/upload-artifact@v7
+      - name: Upload encrypted TinyPY.ipa handoff
+        uses: actions/upload-artifact@v7
         if: inputs.operation == 'release'
         with:
           name: TinyPY-Ad-Hoc

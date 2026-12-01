@@ -28,6 +28,10 @@ private final class TinyPYHomeModel: ObservableObject {
       "PlugIns/Rime.appex"))?.bundleIdentifier
   private var fullAccessCheckStarted = Date()
 
+  var canEditSharedData: Bool {
+    appGroupAvailable && keyboardEnabled && fullAccess == true
+  }
+
   func invalidateFullAccess() {
     fullAccessCheckStarted = Date()
     fullAccess = nil
@@ -118,7 +122,7 @@ private final class TinyPYHomeModel: ObservableObject {
 
   func restore(_ phrases: [DeletedPhrase]) {
     refreshDeletedPhrases()
-    guard !phrases.isEmpty else { return }
+    guard canEditSharedData, !phrases.isEmpty else { return }
     var requests = restoreRequests()
     requests.formUnion(phrases.map(\.id))
     let text =
@@ -154,7 +158,7 @@ private final class TinyPYHomeModel: ObservableObject {
   }
 
   private func write(_ text: String, to file: String) -> Bool {
-    guard appGroupAvailable else { return false }
+    guard canEditSharedData else { return false }
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       try Data(text.utf8).write(to: directory.appendingPathComponent(file), options: .atomic)
@@ -184,7 +188,7 @@ struct TinyPYHomeView: View {
             .autocorrectionDisabled()
             .accessibilityIdentifier("TinyPYHome-TrialField")
           if model.keyboardEnabled {
-            Text("如果出现的不是 TinyPY，请按住地球键，选「TinyPY 拼音」。")
+            Text("长按地球键，选「TinyPY 拼音」。")
               .font(.footnote)
               .foregroundStyle(.secondary)
           }
@@ -197,7 +201,7 @@ struct TinyPYHomeView: View {
             get: { model.glossEnabled },
             set: { model.setGloss(hints: $0, pos: model.partOfSpeechEnabled) })
         )
-        .disabled(!appGroupAvailable)
+        .disabled(!model.canEditSharedData)
         .accessibilityIdentifier("TinyPYHome-GlossToggle")
         Toggle(
           "显示词性（n. / v.）",
@@ -205,8 +209,9 @@ struct TinyPYHomeView: View {
             get: { model.partOfSpeechEnabled },
             set: { model.setGloss(hints: model.glossEnabled, pos: $0) })
         )
-        .disabled(!appGroupAvailable || !model.glossEnabled)
+        .disabled(!model.canEditSharedData || !model.glossEnabled)
         .accessibilityIdentifier("TinyPYHome-PartOfSpeechToggle")
+        sharedControlNote
       }
       deletedPhrasesSection
       moreSection
@@ -226,6 +231,7 @@ struct TinyPYHomeView: View {
       NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
     ) { _ in
       model.invalidateFullAccess()
+      showingRestoreAll = false
     }
     .onReceive(
       NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
@@ -248,9 +254,10 @@ struct TinyPYHomeView: View {
     .alert("恢复全部已删除的词？", isPresented: $showingRestoreAll) {
       Button("取消", role: .cancel) {}
       Button("全部恢复", role: .destructive) { model.restore(restoreAllSnapshot) }
+        .disabled(!model.canEditSharedData)
         .accessibilityIdentifier("TinyPYHome-ConfirmRestoreAll")
     } message: {
-      Text("当前列表里的词都会恢复，之后会重新出现在候选中。")
+      Text("这会恢复共享列表中的词，下次用 TinyPY 打字时生效。")
     }
     .alert("未能保存，请重试。", isPresented: $model.showingWriteError) {
       Button("好", role: .cancel) {}
@@ -259,10 +266,18 @@ struct TinyPYHomeView: View {
 
   private var setupSection: some View {
     let fullAccessTitle: String
+    let fullAccessHint: String
     switch model.fullAccess {
-    case true?: fullAccessTitle = "完全访问已开启"
-    case false?: fullAccessTitle = "完全访问未开启"
-    case nil: fullAccessTitle = "完全访问 · 待检查"
+    case true?:
+      fullAccessTitle = "完全访问已开启"
+      fullAccessHint = ""
+    case false?:
+      fullAccessTitle = "完全访问未开启"
+      fullAccessHint = "在设置中选「TinyPY 拼音 → 允许完全访问」"
+    case nil:
+      fullAccessTitle = "完全访问 · 等待 TinyPY 键盘"
+      fullAccessHint = model.keyboardEnabled
+        ? "在试打框长按地球键，选「TinyPY 拼音」。" : "添加键盘后即可检查。"
     }
     return Section("启用键盘") {
       setupStep(
@@ -273,14 +288,11 @@ struct TinyPYHomeView: View {
           ? "TinyPYHome-KeyboardEnabled" : "TinyPYHome-KeyboardStep")
       setupStep(
         fullAccessTitle,
-        path: model.fullAccess == true ? "" : "再点 TinyPY → 允许完全访问",
+        path: fullAccessHint,
         complete: model.fullAccess,
         identifier: "TinyPYHome-FullAccessStep")
       if model.fullAccess == false {
-        Text("关闭完全访问后仍能打字；但首页的释义、工具栏和已删除词功能需要完全访问。")
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-        Text("开关完全访问后，键盘下次启动时会合并两边学过的词；删词和恢复以最后一次操作为准。")
+        Text("不开完全访问也能打字。此时键盘使用自己的词库和删词记录。")
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
@@ -320,22 +332,28 @@ struct TinyPYHomeView: View {
       }
     }
     .accessibilityElement(children: .combine)
-    .accessibilityValue(complete.map { $0 ? "已完成" : "未启用" } ?? "待检查")
+    .accessibilityValue(complete.map { $0 ? "已完成" : "未启用" } ?? "等待 TinyPY 键盘")
     .accessibilityIdentifier(identifier)
   }
 
   private var deletedPhrasesSection: some View {
-    Section("已删除的词") {
+    Section("共享删词记录") {
       if !appGroupAvailable {
         Text("此安装无法与键盘共享数据。")
           .foregroundStyle(.secondary)
           .accessibilityIdentifier("TinyPYHome-SharedDataUnavailable")
       } else {
-        Text("在键盘上恢复：逐字打两遍，如 `ping` 选「苹」、`guo` 选「果」，再来一遍。每个字在上一个字后 8 秒内选好。")
+        if !model.canEditSharedData {
+          Text("这里只显示共享记录，不是关闭完全访问时键盘自己的记录。")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+          sharedControlNote
+        }
+        Text("在键盘上逐字打两遍可恢复。每遍用 `ping` 选「苹」，8 秒内再用 `guo` 选「果」。")
           .font(.footnote)
           .foregroundStyle(.secondary)
         if model.deletedPhrases.isEmpty {
-          Text("还没有删过词。长按候选词就能删除它。")
+          Text("共享列表里没有删词记录。")
             .foregroundStyle(.secondary)
             .accessibilityIdentifier("TinyPYHome-DeletedEmpty")
         } else {
@@ -353,6 +371,7 @@ struct TinyPYHomeView: View {
                 model.restore([phrase])
               }
               .buttonStyle(.borderless)
+              .disabled(!model.canEditSharedData)
               .accessibilityLabel("恢复\(phrase.word)，\(phrase.code)")
               .accessibilityIdentifier("TinyPYHome-Restore-\(phrase.code)-\(phrase.word)")
             }
@@ -361,8 +380,9 @@ struct TinyPYHomeView: View {
             restoreAllSnapshot = model.deletedPhrases
             showingRestoreAll = true
           }
+          .disabled(!model.canEditSharedData)
           .accessibilityIdentifier("TinyPYHome-RestoreAll")
-          if model.restorePending {
+          if model.restorePending && model.canEditSharedData {
             Text("恢复会在你下次用 TinyPY 打字时生效。")
               .font(.footnote)
               .foregroundStyle(.secondary)
@@ -370,6 +390,20 @@ struct TinyPYHomeView: View {
           }
         }
       }
+    }
+  }
+
+  @ViewBuilder
+  private var sharedControlNote: some View {
+    if !appGroupAvailable {
+      Text("此安装无法与键盘共享数据。")
+        .font(.footnote).foregroundStyle(.secondary)
+    } else if model.fullAccess == false {
+      Text("开启完全访问后可用。")
+        .font(.footnote).foregroundStyle(.secondary)
+    } else if !model.canEditSharedData {
+      Text("确认完全访问已开启后可用。")
+        .font(.footnote).foregroundStyle(.secondary)
     }
   }
 
@@ -381,8 +415,9 @@ struct TinyPYHomeView: View {
           get: { model.showsKeyboardToolbar },
           set: { model.setKeyboardToolbar($0) })
       )
-      .disabled(!appGroupAvailable)
+      .disabled(!model.canEditSharedData)
       .accessibilityIdentifier("TinyPYHome-KeyboardToolbarToggle")
+      sharedControlNote
       ConfigLinkView(title: "剪贴板", uri: "fcitx://config/addon/iosfrontend/Clipboard")
         .accessibilityIdentifier("TinyPYHome-More-Clipboard")
       NavigationLink("数据管理", destination: DataManagerView())
@@ -406,7 +441,7 @@ private struct TinyPYAccessCheckView: View {
   var body: some View {
     NavigationStack {
       Form {
-        Text("轻点地球键切换到 TinyPY。")
+        Text("长按地球键，选「TinyPY 拼音」。")
         TextField("检查完全访问", text: $probe)
           .focused($focused)
           .textInputAutocapitalization(.never)

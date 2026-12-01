@@ -63,35 +63,48 @@ def test_manual_revision_must_be_test_only_descendant():
     assert not release_inputs.test_only({"status": "ahead", "files": files})
 
 
-def test_only_successful_typing_jobs_qualify():
-    jobs = [
-        {"name": "simulator (1)", "conclusion": "success"},
-        {"name": "simulator (2)", "conclusion": "failure"},
-        {"name": "screens (largest)", "conclusion": "success"},
-    ]
-    assert release_inputs.qualifying_slots(jobs + jobs) == ["1"]
+@pytest.mark.parametrize("name", release_inputs.REQUIRED_E2E)
+@pytest.mark.parametrize("result", [None, "failure", "cancelled", "skipped"])
+def test_latest_required_e2e_job_must_succeed(name, result):
+    job = {"name": name, "conclusion": result, "run_attempt": 3}
+    with pytest.raises(release_inputs.InputError, match="latest .* job must succeed"):
+        release_inputs.required_job({name: job} if result else {}, name, RUN)
+    job["conclusion"] = "success"
+    assert release_inputs.required_job({name: job}, name, RUN) is job
 
 
-@pytest.mark.parametrize(("outcome", "expected"), [("", True), ("<skipped/>", False)])
-def test_only_real_typing_pass_counts(tmp_path, outcome, expected):
+@pytest.mark.parametrize("test_name", ["test_typing", "test_full_access_lifecycle", "test_screens"])
+@pytest.mark.parametrize("outcome", ["", "<skipped/>", "<failure/>", "<error/>"])
+def test_only_real_scenario_pass_counts(tmp_path, test_name, outcome):
     retry = {"attempt": 1, "infrastructure_retry": True, "pytest_exit_code": 1, "passed": False}
     typing = {"attempt": 2, "infrastructure_retry": False, "pytest_exit_code": 0, "passed": True}
     (tmp_path / "memory.json").write_text(json.dumps({"runs": [retry, typing]}), encoding="utf-8")
     run = tmp_path / "run-2"
     run.mkdir()
     (run / "pytest.xml").write_text(
-        f'<testsuite><testcase name="test_typing">{outcome}</testcase></testsuite>',
+        f'<testsuite><testcase name="{test_name}">{outcome}</testcase></testsuite>',
         encoding="utf-8",
     )
-    assert release_inputs.typing_pass(tmp_path) is expected
+    assert release_inputs.scenario_pass(tmp_path, test_name) is (not outcome)
+    assert not release_inputs.scenario_pass(tmp_path, "test_unrelated")
 
 
-def test_rerun_artifacts_must_be_unique_by_name():
-    live = {"name": "os64-signing-app", "expired": False}
-    stale = {"name": "os64-signing-app", "expired": True}
-    other = {"name": "Fcitx5.ipa", "expired": False}
-    assert release_inputs.single_artifact([live, stale, other], "os64-signing-app") is live
-    with pytest.raises(release_inputs.InputError):
-        release_inputs.single_artifact([live, dict(live), other], "os64-signing-app")
-    with pytest.raises(release_inputs.InputError):
-        release_inputs.single_artifact([stale, other], "os64-signing-app")
+def test_only_artifact_created_during_latest_job_attempt_qualifies():
+    name = "tinypy-screens-largest"
+    job = {
+        "name": "screens (largest)",
+        "run_attempt": 3,
+        "started_at": "2026-12-01T10:48:36Z",
+        "completed_at": "2026-12-01T11:43:20Z",
+    }
+    live = {"name": name, "expired": False, "id": 20, "created_at": "2026-12-01T11:43:17Z"}
+    stale = {**live, "id": 10, "created_at": "2026-12-01T08:32:03Z"}
+    other = {**live, "id": 21, "name": "tinypy-screens-smallest"}
+    late = {**live, "id": 30, "created_at": "2026-12-01T11:43:30Z"}
+    assert release_inputs.attempt_artifact([late, stale, other, live], name, job) is live
+    with pytest.raises(release_inputs.InputError, match="attempt 3, found 2"):
+        release_inputs.attempt_artifact([live, {**live, "id": 22}], name, job)
+    with pytest.raises(release_inputs.InputError, match="attempt 3, found 0"):
+        release_inputs.attempt_artifact([stale, other], name, job)
+    with pytest.raises(release_inputs.InputError, match="attempt 3 has expired"):
+        release_inputs.attempt_artifact([stale, {**live, "expired": True}], name, job)
