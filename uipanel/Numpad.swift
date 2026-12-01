@@ -28,7 +28,7 @@ struct NumpadView: View {
 
   var body: some View {
     let keyboardHeight = getKeyboardHeight(totalHeight)
-    let keyHeight = keyboardHeight / 4
+    let keyHeight = getKeyRowHeight(totalHeight, rowCount: numpadRows.count)
     let sideInset = usesModernPhoneLayout ? modernPhoneKeySideInset : 0
     let topOffset = usesModernPhoneLayout ? modernPhoneKeyRowGap / 2 : 0
     let gridWidth = max(0, width - 2 * sideInset)

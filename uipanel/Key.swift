@@ -65,6 +65,7 @@ private func parseLongPressCells(_ longPress: [String: Any]?) -> [LongPressCell]
 
 struct KeyView: View {
   @Environment(\.colorScheme) var colorScheme
+  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -77,15 +78,17 @@ struct KeyView: View {
   let subLabel: [String: String]?
   let swipeUp: [String: Any]?
   let longPress: [String: Any]?
+  var modernNumeric = false
 
   private var fontSize: CGFloat {
-    getKeyLabelFontSize(height)
+    modernNumeric ? 22 : getKeyLabelFontSize(height)
   }
 
   var body: some View {
     let longPressCells = parseLongPressCells(longPress)
     Text(label)
       .font(.system(size: fontSize, weight: .regular))
+      .offset(y: modernPhoneKeycaps ? -2 : 0)
       .accessibilityIdentifier("TinyPYKey-\(key)")
       .keyProperties(
         x: x, y: y, width: width, height: height,
@@ -131,6 +134,7 @@ struct KeyView: View {
 
 struct SpaceView: View {
   @Environment(\.colorScheme) var colorScheme
+  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -141,9 +145,10 @@ struct SpaceView: View {
 
   var body: some View {
     Text(label)
-      .font(.system(size: 11))
-      .foregroundStyle(.secondary)
-      .padding(.trailing, 5)
+      .font(.system(size: modernPhoneKeycaps ? 13 : 11))
+      .condition(modernPhoneKeycaps) { $0.foregroundStyle(modernSpaceLegendColor(colorScheme)) }
+      .condition(!modernPhoneKeycaps) { $0.foregroundStyle(.secondary) }
+      .padding(.trailing, modernPhoneKeycaps && !usesWidePhoneLayout ? 6 : 5)
       .padding(.bottom, 3)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
       .accessibilityIdentifier("TinyPYKey-Space")
@@ -304,6 +309,7 @@ struct GlobeView: View {
 struct EnterView: View {
   @Environment(\.colorScheme) var colorScheme
   @Environment(\.functionKeyIconScale) private var iconScale
+  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -323,7 +329,7 @@ struct EnterView: View {
         Image(systemName: label == returnLabel ? "return.left" : "return")
           .resizable()
           .aspectRatio(contentMode: .fit)
-          .frame(height: height * iconScale)
+          .frame(height: modernPhoneKeycaps ? 17 : height * iconScale)
           .accessibilityLabel(Text(verbatim: returnLabel))
       } else {
         Text(label).font(.system(size: labelFontSize(label)))
@@ -421,6 +427,7 @@ struct ShiftView: View {
 
 struct SymbolsKeyView: View {
   @Environment(\.colorScheme) var colorScheme
+  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -429,6 +436,7 @@ struct SymbolsKeyView: View {
 
   var body: some View {
     Text("#+=")
+      .font(modernPhoneKeycaps ? .system(size: 13.5) : nil)
       .accessibilityIdentifier("TinyPYKey-Symbols")
       .keyProperties(
         x: x, y: y, width: width, height: height,
@@ -450,6 +458,7 @@ struct SymbolsKeyView: View {
 
 struct NumpadKeyView: View {
   @Environment(\.colorScheme) var colorScheme
+  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -458,6 +467,7 @@ struct NumpadKeyView: View {
 
   var body: some View {
     Text("123")
+      .font(modernPhoneKeycaps ? .system(size: longPressShowsBrowser ? 14 : 18) : nil)
       .accessibilityIdentifier("TinyPYKey-123")
       .keyProperties(
         x: x, y: y, width: width, height: height,
@@ -477,6 +487,7 @@ struct NumpadKeyView: View {
 
 struct LanguageKeyView: View {
   @Environment(\.colorScheme) var colorScheme
+  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
   @ObservedObject private var viewModel = vm
   let x: CGFloat
   let y: CGFloat
@@ -485,6 +496,7 @@ struct LanguageKeyView: View {
 
   var body: some View {
     Text(viewModel.asciiMode ? "英" : "中")
+      .font(modernPhoneKeycaps ? .system(size: 20) : nil)
       .accessibilityIdentifier("TinyPYKey-Lang")
       .keyProperties(
         x: x, y: y, width: width, height: height,
@@ -500,6 +512,7 @@ struct LanguageKeyView: View {
 
 struct PinyinKeyView: View {
   @Environment(\.colorScheme) var colorScheme
+  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -507,6 +520,7 @@ struct PinyinKeyView: View {
 
   var body: some View {
     Text("拼音")
+      .font(modernPhoneKeycaps ? .system(size: 14) : nil)
       .accessibilityIdentifier("TinyPYKey-Pinyin")
       .keyProperties(
         x: x, y: y, width: width, height: height,

@@ -7,7 +7,8 @@ let columnGap: CGFloat = 5
 let modernPhoneKeySideInset: CGFloat = 3.5
 let modernPhoneKeyColumnGap: CGFloat = 6
 let modernPhoneKeyRowGap: CGFloat = 11
-let modernPhoneKeyCornerRadius: CGFloat = 8.5
+@MainActor
+func modernPhoneCornerRadius() -> CGFloat { usesWidePhoneLayout ? 8.5 : 7.75 }
 
 var usesModernKeyColors: Bool {
   if #available(iOS 26, *) {

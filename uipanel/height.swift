@@ -38,8 +38,7 @@ func getKeyboardState() -> KeyboardState {
   return .landscape
 }
 
-// Apple's band is 36 pt; 4 pt more keeps the candidate and its gloss line unshrunk.
-private let modernPhoneBarHeight: CGFloat = 40
+private let modernPhoneBarHeight: CGFloat = 36
 
 @MainActor
 var usesModernPhoneLayout: Bool {
@@ -48,13 +47,19 @@ var usesModernPhoneLayout: Bool {
 }
 
 @MainActor
+var usesWidePhoneLayout: Bool { UIScreen.main.bounds.width >= 414 }
+
+@MainActor
+private var modernPhoneRowHeight: CGFloat { usesWidePhoneLayout ? 56 : 54 }
+
+@MainActor
 func getDefaultTotalHeight() -> CGFloat {
   switch getKeyboardState() {
   case .portrait:
     let height = UIScreen.main.bounds.height
     if usesModernPhoneLayout {
-      let rowHeight: CGFloat = UIScreen.main.bounds.width >= 414 ? 56 : 54
-      return modernPhoneBarHeight + 4 * rowHeight
+      let bottomTrim: CGFloat = usesWidePhoneLayout ? 4 : 5
+      return modernPhoneBarHeight + 4 * modernPhoneRowHeight - bottomTrim
     }
     if height < 1000 {
       // The 414 × 896 phones share the larger keyboard with Plus and Pro Max models.
@@ -106,6 +111,15 @@ func getKeyLabelFontSize(_ rowHeight: CGFloat) -> CGFloat {
 @MainActor
 func getKeyboardHeight(_ totalHeight: CGFloat) -> CGFloat {
   return totalHeight - getBarHeight(totalHeight)
+}
+
+@MainActor
+func getKeyRowHeight(_ totalHeight: CGFloat, rowCount: Int) -> CGFloat {
+  guard rowCount > 0 else { return 0 }
+  if usesModernPhoneLayout && rowCount == 4 {
+    return modernPhoneRowHeight
+  }
+  return getKeyboardHeight(totalHeight) / CGFloat(rowCount)
 }
 
 @MainActor
