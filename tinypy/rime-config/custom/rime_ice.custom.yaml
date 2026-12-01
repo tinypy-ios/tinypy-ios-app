@@ -36,10 +36,12 @@ patch:
     comment_format:
       - xform/^.+$//
 
-  # 英文释义分层模式：多字词（>=2字）简拼/半拼直接按 librime 精确读音显示，单字仍须全拼以防单字母闪烁与多音字歧义
+  # 英文释义分层模式：多字词（>=2字）简拼/半拼直接按 librime 精确读音显示，单字仍须全拼以防单字母闪烁与多音字歧义；
+  # 同时开启 melt_eng 纯英文候选的极简中文释义（双向离线词典）
   english_hints:
     strict_full_pinyin: false
     strict_single_char_full_pinyin: true
+    enable_en_to_zh: true
     max_len: 36
 
   # 删词黑名单快捷键（小狼毫候选窗右键补丁与安卓长按均触发此键；全拼累计重打 2 次自动解除简拼屏蔽）
@@ -86,6 +88,7 @@ patch:
 
   engine/filters:
     - lua_filter@*corrector
+    - lua_filter@*tinypy_corrector
     - lua_filter@*english_hints
     - lua_filter@*phrase_blacklist_filter
     - reverse_lookup_filter@radical_reverse_lookup

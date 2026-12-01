@@ -16,6 +16,7 @@ REPO_ROOT = RIME_CONFIG_DIR.parent
 
 sys.path.insert(0, str(TOOLS_DIR))
 import build_english_index  # noqa: E402
+import clean_cn_dicts  # noqa: E402
 import migrate_tinypy  # noqa: E402
 
 
@@ -71,6 +72,42 @@ class TestEnglishIndex(unittest.TestCase):
         self.assertIn(("女", "nv"), spot)
         self.assertIn(("略", "lve"), spot)
         self.assertIn(("中国", "zhong guo"), spot)
+
+    def test_v211_full_bilingual_pos_and_purity_gates(self) -> None:
+        import re
+
+        pos_re = re.compile(r"^(?:n|v|vt|vi|adj|adv|prep|conj|pron|num|det|int|part|cl|aux|phr|abbr)\.\s+")
+        bad_meta_re = re.compile(
+            r"(?:\b(?:interjection of|interjection expressing|modal particle indicating|"
+            r"classifier used before|classifier indicating|variant of|old variant|erhua variant|"
+            r"CL:|Kangxi radical|nonverbal grunt|completed action marker)\b|\(|\)|\[|\]|[\u4e00-\u9fff])",
+            re.I,
+        )
+        zh_lines = (RIME_CONFIG_DIR / "data" / "english_gloss.tsv").read_text(encoding="utf-8").splitlines()[1:]
+        zh_map: dict[tuple[str, str], str] = {}
+        for idx, ln in enumerate(zh_lines, start=2):
+            w, py, wp, pl = ln.split("\t")
+            self.assertRegex(wp, pos_re, f"ZH->EN line {idx} missing POS: {ln!r}")
+            self.assertIsNone(bad_meta_re.search(wp), f"ZH->EN line {idx} has forbidden meta/paren/CJK: {ln!r}")
+            zh_map[(w, py)] = wp
+        for k in (("先前", "xian qian"), ("闲钱", "xian qian"), ("现钱", "xian qian"), ("啊", "a"), ("呢", "ne"), ("个", "ge"), ("我知道", "wo zhi dao")):
+            self.assertIn(k, zh_map)
+            self.assertRegex(zh_map[k], pos_re)
+        self.assertNotIn("interjection", zh_map[("啊", "a")].lower())
+        self.assertNotIn("empress", zh_map[("后", "hou")].lower())
+
+        en_lines = (RIME_CONFIG_DIR / "data" / "en_to_zh_gloss.tsv").read_text(encoding="utf-8").splitlines()[1:]
+        self.assertGreater(len(en_lines), 20_000)
+        en_map: dict[str, str] = {}
+        for idx, ln in enumerate(en_lines, start=2):
+            w, wp, pl = ln.split("\t")
+            self.assertRegex(wp, pos_re, f"EN->ZH line {idx} missing POS: {ln!r}")
+            self.assertTrue(re.search(r"[\u4e00-\u9fff]", wp), f"EN->ZH line {idx} missing CJK: {ln!r}")
+            self.assertFalse(any(c in wp for c in "()（）[]"), f"EN->ZH line {idx} has paren: {ln!r}")
+            en_map[w] = wp
+        for w in ("AJAX", "APIs", "latency", "cache", "adds", "caches", "latencies", "has"):
+            self.assertIn(w, en_map)
+            self.assertRegex(en_map[w], pos_re)
 
 
 class TestMigrateTinyPY(unittest.TestCase):
@@ -146,7 +183,8 @@ class TestRimeConfigsAndLua(unittest.TestCase):
 
         self.assertTrue(ice_cfg["patch"]["translator/keep_comments"])
         filters = ice_cfg["patch"]["engine/filters"]
-        self.assertLess(filters.index("lua_filter@*corrector"), filters.index("lua_filter@*english_hints"))
+        self.assertLess(filters.index("lua_filter@*corrector"), filters.index("lua_filter@*tinypy_corrector"))
+        self.assertLess(filters.index("lua_filter@*tinypy_corrector"), filters.index("lua_filter@*english_hints"))
         self.assertIn("lua_filter@*phrase_blacklist_filter", filters)
 
         procs = ice_cfg["patch"]["engine/processors"]
@@ -155,6 +193,7 @@ class TestRimeConfigsAndLua(unittest.TestCase):
         self.assertEqual(ice_cfg["patch"]["phrase_blacklist"]["recover_threshold"], 2)
         self.assertFalse(ice_cfg["patch"]["english_hints"]["strict_full_pinyin"])
         self.assertTrue(ice_cfg["patch"]["english_hints"]["strict_single_char_full_pinyin"])
+        self.assertTrue(ice_cfg["patch"]["english_hints"]["enable_en_to_zh"])
 
         # Verify every lua_*@*<name> in rime_ice.custom.yaml exists in either rime-config/lua or upstream/rime-ice/lua
         lua_dirs = [RIME_CONFIG_DIR / "lua", REPO_ROOT / "upstream" / "rime-ice" / "lua"]
@@ -180,6 +219,7 @@ class TestRimeConfigsAndLua(unittest.TestCase):
         lua_dir = RIME_CONFIG_DIR / "lua"
         expected = [
             "english_hints.lua",
+            "tinypy_corrector.lua",
             "phrase_blacklist_store.lua",
             "phrase_blacklist_processor.lua",
             "phrase_blacklist_filter.lua",
@@ -192,6 +232,42 @@ class TestRimeConfigsAndLua(unittest.TestCase):
             self.assertIn("return ", text)
             if name != "phrase_blacklist_store.lua":
                 self.assertIn("function M.func(", text)
+
+    def test_typo_purification_pipeline(self) -> None:
+        banlist = RIME_CONFIG_DIR / "data" / "typo_banlist.txt"
+        corrector = RIME_CONFIG_DIR / "data" / "typo_corrector.tsv"
+        self.assertTrue(banlist.is_file())
+        self.assertTrue(corrector.is_file())
+        banned = clean_cn_dicts.load_banlist(banlist)
+        self.assertIn("奢饰品", banned)
+        self.assertIn("上司公司", banned)
+        self.assertIn("证卷公司", banned)
+        self.assertIn("变数箱", banned)
+        self.assertIn("办公司", banned)
+        self.assertNotIn("奢侈品", banned)
+        self.assertNotIn("渡过难关", banned)
+        self.assertNotIn("殊礼", banned)
+        self.assertNotIn("罗辑", banned)
+        self.assertNotIn("倒阁", banned)
+        self.assertNotIn("悲恸欲绝", banned)
+        self.assertNotIn("取指", banned)
+        self.assertNotIn("按闹分配", banned)
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "tencent.dict.yaml").write_text("---\nname: tencent\n...\n奢饰品\t100\n奢侈品\t100\n", encoding="utf-8")
+            (d / "others.dict.yaml").write_text("---\nname: others\n...\n剖腹产\tpao fu chan\n", encoding="utf-8")
+            stats = clean_cn_dicts.clean_staged_dicts(d, banlist, corrector)
+            self.assertEqual(stats["removed_tencent.dict.yaml"], 1)
+            self.assertGreaterEqual(stats["redirects_added"], 8)
+            t_out = (d / "tencent.dict.yaml").read_text(encoding="utf-8")
+            self.assertNotIn("奢饰品", t_out)
+            self.assertIn("奢侈品\t100", t_out)
+            o_out = (d / "others.dict.yaml").read_text(encoding="utf-8")
+            self.assertIn("奢侈品\tshe shi pin", o_out)
+            # Idempotent re-run adds 0 duplicates
+            stats2 = clean_cn_dicts.clean_staged_dicts(d, banlist, corrector)
+            self.assertEqual(stats2["redirects_added"], 0)
 
     def test_personal_symbols_format(self) -> None:
         sym_path = RIME_CONFIG_DIR / "custom" / "personal_symbols.txt"

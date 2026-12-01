@@ -1,0 +1,374 @@
+# TinyPY-TypoBanlist-v1
+# Dual-model blind-review consensus (Codex gpt-6.2-sol + Kimi k3.1-pro): 100% agreed typos/noise removed at build time.
+# Format: banned_word<TAB>canonical_or_dash<TAB>category<TAB>source_dict
+一个歌	一个个	BOTH_BAN	tencent
+一定死	一定是	BOTH_BAN	tencent
+一杯子	一辈子	BOTH_BAN	tencent
+一被子	一辈子	BOTH_BAN	tencent
+上司公司	上市公司	BOTH_BAN	tencent
+专买店	专卖店	BOTH_CORRECTOR	tencent
+世界三	世界上	BOTH_BAN	tencent
+中华名族	中华民族	BOTH_CORRECTOR	tencent
+主委会	组委会	BOTH_BAN	tencent
+什么了	什么呢	BOTH_BAN	ext
+今天死	今天是	BOTH_BAN	tencent
+代金卷	代金券	BOTH_CORRECTOR	tencent
+位客户	为客户	BOTH_BAN	tencent
+使可以	是可以	BOTH_BAN	base_low
+使政府	市政府	BOTH_BAN	tencent
+依个人	一个人	BOTH_BAN	ext
+信价比	性价比	BOTH_CORRECTOR	tencent
+免责申明	免责声明	BOTH_CORRECTOR	tencent
+入场卷	入场券	BOTH_CORRECTOR	tencent
+再一起	在一起	BOTH_BAN	tencent
+农名工	农民工	BOTH_CORRECTOR	tencent
+分辨女	分辨率	BOTH_BAN	base_low
+原因四	原因是	BOTH_BAN	tencent
+可刻	苛刻	BOTH_BAN	base
+可能死	可能是	BOTH_BAN	tencent
+右一次	有一次	BOTH_BAN	base_low
+名列前矛	名列前茅	BOTH_CORRECTOR	tencent
+吸引丽	吸引力	BOTH_BAN	base_low
+哪么多	那么多	BOTH_CORRECTOR	tencent
+喂什么	为什么	BOTH_BAN	ext
+四一五	十一五	BOTH_BAN	tencent
+四学生	使学生	BOTH_BAN	tencent
+培训帮	培训班	BOTH_BAN	tencent
+墨守陈规	墨守成规	BOTH_CORRECTOR	ext
+大学僧	大学生	BOTH_BAN	tencent
+奢饰品	奢侈品	BOTH_CORRECTOR	tencent
+女孩纸	女孩子	BOTH_BAN	tencent
+女盆友	女朋友	BOTH_BAN	tencent
+如果宅	如果在	BOTH_BAN	tencent
+如火如茶	如火如荼	BOTH_CORRECTOR	tencent
+孩纸们	孩子们	BOTH_BAN	tencent
+实在事	实在是	BOTH_BAN	tencent
+实验四	实验室	BOTH_BAN	tencent
+少数名族	少数民族	BOTH_CORRECTOR	tencent
+工作事	工作室	BOTH_BAN	tencent
+工作实	工作室	BOTH_BAN	tencent
+已经死	已经是	BOTH_BAN	tencent
+开始呢	开始了	BOTH_BAN	tencent
+当时人	当事人	BOTH_BAN	tencent
+微客户	为客户	BOTH_BAN	tencent
+感觉道	感觉到	BOTH_BAN	ext
+打学生	大学生	BOTH_BAN	tencent
+抗上去	看上去	BOTH_BAN	ext
+指公司	子公司	BOTH_BAN	tencent
+搭酒店	大酒店	BOTH_BAN	base_low
+方法十	方法是	BOTH_BAN	ext
+方法四	方法是	BOTH_BAN	ext
+明查暗访	明察暗访	BOTH_CORRECTOR	base
+是不死	是不是	BOTH_BAN	base_low
+是政府	市政府	BOTH_BAN	tencent
+显视器	显示器	BOTH_CORRECTOR	tencent
+没先到	没想到	BOTH_BAN	ext
+洛基亚	诺基亚	BOTH_BAN	tencent
+消费卷	消费券	BOTH_CORRECTOR	tencent
+深圳是	深圳市	BOTH_BAN	tencent
+湖北胜	湖北省	BOTH_BAN	tencent
+特别事	特别是	BOTH_BAN	tencent
+特别湿	特别是	BOTH_BAN	tencent
+独出新裁	独出心裁	BOTH_CORRECTOR	base
+生份证	身份证	BOTH_CORRECTOR	tencent
+电视局	电视剧	BOTH_BAN	tencent
+盆友们	朋友们	BOTH_BAN	tencent
+省份证	身份证	BOTH_CORRECTOR	ext
+研究僧	研究生	BOTH_BAN	tencent
+社会各届	社会各界	BOTH_CORRECTOR	tencent
+称之谓	称之为	BOTH_CORRECTOR	tencent
+第一吃	第一次	BOTH_BAN	tencent
+第一展	第一章	BOTH_BAN	tencent
+第一界	第一节	BOTH_BAN	tencent
+第一阁	第一个	BOTH_BAN	tencent
+第三界	第三节	BOTH_BAN	tencent
+第二差	第二次	BOTH_BAN	tencent
+第二界	第二节	BOTH_BAN	tencent
+美一个	每一个	BOTH_BAN	tencent
+脏物	赃物	BOTH_BAN	base
+膛目结舌	瞠目结舌	BOTH_CORRECTOR	tencent
+芯技术	新技术	BOTH_BAN	tencent
+莫明其妙	莫名其妙	BOTH_CORRECTOR	base
+蓝瘦香菇	难受想哭	BOTH_BAN	ext
+视中国	是中国	BOTH_BAN	tencent
+设计四	设计师	BOTH_BAN	tencent
+设计狮	设计师	BOTH_BAN	tencent
+赏个月	三个月	BOTH_BAN	base_low
+足委会	组委会	BOTH_BAN	ext
+轻歌慢舞	轻歌曼舞	BOTH_CORRECTOR	base
+辣么多	那么多	BOTH_BAN	tencent
+近一步	进一步	BOTH_CORRECTOR	tencent
+金榜提名	金榜题名	BOTH_CORRECTOR	tencent
+针炙	针灸	BOTH_CORRECTOR	base
+钟经理	总经理	BOTH_BAN	tencent
+锐不可挡	锐不可当	BOTH_CORRECTOR	base
+问题四	问题是	BOTH_BAN	tencent
+高薪技术	高新技术	BOTH_CORRECTOR	tencent
+
+# === TinyPY 2.1.2 1.92M 全库漏斗 + 50条微批零误杀精选新增 ===
+过屈	# -> 过去 (base)
+办公司	# -> 办公室 (base)
+领一个	# -> 另一个 (base)
+强间	# -> 强奸 (base)
+字街	# -> 字节 (base)
+领好	# -> 您好 (base)
+大巨	# -> 大局 (base)
+在呼	# -> 在乎 (base)
+飞利普	# -> 飞利浦 (base)
+粉利	# -> 亨利 (base)
+研究院院	# -> 研究生院 (base)
+名符其实	# -> 名副其实 (base)
+府顺	# -> 抚顺 (base)
+嗓等	# -> 上等 (base)
+爱带	# -> 爱戴 (base)
+同昨	# -> 同桌 (base)
+姿生堂	# -> 资生堂 (base)
+焊武帝	# -> 汉武帝 (base)
+音乐听	# -> 音乐厅 (base)
+不耐其烦	# -> 不厌其烦 (base)
+争前恐后	# -> 争先恐后 (base)
+记忆忧新	# -> 记忆犹新 (base)
+推波助浪	# -> 推波助澜 (base)
+自以为常	# -> 习以为常 (base)
+誉不绝口	# -> 赞不绝口 (base)
+长胜久安	# -> 长治久安 (base)
+羞口	# -> 袖口 (base)
+大工告成	# -> 大功告成 (base)
+默罕默德	# -> 穆罕默德 (base)
+男淫	# -> 男婴 (base)
+自负赢亏	# -> 自负盈亏 (base)
+超神入化	# -> 出神入化 (base)
+走投没路	# -> 走投无路 (base)
+相当然	# -> 想当然 (base)
+到流	# -> 倒流 (base)
+禄在其中	# -> 乐在其中 (base)
+及本单位	# -> 基本单位 (base)
+搬东	# -> 搬动 (base)
+彻头彻底	# -> 彻头彻尾 (base)
+扣人心悬	# -> 扣人心弦 (base)
+稍瞬即逝	# -> 转瞬即逝 (base)
+网上好	# -> 晚上好 (base)
+知足常足	# -> 知足常乐 (base)
+改加	# -> 改嫁 (base)
+佝瘘病	# -> 佝偻病 (base)
+汐世	# -> 稀世 (base)
+财米油盐	# -> 柴米油盐 (base)
+拉据战	# -> 拉锯战 (base)
+养募	# -> 养母 (base)
+车朋满座	# -> 高朋满座 (base)
+如胶似膝	# -> 如胶似漆 (base)
+越南𫚪	# -> 越南语 (base)
+拎一个	# -> 另一个 (ext)
+证卷市场	# -> 证券市场 (ext)
+令导人	# -> 领导人 (ext)
+坐谈会	# -> 座谈会 (ext)
+共亲团	# -> 共青团 (ext)
+如所周知	# -> 众所周知 (ext)
+小澜孩	# -> 小男孩 (ext)
+编者案	# -> 编者按 (ext)
+搜藏家	# -> 收藏家 (ext)
+胡思乱量	# -> 胡思乱想 (ext)
+霓红灯	# -> 霓虹灯 (ext)
+巴萨罗那	# -> 巴塞罗那 (ext)
+力不从愿	# -> 力不从心 (ext)
+目旷神怡	# -> 心旷神怡 (ext)
+更型换代	# -> 更新换代 (ext)
+甜言密语	# -> 甜言蜜语 (ext)
+五彩宾纷	# -> 五彩缤纷 (ext)
+佛罗棱萨	# -> 佛罗伦萨 (ext)
+胡说散道	# -> 胡说八道 (ext)
+古色传香	# -> 古色古香 (ext)
+抽胎换骨	# -> 脱胎换骨 (ext)
+任重道悠	# -> 任重道远 (ext)
+名不经传	# -> 名不虚传 (ext)
+一蹴而几	# -> 一蹴而就 (ext)
+麦阿密	# -> 迈阿密 (ext)
+叠二连三	# -> 接二连三 (ext)
+诗情画奕	# -> 诗情画意 (ext)
+阿拉斯猪	# -> 阿拉斯加 (ext)
+针锋相投	# -> 针锋相对 (ext)
+议和团	# -> 义和团 (ext)
+气极败坏	# -> 气急败坏 (ext)
+意出望外	# -> 喜出望外 (ext)
+首迎式	# -> 首映式 (ext)
+被头散发	# -> 披头散发 (ext)
+拉布拉他	# -> 拉布拉多 (ext)
+拉布拉卡	# -> 拉布拉多 (ext)
+传达市	# -> 传达室 (ext)
+担惊忍怕	# -> 担惊受怕 (ext)
+口是心苗	# -> 口是心非 (ext)
+贪赃坏法	# -> 贪赃枉法 (ext)
+分崩离兮	# -> 分崩离析 (ext)
+迫不可待	# -> 急不可待 (ext)
+死而后己	# -> 死而后已 (ext)
+利马窦	# -> 利玛窦 (ext)
+返老孩童	# -> 返老还童 (ext)
+济洲岛	# -> 济州岛 (ext)
+笑逐频开	# -> 笑逐颜开 (ext)
+卫生暑	# -> 卫生署 (ext)
+洗心回面	# -> 洗心革面 (ext)
+好事多辜	# -> 好事多磨 (ext)
+八了百了	# -> 一了百了 (ext)
+波斯里亚	# -> 波斯尼亚 (ext)
+功丧垂成	# -> 功败垂成 (ext)
+偷鸡吊狗	# -> 偷鸡摸狗 (ext)
+先斩后闻	# -> 先斩后奏 (ext)
+拾人牙后	# -> 拾人牙慧 (ext)
+锐未可当	# -> 锐不可当 (ext)
+品头题足	# -> 品头论足 (ext)
+狼心狗幸	# -> 狼心狗肺 (ext)
+抖搜精神	# -> 抖擞精神 (ext)
+死二月	# -> 十二月 (tencent)
+众所众知	# -> 众所周知 (tencent)
+总所周知	# -> 众所周知 (tencent)
+证卷公司	# -> 证券公司 (tencent)
+控制面版	# -> 控制面板 (tencent)
+脱引而出	# -> 脱颖而出 (tencent)
+打公司	# -> 大公司 (tencent)
+美一天	# -> 每一天 (tencent)
+四中心	# -> 市中心 (tencent)
+病发症	# -> 并发症 (tencent)
+挖哈哈	# -> 娃哈哈 (tencent)
+奥利匹克	# -> 奥林匹克 (tencent)
+中资产	# -> 总资产 (tencent)
+成恋人	# -> 成年人 (tencent)
+格式话	# -> 格式化 (tencent)
+矿物资	# -> 矿物质 (tencent)
+网游戏	# -> 玩游戏 (tencent)
+第一邪	# -> 第一页 (tencent)
+艾尔兰	# -> 爱尔兰 (tencent)
+变数箱	# -> 变速箱 (tencent)
+及电器	# -> 继电器 (tencent)
+电路版	# -> 电路板 (tencent)
+淋漓精致	# -> 淋漓尽致 (tencent)
+斯科达	# -> 斯柯达 (tencent)
+电话几	# -> 电话机 (tencent)
+黑色会	# -> 黑社会 (tencent)
+第一七	# -> 第一期 (tencent)
+第一奇	# -> 第一期 (tencent)
+突出其来	# -> 突如其来 (tencent)
+法拉力	# -> 法拉利 (tencent)
+赵本上	# -> 赵本山 (tencent)
+家年华	# -> 嘉年华 (tencent)
+焕然大悟	# -> 恍然大悟 (tencent)
+青春逗	# -> 青春痘 (tencent)
+衫国演义	# -> 三国演义 (tencent)
+人生攻击	# -> 人身攻击 (tencent)
+刻苦铭心	# -> 刻骨铭心 (tencent)
+初来咋到	# -> 初来乍到 (tencent)
+不够成	# -> 不构成 (tencent)
+插肩而过	# -> 擦肩而过 (tencent)
+助球队	# -> 足球队 (tencent)
+人士处	# -> 人事处 (tencent)
+小贴示	# -> 小贴士 (tencent)
+玲琅满目	# -> 琳琅满目 (tencent)
+内流满面	# -> 泪流满面 (tencent)
+乾干净净	# -> 干干净净 (tencent)
+深入简出	# -> 深入浅出 (tencent)
+乡镇府	# -> 乡政府 (tencent)
+自始自终	# -> 自始至终 (tencent)
+随声听	# -> 随身听 (tencent)
+罗塞尼亚	# -> 罗马尼亚 (tencent)
+资深堂	# -> 资生堂 (tencent)
+原滋原味	# -> 原汁原味 (tencent)
+有条不絮	# -> 有条不紊 (tencent)
+连租房	# -> 廉租房 (tencent)
+扭亏为赢	# -> 扭亏为盈 (tencent)
+隐型眼镜	# -> 隐形眼镜 (tencent)
+隐形眼睛	# -> 隐形眼镜 (tencent)
+新生大	# -> 新生代 (tencent)
+一尘不变	# -> 一成不变 (tencent)
+气侯变化	# -> 气候变化 (tencent)
+见义智为	# -> 见义勇为 (tencent)
+优胜略汰	# -> 优胜劣汰 (tencent)
+生命腺	# -> 生命线 (tencent)
+时间错	# -> 时间戳 (tencent)
+骨质酥松	# -> 骨质疏松 (tencent)
+顺气自然	# -> 顺其自然 (tencent)
+不折手段	# -> 不择手段 (tencent)
+附产品	# -> 副产品 (tencent)
+流连往返	# -> 流连忘返 (tencent)
+太阳金	# -> 太阳镜 (tencent)
+多保鱼	# -> 多宝鱼 (tencent)
+三级管	# -> 三极管 (tencent)
+天马星空	# -> 天马行空 (tencent)
+货真价值	# -> 货真价实 (tencent)
+惨目忍睹	# -> 惨不忍睹 (tencent)
+扑所迷离	# -> 扑朔迷离 (tencent)
+破朔迷离	# -> 扑朔迷离 (tencent)
+背道相驰	# -> 背道而驰 (tencent)
+母亲喝	# -> 母亲河 (tencent)
+取保侯审	# -> 取保候审 (tencent)
+一切为二	# -> 一分为二 (tencent)
+劳斯劳斯	# -> 劳斯莱斯 (tencent)
+莱斯莱斯	# -> 劳斯莱斯 (tencent)
+身不由已	# -> 身不由己 (tencent)
+丙稀酸	# -> 丙烯酸 (tencent)
+无限气	# -> 无限期 (tencent)
+一个羊	# -> 一个样 (tencent)
+主动买	# -> 主动脉 (tencent)
+玻璃被	# -> 玻璃杯 (tencent)
+肾上激素	# -> 肾上腺素 (tencent)
+侥幸心里	# -> 侥幸心理 (tencent)
+冰天雪女	# -> 冰天雪地 (tencent)
+实生活	# -> 私生活 (tencent)
+化学习	# -> 化学系 (tencent)
+星罗密布	# -> 星罗棋布 (tencent)
+雷克萨奇	# -> 雷克萨斯 (tencent)
+小新星	# -> 小行星 (tencent)
+发型时	# -> 发型师 (tencent)
+银血病	# -> 银屑病 (tencent)
+各抒已见	# -> 各抒己见 (tencent)
+出注意	# -> 出主意 (tencent)
+护法素	# -> 护发素 (tencent)
+完成市	# -> 完成时 (tencent)
+百无聊奈	# -> 百无聊赖 (tencent)
+海评面	# -> 海平面 (tencent)
+螺旋浆	# -> 螺旋桨 (tencent)
+心花路放	# -> 心花怒放 (tencent)
+发号司令	# -> 发号施令 (tencent)
+绳之于法	# -> 绳之以法 (tencent)
+不声不声	# -> 不声不响 (tencent)
+措不及防	# -> 猝不及防 (tencent)
+触不及防	# -> 猝不及防 (tencent)
+安生立命	# -> 安身立命 (tencent)
+劳命伤财	# -> 劳民伤财 (tencent)
+驾驶仓	# -> 驾驶舱 (tencent)
+感同深受	# -> 感同身受 (tencent)
+高柴生	# -> 高材生 (tencent)
+力缆狂澜	# -> 力挽狂澜 (tencent)
+弱不经风	# -> 弱不禁风 (tencent)
+火极一时	# -> 红极一时 (tencent)
+献殷情	# -> 献殷勤 (tencent)
+鱼目混杂	# -> 鱼目混珠 (tencent)
+有机可趁	# -> 有机可乘 (tencent)
+形色匆匆	# -> 行色匆匆 (tencent)
+理所应该	# -> 理所应当 (tencent)
+购物卷	# -> 购物券 (tencent)
+平民窟	# -> 贫民窟 (tencent)
+拉布拉少	# -> 拉布拉多 (tencent)
+事不关已	# -> 事不关己 (tencent)
+身魁力壮	# -> 身强力壮 (tencent)
+担心受怕	# -> 担惊受怕 (tencent)
+表示称	# -> 表示层 (tencent)
+自惭形愧	# -> 自惭形秽 (tencent)
+欲情故纵	# -> 欲擒故纵 (tencent)
+抵用卷	# -> 抵用券 (tencent)
+此消彼涨	# -> 此消彼长 (tencent)
+淫羊霍	# -> 淫羊藿 (tencent)
+丁晴橡胶	# -> 丁腈橡胶 (tencent)
+安分守已	# -> 安分守己 (tencent)
+家缠万贯	# -> 腰缠万贯 (tencent)
+遮暇膏	# -> 遮瑕膏 (tencent)
+热涨冷缩	# -> 热胀冷缩 (tencent)
+喜劫良缘	# -> 喜结良缘 (tencent)
+攻艰克难	# -> 攻坚克难 (tencent)
+惟妙惟俏	# -> 惟妙惟肖 (tencent)
+凉衣架	# -> 晾衣架 (tencent)
+失不再来	# -> 时不再来 (tencent)
+名垂千史	# -> 名垂青史 (tencent)
+小古子	# -> 小姑子 (tencent)
+暂露头角	# -> 崭露头角 (tencent)
+如黄色	# -> 乳黄色 (tencent)
+网络成	# -> 网络层 (tencent)
+树理	# -> 树立/赵树理 (base)

@@ -1,0 +1,13 @@
+# TinyPY-Mispronunciation-Corrector-v1
+# Format: wrong_pinyin<TAB>canonical_word<TAB>reminder_comment
+# Only includes genuine different-pinyin mispronunciations (same-pinyin typos are cleanly removed via typo_banlist.txt).
+she shi pin	奢侈品	奢侈(chǐ)品
+dai jin juan	代金券	代金券(quàn)
+ru chang juan	入场券	入场券(quàn)
+xiao fei juan	消费券	消费券(quàn)
+sheng fen zheng	身份证	身(shēn)份证
+nong ming gong	农民工	农民(mín)工
+zhong hua ming zu	中华民族	中华民(mín)族
+shao shu ming zu	少数民族	少数民(mín)族
+xin jia bi	性价比	性(xìng)价比
+mian ze shen ming	免责声明	免责声(shēng)明

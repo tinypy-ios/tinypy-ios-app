@@ -9,7 +9,7 @@ curl -fsSL https://github.com/rimeinn/deploy-schema/releases/download/latest/rim
 chmod +x "$deployer"
 
 python3 -B tinypy/tools/build_pack.py --rime-ice "$rime_ice" --src tinypy/rime-config --out "$output"
-cd "$output/TinyPY-iOS-2.0.4"
+cd "$output/TinyPY-iOS-2.1.4"
 "$deployer" --build . . build
 
 test -s build/default.yaml
