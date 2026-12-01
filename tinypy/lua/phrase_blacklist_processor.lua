@@ -12,104 +12,90 @@ local kRejected = 0
 local kAccepted = 1
 local kNoop = 2
 
-local function compact_event_log(path, kind, code, word, hits)
-    local baseline_path = path:gsub("%.tinypy%-blacklist%-events%.tsv$",
-        ".tinypy-blacklist-baseline.tsv")
-    local baseline = {}
-    local baseline_fh = io.open(baseline_path, "rb")
-    if baseline_fh then
-        for line in baseline_fh:lines() do
-            local bcode, bword, bhits = line:match("^([^\t]+)\t([^\t]+)\t?(%d*)$")
-            if bcode and bword then
-                bcode = store.normalize_code(bcode)
-                if bcode ~= "" then
-                    local key = bcode .. "\t" .. bword
-                    local count = tonumber(bhits) or 0
-                    baseline[key] = count > 0 and (key .. "\t" .. count) or key
-                end
-            end
-        end
-        baseline_fh:close()
-    end
+local decision_scale = 1000000
 
+local function update_event_log(changes)
+    local path = store.path or store.resolve_path(nil)
+    local changed
+    path, changed = path:gsub("deleted_phrases%.tsv$", ".tinypy-blacklist-events.tsv")
+    if changed == 0 then return end
     local latest = {}
-    local order = 0
     local fh = io.open(path, "rb")
     if fh then
         for line in fh:lines() do
-            local stamp, op, ecode, eword, ehits = line:match(
-                "^(%d+)\t([DR])\t([^\t]+)\t([^\t]+)\t(%d+)$")
-            if stamp and ecode and eword then
-                order = order + 1
-                local ekey = store.normalize_code(ecode) .. "\t" .. eword
-                local count = tonumber(ehits) or 0
-                latest[ekey] = {
-                    timestamp = tonumber(stamp), order = order, operation = op,
-                    row = op == "D" and (count > 0 and (ekey .. "\t" .. count) or ekey),
-                }
+            line = line:gsub("\r$", "")
+            local stamp, kind, code, word, hits, decision = line:match(
+                "^(%d+)\t([DR])\t([^\t]+)\t([^\t]+)\t(%d+)\t(%d+)$")
+            if not stamp then
+                stamp, kind, code, word, hits = line:match(
+                    "^(%d+)\t([DR])\t([^\t]+)\t([^\t]+)\t(%d+)$")
+            end
+            if stamp then
+                local key = store.normalize_code(code) .. "\t" .. word
+                latest[key] = {tonumber(stamp), kind, tonumber(hits), tonumber(decision)}
             end
         end
         fh:close()
     end
 
-    order = order + 1
-    local key = store.normalize_code(code) .. "\t" .. word
-    local count = tonumber(hits) or 0
-    latest[key] = {
-        timestamp = os.time(), order = order, operation = kind,
-        row = kind == "D" and (count > 0 and (key .. "\t" .. count) or key),
-    }
+    local now = os.time()
+    for key, change in pairs(changes) do
+        local previous = latest[key]
+        local kind, hits = change[1], change[2]
+        local decision = previous and (previous[4] or previous[1] * decision_scale) or 0
+        if kind == "D" and hits == 0 then
+            decision = math.max(now * decision_scale + 1, decision + 1)
+        end
+        latest[key] = {now, kind, hits, decision}
+    end
 
-    local retained = {}
-    for ekey, entry in pairs(latest) do
-        local reflected = entry.operation == "D" and baseline[ekey] == entry.row
-            or entry.operation == "R" and baseline[ekey] == nil
-        if not reflected then
-            table.insert(retained, {key = ekey, entry = entry})
+    local keys = {}
+    for key in pairs(latest) do table.insert(keys, key) end
+    table.sort(keys)
+    local temporary = path .. ".tmp"
+    fh = io.open(temporary, "wb")
+    if not fh then return end
+    for _, key in ipairs(keys) do
+        local stamp, kind, hits, decision = table.unpack(latest[key])
+        if not fh:write(stamp, "\t", kind, "\t", key, "\t", hits,
+            decision and ("\t" .. decision) or "", "\n") then
+            fh:close()
+            os.remove(temporary)
+            return
         end
     end
-    table.sort(retained, function(a, b)
-        if a.entry.timestamp ~= b.entry.timestamp then
-            return a.entry.timestamp < b.entry.timestamp
-        end
-        return a.entry.order < b.entry.order
-    end)
-    if #retained == 0 then
-        os.remove(path)
+    if not fh:close() then
+        os.remove(temporary)
         return
     end
-    fh = io.open(path, "wb")
-    if not fh then return end
-    for _, item in ipairs(retained) do
-        local ecode, eword = item.key:match("^([^\t]+)\t(.+)$")
-        local ehits = item.entry.row and item.entry.row:match("\t(%d+)$") or "0"
-        fh:write(item.entry.timestamp .. "\t" .. item.entry.operation .. "\t" .. ecode
-            .. "\t" .. eword .. "\t" .. ehits .. "\n")
+    if not os.rename(temporary, path) and package.config:sub(1, 1) == "\\" then
+        os.remove(path)
+        os.rename(temporary, path)
     end
-    fh:flush()
-    fh:close()
 end
 
 local function append_migration_event(kind, code, word, hits)
-    local path = store.resolve_path(nil)
-    if not path or path == "" then return end
-    path = path:gsub("deleted_phrases%.tsv$", ".tinypy-blacklist-events.tsv")
-    compact_event_log(path, kind, code, word, hits)
+    update_event_log({[store.normalize_code(code) .. "\t" .. word] = {kind, hits}})
 end
+
+M.append_migration_event = append_migration_event
 
 local function record_recovery(word, syllables, raw_code, threshold)
     local before = {}
-    for key in pairs(store.map) do before[key] = true end
+    local suffix = "\t" .. word
+    for key, hits in pairs(store.map) do
+        if key:sub(-#suffix) == suffix then before[key] = hits end
+    end
     local touched, recovered = store.record_commit_recovery(word, syllables, raw_code, threshold)
-    if recovered > 0 then
-        for key in pairs(before) do
-            if store.map[key] == nil then
-                local code, deleted_word = key:match("^([^\t]+)\t(.+)$")
-                if code and deleted_word then
-                    append_migration_event("R", code, deleted_word, 0)
-                end
+    if touched > 0 then
+        local changes = {}
+        for key, old_hits in pairs(before) do
+            local hits = store.map[key]
+            if hits ~= old_hits then
+                changes[key] = hits and {"D", hits} or {"R", old_hits + 1}
             end
         end
+        if next(changes) then update_event_log(changes) end
     end
     return touched, recovered
 end
