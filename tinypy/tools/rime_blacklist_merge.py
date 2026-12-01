@@ -47,6 +47,22 @@ def rows_data(rows: dict[str, str]) -> bytes:
     return ("\n".join([HEADER, *sorted(rows.values())]) + "\n").encode("utf-8")
 
 
+def bound_events(events: list[Event], baseline: dict[str, str]) -> list[Event]:
+    latest: dict[str, Event] = {}
+    for item in sorted(events, key=lambda event: (event.timestamp, event.order)):
+        latest[item.key] = item
+    retained: list[Event] = []
+    for item in sorted(latest.values(), key=lambda event: (event.timestamp, event.order)):
+        if item.operation == "D":
+            row = f"{item.key}\t{item.hits}" if item.hits else item.key
+            reflected = baseline.get(item.key) == row
+        else:
+            reflected = item.key not in baseline
+        if not reflected:
+            retained.append(item)
+    return retained
+
+
 def merge_blacklists(
     group: bytes | None,
     private: bytes | None,
@@ -57,8 +73,8 @@ def merge_blacklists(
     private_rows = parse_rows(private)
     baseline_rows = parse_rows(baseline)
     latest: dict[str, Event] = {}
-    for event in sorted(events, key=lambda item: (item.timestamp, item.order)):
-        latest[event.key] = event
+    for item in sorted(events, key=lambda event: (event.timestamp, event.order)):
+        latest[item.key] = item
 
     if baseline is None:
         merged = dict(group_rows)

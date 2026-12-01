@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tinypy" / "tools"))
 
-from rime_blacklist_merge import HEADER, event, merge_blacklists, parse_rows
+from rime_blacklist_merge import HEADER, bound_events, event, merge_blacklists, parse_rows
 
 
 def tsv(*rows: str) -> bytes:
@@ -31,7 +31,9 @@ def test_on_to_off_mirrors_group_state_to_private_fixture() -> None:
     group = tsv("pingguo\t苹果\t2", "nihao\t你好")
     private = tsv("hanyu\t汉语")
     assert parse_rows(merge_blacklists(group, group, None, [])) == parse_rows(group)
-    assert parse_rows(merge_blacklists(group, private, None, [])) == parse_rows(group) | parse_rows(private)
+    assert parse_rows(merge_blacklists(group, private, None, [])) == (
+        parse_rows(group) | parse_rows(private)
+    )
 
 
 def test_on_off_on_recovery_survives_both_launch_orders() -> None:
@@ -75,6 +77,18 @@ def test_latest_decision_wins_and_legacy_rows_keep_two_or_three_columns() -> Non
     )
 
 
+def test_event_log_keeps_only_unapplied_latest_decisions() -> None:
+    baseline = parse_rows(tsv("pingguo\t苹果", "nihao\t你好\t2"))
+    events = [
+        event(10, "D", "pingguo", "苹果"),
+        event(11, "R", "pingguo", "苹果"),
+        event(12, "D", "nihao", "你好", 2),
+        event(13, "R", "hanyu", "汉语"),
+    ]
+    bounded = bound_events(events, baseline)
+    assert bounded == [event(11, "R", "pingguo", "苹果")]
+
+
 if __name__ == "__main__":
     for test in (
         test_off_to_on_uses_latest_restore_over_group_delete,
@@ -82,6 +96,7 @@ if __name__ == "__main__":
         test_on_off_on_recovery_survives_both_launch_orders,
         test_off_mode_sync_is_read_only_and_reconciles_when_access_returns,
         test_latest_decision_wins_and_legacy_rows_keep_two_or_three_columns,
+        test_event_log_keeps_only_unapplied_latest_decisions,
     ):
         test()
-    print("5/5 W19 migration checks passed")
+    print("6/6 W19 migration checks passed")

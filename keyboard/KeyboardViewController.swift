@@ -85,6 +85,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   static let keyboard = Bundle.main.bundleURL.deletingPathExtension().lastPathComponent
   static private var clipboardText = ""
   static private var firstLoad = true
+  static private var lastMigrationMode: Bool?
   static private var showedPrivateDataNotice = false
 
   private var program: String {
@@ -98,7 +99,46 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private var rimeDataMigration: RimeDataMigration {
     RimeDataMigration(
       privateRime: documents.appendingPathComponent("data/rime"),
-      groupRime: appGroupData.appendingPathComponent("rime"))
+      groupRime: appGroupData.appendingPathComponent("rime"),
+      sharedData: appBundleUrl.appendingPathComponent("share/rime-data"))
+  }
+
+  // The migration opens librime itself (setup / initialize / finalize), so it may run only
+  // before startKeyboardFcitx. If Full Access changes while this process keeps running,
+  // log it and leave the marker unchanged: the next keyboard start migrates safely.
+  private func noteStorageModeChange() {
+    guard appGroupAvailable, let last = Self.lastMigrationMode else { return }
+    let mode = hasFullAccess
+    if last == mode { return }
+    FCITX_INFO("Full Access changed to \(mode) in a running keyboard; migration at next start")
+    Self.lastMigrationMode = mode
+  }
+
+  private func migrateRimeDataIfNeeded() {
+    guard appGroupAvailable else { return }
+    let mode = hasFullAccess
+    if Self.lastMigrationMode == mode { return }
+    let marker = documents.appendingPathComponent("data/rime/.tinypy-migration-mode")
+    if Self.lastMigrationMode == nil,
+      let saved = try? String(contentsOf: marker, encoding: .utf8),
+      saved.trimmingCharacters(in: .whitespacesAndNewlines) == (mode ? "group" : "private")
+    {
+      Self.lastMigrationMode = mode
+      return
+    }
+    do {
+      if mode {
+        try rimeDataMigration.migrateToGroup()
+      } else {
+        try rimeDataMigration.migrateToPrivate()
+      }
+      try FileManager.default.createDirectory(
+        at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try (mode ? "group\n" : "private\n").write(to: marker, atomically: true, encoding: .utf8)
+      Self.lastMigrationMode = mode
+    } catch {
+      FCITX_ERROR("Failed to migrate RIME data for storage mode \(mode): \(error)")
+    }
   }
 
   private func mirrorRimeBlacklist(force: Bool = false) {
@@ -364,14 +404,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       logPaths()
       let dataRoot = keyboardDataRoot
       redirectStderr(dataRoot)
-      if hasFullAccess && appGroupAvailable {
-        rimeDataMigration.migrateToGroup()
-      } else if appGroupAvailable {
-        do {
-          try rimeDataMigration.migrateToPrivate()
-        } catch {
-          FCITX_ERROR("Failed to migrate RIME data from App Group: \(error)")
-        }
+      if appGroupAvailable {
+        migrateRimeDataIfNeeded()
       } else {
         mirrorRimeBlacklist(force: true)
       }
@@ -448,6 +482,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
     // If setting the hosted view in viewDidLoad instead, it causes a large layout shift.
     installHostingController()
+
+    noteStorageModeChange()
 
     vm.setReturnKeyType(textDocumentProxy.returnKeyType)
     Task { await vm.refreshClipboard() }

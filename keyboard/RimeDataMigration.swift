@@ -2,9 +2,18 @@ import CryptoKit
 import Foundation
 import SwiftUtil
 
+@_silgen_name("tinypy_rime_merge_user_data")
+private func tinypyRimeMergeUserData(
+  _ sharedDataDir: UnsafePointer<CChar>,
+  _ sourceUserDataDir: UnsafePointer<CChar>,
+  _ destinationUserDataDir: UnsafePointer<CChar>,
+  _ workDir: UnsafePointer<CChar>
+) -> Bool
+
 struct RimeDataMigration {
   let privateRime: URL
   let groupRime: URL
+  let sharedData: URL
 
   private let files = FileManager.default
   private let blacklist = "deleted_phrases.tsv"
@@ -19,15 +28,11 @@ struct RimeDataMigration {
   }
   var hasSharedSnapshot: Bool { files.fileExists(atPath: snapshot.path) }
 
-  func migrateToGroup() {
-    do {
-      try files.createDirectory(at: groupRime, withIntermediateDirectories: true)
-      try migrateUserDatabaseToGroup()
-      try migrateBlacklistToGroup()
-      FCITX_INFO("Checked TinyPY RIME data migration to App Group")
-    } catch {
-      FCITX_ERROR("Failed to migrate private RIME data: \(error)")
-    }
+  func migrateToGroup() throws {
+    try files.createDirectory(at: groupRime, withIntermediateDirectories: true)
+    try migrateUserDatabaseToGroup()
+    try migrateBlacklistToGroup()
+    FCITX_INFO("Checked TinyPY RIME data migration to App Group")
   }
 
   func migrateToPrivate() throws {
@@ -46,7 +51,7 @@ struct RimeDataMigration {
     if !privateChanged, let groupData = try readIfPresent(groupFile) {
       try storePrivateSnapshot(groupData)
       try groupData.write(to: baseline, options: .atomic)
-      try clearEvents(at: privateRime)
+      try compactEvents(at: privateRime, baseline: groupData)
     }
   }
 
@@ -95,8 +100,8 @@ struct RimeDataMigration {
   private func finishBlacklistSync(_ data: Data) throws {
     try storePrivateSnapshot(data)
     try data.write(to: baseline, options: .atomic)
-    try clearEvents(at: groupRime)
-    try clearEvents(at: privateRime)
+    try compactEvents(at: groupRime, baseline: data)
+    try compactEvents(at: privateRime, baseline: data)
   }
 
   private func migrateUserDatabaseToGroup() throws {
@@ -107,7 +112,8 @@ struct RimeDataMigration {
     if privateExists && !groupExists {
       try replaceStore(from: privateStore, to: groupStore)
     } else if privateExists && groupExists {
-      try mergeUserDatabases(privateStore, groupStore)
+      try mergeUserDatabases(
+        source: privateStore, destination: groupStore, mirrorSource: true)
     }
     if files.fileExists(atPath: groupStore.path) {
       try replaceStore(from: groupStore, to: privateStore)
@@ -121,30 +127,53 @@ struct RimeDataMigration {
   private func migrateUserDatabaseToPrivate() throws {
     let privateStore = privateRime.appendingPathComponent(userdb)
     let groupStore = groupRime.appendingPathComponent(userdb)
-    guard !files.fileExists(atPath: privateStore.path),
-      files.isReadableFile(atPath: groupStore.path)
-    else { return }
-    do {
+    let privateExists = files.fileExists(atPath: privateStore.path)
+    let groupExists = files.isReadableFile(atPath: groupStore.path)
+    if !privateExists && groupExists {
       try replaceStore(from: groupStore, to: privateStore)
       try storeDigest(privateStore).write(to: userdbSnapshot, options: .atomic)
-    } catch {
-      FCITX_INFO("Could not seed the private RIME userdb from the App Group: \(error)")
+    } else if privateExists && groupExists {
+      try mergeUserDatabases(
+        source: groupStore, destination: privateStore, mirrorSource: false)
+      try storeDigest(privateStore).write(to: userdbSnapshot, options: .atomic)
     }
   }
 
-  private func mergeUserDatabases(_ privateStore: URL, _ groupStore: URL) throws {
-    let privateInfo = try storeInfo(privateStore)
-    let groupInfo = try storeInfo(groupStore)
-    guard privateInfo.digest != groupInfo.digest else { return }
-    let privateWins =
-      privateInfo.bytes > groupInfo.bytes
-      || (privateInfo.bytes == groupInfo.bytes && privateInfo.modified > groupInfo.modified)
-    if privateWins {
-      try moveStoreAside(groupStore)
-      try replaceStore(from: privateStore, to: groupStore)
-    } else {
-      try moveStoreAside(privateStore)
-      try replaceStore(from: groupStore, to: privateStore)
+  private func mergeUserDatabases(
+    source: URL, destination: URL, mirrorSource: Bool
+  ) throws {
+    let sourceInfo = try storeInfo(source)
+    let destinationInfo = try storeInfo(destination)
+    guard sourceInfo.digest != destinationInfo.digest else { return }
+
+    let sourceBackup = try copyStoreAside(source)
+    let destinationBackup = try copyStoreAside(destination)
+    let workDir = privateRime.appendingPathComponent(".tinypy-userdb-merge")
+    let merged = sharedData.path.withCString { sharedPath in
+      source.path.withCString { sourcePath in
+        destination.path.withCString { destinationPath in
+          workDir.path.withCString { workPath in
+            tinypyRimeMergeUserData(
+              sharedPath, sourcePath, destinationPath, workPath)
+          }
+        }
+      }
+    }
+    guard merged else {
+      try? restoreStore(from: sourceBackup, to: source)
+      try? restoreStore(from: destinationBackup, to: destination)
+      FCITX_ERROR("librime userdb merge failed; original stores were restored")
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    do {
+      if mirrorSource {
+        try replaceStore(from: destination, to: source)
+      }
+    } catch {
+      try? restoreStore(from: sourceBackup, to: source)
+      try? restoreStore(from: destinationBackup, to: destination)
+      FCITX_ERROR("Could not finish librime userdb merge; original stores were restored")
+      throw error
     }
   }
 
@@ -161,11 +190,19 @@ struct RimeDataMigration {
     try files.moveItem(at: staged, to: destination)
   }
 
-  private func moveStoreAside(_ store: URL) throws {
+  private func copyStoreAside(_ store: URL) throws -> URL {
     let stamp = Int(Date().timeIntervalSince1970)
     let name = "\(store.lastPathComponent).backup-\(stamp)-\(UUID().uuidString)"
     let backup = store.deletingLastPathComponent().appendingPathComponent(name)
-    try files.moveItem(at: store, to: backup)
+    try files.copyItem(at: store, to: backup)
+    return backup
+  }
+
+  private func restoreStore(from backup: URL, to destination: URL) throws {
+    if files.fileExists(atPath: destination.path) {
+      try files.removeItem(at: destination)
+    }
+    try files.copyItem(at: backup, to: destination)
   }
 
   private func storePrivateSnapshot(_ data: Data) throws {
@@ -187,11 +224,37 @@ struct RimeDataMigration {
     return data
   }
 
-  private func clearEvents(at root: URL) throws {
+  private func compactEvents(at root: URL, baseline: Data) throws {
     let file = root.appendingPathComponent(events)
-    if files.fileExists(atPath: file.path) {
-      try files.removeItem(at: file)
+    guard files.fileExists(atPath: file.path) else { return }
+    let rows = try parseRows(baseline)
+    let latest = try readEvents(at: root).reduce(into: [String: Event]()) { result, event in
+      result[event.key] = event
     }
+    let retained = latest.values.filter { event in
+      rows[event.key] != event.row
+    }.sorted {
+      if $0.timestamp != $1.timestamp { return $0.timestamp < $1.timestamp }
+      return $0.order < $1.order
+    }
+    if retained.isEmpty {
+      try files.removeItem(at: file)
+      return
+    }
+    let lines = retained.compactMap { event -> String? in
+      let fields = event.key.split(separator: "\t", maxSplits: 1)
+      guard fields.count == 2 else { return nil }
+      let operation = event.row == nil ? "R" : "D"
+      let hits: String
+      if let row = event.row {
+        let rowFields = row.split(separator: "\t", omittingEmptySubsequences: false)
+        hits = rowFields.count == 3 ? String(rowFields[2]) : "0"
+      } else {
+        hits = "0"
+      }
+      return "\(event.timestamp)\t\(operation)\t\(fields[0])\t\(fields[1])\t\(hits)"
+    }
+    try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: file, options: .atomic)
   }
 
   private func digest(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }

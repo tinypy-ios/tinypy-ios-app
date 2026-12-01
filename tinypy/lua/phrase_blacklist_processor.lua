@@ -12,16 +12,89 @@ local kRejected = 0
 local kAccepted = 1
 local kNoop = 2
 
+local function compact_event_log(path, kind, code, word, hits)
+    local baseline_path = path:gsub("%.tinypy%-blacklist%-events%.tsv$",
+        ".tinypy-blacklist-baseline.tsv")
+    local baseline = {}
+    local baseline_fh = io.open(baseline_path, "rb")
+    if baseline_fh then
+        for line in baseline_fh:lines() do
+            local bcode, bword, bhits = line:match("^([^\t]+)\t([^\t]+)\t?(%d*)$")
+            if bcode and bword then
+                bcode = store.normalize_code(bcode)
+                if bcode ~= "" then
+                    local key = bcode .. "\t" .. bword
+                    local count = tonumber(bhits) or 0
+                    baseline[key] = count > 0 and (key .. "\t" .. count) or key
+                end
+            end
+        end
+        baseline_fh:close()
+    end
+
+    local latest = {}
+    local order = 0
+    local fh = io.open(path, "rb")
+    if fh then
+        for line in fh:lines() do
+            local stamp, op, ecode, eword, ehits = line:match(
+                "^(%d+)\t([DR])\t([^\t]+)\t([^\t]+)\t(%d+)$")
+            if stamp and ecode and eword then
+                order = order + 1
+                local ekey = store.normalize_code(ecode) .. "\t" .. eword
+                local count = tonumber(ehits) or 0
+                latest[ekey] = {
+                    timestamp = tonumber(stamp), order = order, operation = op,
+                    row = op == "D" and (count > 0 and (ekey .. "\t" .. count) or ekey),
+                }
+            end
+        end
+        fh:close()
+    end
+
+    order = order + 1
+    local key = store.normalize_code(code) .. "\t" .. word
+    local count = tonumber(hits) or 0
+    latest[key] = {
+        timestamp = os.time(), order = order, operation = kind,
+        row = kind == "D" and (count > 0 and (key .. "\t" .. count) or key),
+    }
+
+    local retained = {}
+    for ekey, entry in pairs(latest) do
+        local reflected = entry.operation == "D" and baseline[ekey] == entry.row
+            or entry.operation == "R" and baseline[ekey] == nil
+        if not reflected then
+            table.insert(retained, {key = ekey, entry = entry})
+        end
+    end
+    table.sort(retained, function(a, b)
+        if a.entry.timestamp ~= b.entry.timestamp then
+            return a.entry.timestamp < b.entry.timestamp
+        end
+        return a.entry.order < b.entry.order
+    end)
+    if #retained == 0 then
+        os.remove(path)
+        return
+    end
+    fh = io.open(path, "wb")
+    if not fh then return end
+    for _, item in ipairs(retained) do
+        local ecode, eword = item.key:match("^([^\t]+)\t(.+)$")
+        local ehits = item.entry.row and item.entry.row:match("\t(%d+)$") or "0"
+        fh:write(item.entry.timestamp .. "\t" .. item.entry.operation .. "\t" .. ecode
+            .. "\t" .. eword .. "\t" .. ehits .. "\n")
+    end
+    fh:flush()
+    fh:close()
+end
+
 local function append_migration_event(kind, code, word, hits)
     local path = store.resolve_path(nil)
     if not path or path == "" then return end
     path = path:gsub("deleted_phrases%.tsv$", ".tinypy-blacklist-events.tsv")
-    local fh = io.open(path, "ab")
-    if not fh then return end
-    fh:write(tostring(os.time()) .. "\t" .. kind .. "\t" .. code .. "\t" .. word .. "\t"
-        .. tostring(hits or 0) .. "\n")
-    fh:flush()
-    fh:close()
+    compact_event_log(path, kind, code, word, hits)
 end
 
 local function record_recovery(word, syllables, raw_code, threshold)
