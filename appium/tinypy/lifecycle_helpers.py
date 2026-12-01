@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 
 def candidate_index(labels: Sequence[str], target: str) -> int:
@@ -7,3 +7,11 @@ def candidate_index(labels: Sequence[str], target: str) -> int:
         return labels.index(target)
     except ValueError:
         return -1
+
+
+def candidate_snapshot(
+    items: Iterable[tuple[str | None, str | None]],
+) -> list[dict[str, str]]:
+    return [
+        {"label": label or "", "comment": comment or ""} for label, comment in items
+    ]
