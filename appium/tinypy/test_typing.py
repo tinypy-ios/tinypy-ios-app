@@ -287,32 +287,61 @@ def enable_keyboard(driver: WebDriver) -> None:
                 time.sleep(2)
 
 
-def open_editor(driver: WebDriver, simulator: Simulator) -> None:
-    driver.activate_app(simulator.bundle_id)
-    driver.update_settings({"defaultActiveApplication": simulator.bundle_id})
-    query = urlencode({"id": str(uuid4()), "text": ""})
-    driver.execute_script(
-        "mobile: deepLink",
-        {"url": f"fcitx://clipboard/edit?{query}", "bundleId": simulator.bundle_id},
-    )
-    dump_step(driver, "8-editor")
-    element(driver, HOST_FIELD, seconds=60).click()
-    dump_step(driver, "9-field-tapped")
+def select_tinypy(driver: WebDriver, done=lambda: False) -> bool:
+    """Make TinyPY the active keyboard for the focused field.
+
+    Returns True once TinyPY's keys are visible or `done()` reports that the
+    keyboard already acted (the Full Access check sheet closes itself).
+    """
     for attempt in range(4):
-        match = wait(driver, 15).until(
-            lambda _: by_id(driver, f"{KEY_PREFIX}p") or by_id(driver, NEXT_KEYBOARD),
-            message="No software keyboard switcher or TinyPY keyboard was visible",
-        )[0]
+        if done():
+            return True
+        try:
+            match = wait(driver, 15).until(
+                lambda _: (
+                    done()
+                    or by_id(driver, f"{KEY_PREFIX}p")
+                    or by_id(driver, NEXT_KEYBOARD)
+                ),
+            )
+        except TimeoutException:
+            return False
+        if match is True:
+            return True
+        match = match[0]
         if match.get_attribute("name") == f"{KEY_PREFIX}p":
-            return
+            return True
         if attempt >= 2:
-            if pick_tinypy_from_globe_menu(driver, match):
-                return
+            if pick_tinypy_from_globe_menu(driver, match) or done():
+                return True
             continue
         match.click()
         dump_step(driver, "10-switched")
-        if by_id(driver, f"{KEY_PREFIX}p"):
+        if done() or by_id(driver, f"{KEY_PREFIX}p"):
+            return True
+    return False
+
+
+def open_editor(driver: WebDriver, simulator: Simulator) -> None:
+    # On iOS 27 simulators the keyboard extension sometimes draws its keys while
+    # XCUITest's accessibility snapshot still lacks them (TinyPY is checked in the
+    # globe menu, yet no TinyPY key is listed). A fresh editor makes iOS load a new
+    # keyboard view, so the scenario reopens it before giving up.
+    for opening in range(3):
+        driver.activate_app(simulator.bundle_id)
+        driver.update_settings({"defaultActiveApplication": simulator.bundle_id})
+        query = urlencode({"id": str(uuid4()), "text": ""})
+        driver.execute_script(
+            "mobile: deepLink",
+            {"url": f"fcitx://clipboard/edit?{query}", "bundleId": simulator.bundle_id},
+        )
+        dump_step(driver, "8-editor" if opening == 0 else f"8-editor-reopen-{opening}")
+        element(driver, HOST_FIELD, seconds=60).click()
+        dump_step(driver, "9-field-tapped")
+        if select_tinypy(driver):
             return
+        with suppress(WebDriverException):
+            element(driver, "Cancel", seconds=5).click()
     pytest.fail("The system keyboard switcher never selected the TinyPY keyboard")
 
 

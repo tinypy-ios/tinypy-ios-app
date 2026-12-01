@@ -19,6 +19,8 @@ artifacts = typing.artifacts
 session = typing.session
 
 FULL_ACCESS_ID = "TinyPYHome-FullAccessStep"
+CHECK_ACCESS_ID = "TinyPYHome-CheckFullAccess"
+CANCEL_CHECK_ID = "TinyPYHome-CancelAccessCheck"
 FULL_ACCESS_SWITCH = 'type == "XCUIElementTypeSwitch" AND label == "Allow Full Access"'
 HAN_WORD = chr(0x6C49) + chr(0x8BED)
 HAN_PINYIN = "hanyu"
@@ -161,10 +163,28 @@ def home_access_state(
             return {"label": label, "value": current_value}
         return False
 
-    return typing.wait(driver, 30).until(
-        read_state,
-        message=f"Home screen did not report Full Access {expected}",
+    # The app cannot read Full Access itself: after every return to the foreground
+    # the home screen shows "pending" until the keyboard has run. Use the same path
+    # a person would, the "Check Full Access" sheet, where TinyPY answers the probe.
+    with suppress(TimeoutException):
+        return {"path": "already-known", **typing.wait(driver, 4).until(read_state)}
+    typing.element(driver, CHECK_ACCESS_ID, seconds=15).click()
+    typing.element(driver, CANCEL_CHECK_ID, seconds=15)
+    typing.dump_step(driver, f"lifecycle-check-{expected}")
+    sheet_closed = lambda: not typing.by_id(driver, CANCEL_CHECK_ID)
+    if not typing.select_tinypy(driver, done=sheet_closed):
+        typing.dump_step(driver, f"lifecycle-check-{expected}-no-tinypy")
+    typing.wait(driver, 30).until(
+        lambda _: sheet_closed(),
+        message="The Full Access check sheet stayed open",
     )
+    return {
+        "path": "check-sheet",
+        **typing.wait(driver, 30).until(
+            read_state,
+            message=f"Home screen did not report Full Access {expected}",
+        ),
+    }
 
 
 def keyboard_pid(driver: WebDriver, simulator: Simulator) -> int:
