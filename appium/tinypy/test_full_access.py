@@ -13,6 +13,7 @@ from selenium.common.exceptions import (
 )
 
 from tinypy import test_typing as typing
+from tinypy.lifecycle_helpers import candidate_index
 from tinypy.simulator import Simulator
 
 artifacts = typing.artifacts
@@ -24,6 +25,10 @@ CANCEL_CHECK_ID = "TinyPYHome-CancelAccessCheck"
 FULL_ACCESS_SWITCH = 'type == "XCUIElementTypeSwitch" AND label == "Allow Full Access"'
 HAN_WORD = chr(0x6C49) + chr(0x8BED)
 HAN_PINYIN = "hanyu"
+LEARNED_WORD = chr(0x5E73) + chr(0x679C)
+LEARNED_PINYIN = "pingguo"
+LEARNED_WORD_ON = chr(0x4E16) + chr(0x95F4)
+LEARNED_PINYIN_ON = "shijian"
 APPLE_RECOVERY = chr(0x82F9) + chr(0x679C)
 APPLE_SINGLE = (chr(0x82F9), chr(0x679C))
 # The typing jobs calibrate tap timing per run. On the iOS 27 simulators every
@@ -216,6 +221,101 @@ def type_pinyin(
     typing.tap_points(driver, [centers[letter] for letter in text], **CLEAN_TAP)
 
 
+def visible_candidate_labels(driver: WebDriver) -> list[str]:
+    return [item.get_attribute("label") or "" for item in typing.candidates(driver)]
+
+
+def teach_candidate(
+    driver: WebDriver,
+    centers: dict[str, tuple[int, int]],
+    pinyin: str,
+    target: str,
+    repetitions: int = 3,
+) -> dict:
+    before: list[int] = []
+    after: list[int] = []
+    committed = typing.editor_value(driver)
+    for _ in range(repetitions):
+        type_pinyin(driver, centers, pinyin)
+        labels = visible_candidate_labels(driver)
+        before.append(candidate_index(labels, target))
+        typing.pick_from_pages(driver, target)
+        committed += target
+        typing.expect_commit(driver, committed)
+        type_pinyin(driver, pinyin)
+        after.append(candidate_index(visible_candidate_labels(driver), target))
+        typing.pick_from_pages(driver, target)
+        committed += target
+        typing.expect_commit(driver, committed)
+    return {
+        "pinyin": pinyin,
+        "target": target,
+        "before_indices": before,
+        "after_indices": after,
+        "final_index": after[-1],
+        "committed": committed,
+    }
+
+
+def candidate_rank(
+    driver: WebDriver,
+    centers: dict[str, tuple[int, int]],
+    pinyin: str,
+    target: str,
+) -> dict:
+    type_pinyin(driver, centers, pinyin)
+    labels = typing.wait(driver, 30).until(
+        lambda _: (
+            visible_candidate_labels(driver)
+            if candidate_index(visible_candidate_labels(driver), target) >= 0
+            else False
+        )
+    )
+    return {
+        "pinyin": pinyin,
+        "target": target,
+        "index": candidate_index(labels, target),
+        "labels": labels,
+    }
+
+
+def require_candidate_rank(
+    driver: WebDriver,
+    centers: dict[str, tuple[int, int]],
+    pinyin: str,
+    target: str,
+) -> dict:
+    detail = candidate_rank(driver, centers, pinyin, target)
+    assert detail["index"] == 0, detail
+    return detail
+
+
+def require_first_candidate(driver: WebDriver, target: str) -> dict:
+    first = typing.first_candidate(driver)
+    label = first.get_attribute("label") or ""
+    assert label == target, {"target": target, "first_candidate": label}
+    return {"target": target, "first_candidate": label}
+
+
+def teach_and_require_rank(
+    driver: WebDriver,
+    centers: dict[str, tuple[int, int]],
+    pinyin: str,
+    target: str,
+) -> dict:
+    detail = teach_candidate(driver, centers, pinyin, target)
+    assert max(detail["before_indices"]) >= 2, detail
+    assert detail["final_index"] == 0, detail
+    return detail
+
+
+def clear_editor(driver: WebDriver) -> None:
+    value = typing.editor_value(driver)
+    for _ in value:
+        typing.tap(typing.element(driver, typing.BACKSPACE))
+    typing.expect_commit(driver, "")
+
+
 def expect_hidden(driver: WebDriver, text: str) -> None:
     typing.first_candidate(driver)
     typing.tap(typing.element(driver, typing.EXPAND))
@@ -307,6 +407,42 @@ def recover_apple(
     return {"pairs": pairs, "candidate": apple.get_attribute("label")}
 
 
+def recover_apple_pair(
+    driver: WebDriver,
+    centers: dict[str, tuple[int, int]],
+    committed: str,
+    pair: int,
+) -> dict:
+    stamps = []
+    modes = []
+    for pinyin, character in zip(("ping", "guo"), APPLE_SINGLE):
+        type_pinyin(driver, centers, pinyin)
+        match = None
+        with suppress(TimeoutException):
+            match = typing.wait(driver, 4).until(
+                lambda _, wanted=character: typing.labelled_candidate(driver, wanted)
+            )
+        if match is None:
+            typing.pick_from_pages(driver, character)
+            modes.append("search")
+        else:
+            typing.tap_points(driver, [typing.center(match)], **CLEAN_TAP)
+            modes.append("labelled-first-page")
+        stamps.append(time.monotonic())
+    gap = stamps[1] - stamps[0]
+    assert gap <= typing.RECOVERY_WINDOW_SEC, (
+        f"Recovery pair {pair} exceeded the {typing.RECOVERY_WINDOW_SEC}s window: "
+        f"{gap:.1f}s ({modes})"
+    )
+    typing.expect_commit(driver, committed + APPLE_RECOVERY)
+    return {
+        "pair": pair,
+        "gap_seconds": round(gap, 1),
+        "within_window": True,
+        "tap_mode": modes,
+    }
+
+
 def test_full_access_lifecycle(
     session: tuple[Simulator, WebDriver], artifacts: Path
 ) -> None:
@@ -343,7 +479,9 @@ def test_full_access_lifecycle(
     typing.calibrate_keyboard(driver)
     centers = {
         letter: typing.center(typing.element(driver, f"{typing.KEY_PREFIX}{letter}"))
-        for letter in set(typing.APPLE_PINYIN + HAN_PINYIN)
+        for letter in set(
+            typing.APPLE_PINYIN + HAN_PINYIN + LEARNED_PINYIN + LEARNED_PINYIN_ON
+        )
     }
     type_pinyin(driver, centers, typing.APPLE_PINYIN)
     apple = typing.wait(driver, 60).until(
@@ -362,6 +500,29 @@ def test_full_access_lifecycle(
         lambda: typing.expect_hidden_apple(driver, all_pages=True),
     )
     typing.clear_composition(driver, "")
+    on_recovery = assertion(
+        folder,
+        records,
+        "2-apple-first-recovery-pair-with-full-access-on",
+        lambda: recover_apple_pair(driver, centers, "", 1),
+    )
+    type_pinyin(driver, centers, typing.APPLE_PINYIN)
+    assertion(
+        folder,
+        records,
+        "2-apple-still-hidden-after-first-recovery-pair",
+        lambda: typing.expect_hidden_apple(driver, all_pages=True),
+    )
+    typing.clear_composition(driver, APPLE_RECOVERY)
+    records.append({"name": "2-apple-first-recovery-pair", "detail": on_recovery})
+    typing.screenshot(simulator, folder, "02a-on-first-recovery-pair")
+    records.append(
+        {
+            "name": "02a-on-first-recovery-pair-screenshot",
+            "file": "02a-on-first-recovery-pair.png",
+        }
+    )
+    save_lifecycle(folder, records)
     pid_on = keyboard_pid(driver, simulator)
     records.append({"name": "2-keyboard-pid-full-access-on", "pid": pid_on})
     save_lifecycle(folder, records)
@@ -410,16 +571,46 @@ def test_full_access_lifecycle(
         lambda: typing.expect_hidden_apple(driver, all_pages=True),
     )
     typing.clear_composition(driver, "")
-    recovery = assertion(
+    off_recovery = assertion(
         folder,
         records,
-        "4-apple-recovery-two-timed-pairs",
-        lambda: recover_apple(driver, centers, folder),
+        "4-apple-second-recovery-pair-with-full-access-off",
+        lambda: recover_apple_pair(driver, centers, "", 2),
     )
-    apple = typing.candidate(driver, typing.APPLE)
-    typing.tap(apple or typing.element(driver, f"{typing.CANDIDATE_PREFIX}0"))
-    typing.expect_commit(driver, APPLE_RECOVERY * 2 + typing.APPLE)
-    records.append({"name": "4-apple-recovered", "detail": recovery})
+    type_pinyin(driver, centers, typing.APPLE_PINYIN)
+    apple = typing.wait(driver, 8).until(
+        lambda _: typing.candidate(driver, typing.APPLE),
+        message=f"Expected {typing.APPLE!r} after split recovery pair",
+    )
+    first_page = assertion(
+        folder,
+        records,
+        "4-apple-first-page-after-split-recovery",
+        lambda: require_first_candidate(driver, typing.APPLE),
+    )
+    typing.tap(apple)
+    typing.expect_commit(driver, APPLE_RECOVERY + typing.APPLE)
+    records.append(
+        {
+            "name": "4-apple-recovered",
+            "detail": off_recovery,
+            "first_page": first_page,
+        }
+    )
+    save_lifecycle(folder, records)
+
+    learned_off = assertion(
+        folder,
+        records,
+        "4-learned-pingguo-ranked-up-with-full-access-off",
+        lambda: teach_and_require_rank(driver, centers, LEARNED_PINYIN, LEARNED_WORD),
+    )
+    typing.screenshot(simulator, folder, "04a-learned-off")
+    records.append(
+        {"name": "04a-learned-off-screenshot", "file": "04a-learned-off.png"}
+    )
+    clear_editor(driver)
+    records.append({"name": "4-learned-pingguo", "detail": learned_off})
     save_lifecycle(folder, records)
 
     type_pinyin(driver, centers, HAN_PINYIN)
@@ -463,7 +654,104 @@ def test_full_access_lifecycle(
     typing.calibrate_keyboard(driver)
     centers = {
         letter: typing.center(typing.element(driver, f"{typing.KEY_PREFIX}{letter}"))
-        for letter in set(typing.APPLE_PINYIN + HAN_PINYIN)
+        for letter in set(
+            typing.APPLE_PINYIN + HAN_PINYIN + LEARNED_PINYIN + LEARNED_PINYIN_ON
+        )
+    }
+    assertion(
+        folder,
+        records,
+        "6-learned-pingguo-survives-full-access-on",
+        lambda: require_candidate_rank(driver, centers, LEARNED_PINYIN, LEARNED_WORD),
+    )
+    typing.screenshot(simulator, folder, "06a-learned-on")
+    records.append({"name": "06a-learned-on-screenshot", "file": "06a-learned-on.png"})
+    typing.clear_composition(driver, "")
+    learned_on_teach = assertion(
+        folder,
+        records,
+        "6-learned-shijian-ranked-up-with-full-access-on",
+        lambda: teach_and_require_rank(
+            driver, centers, LEARNED_PINYIN_ON, LEARNED_WORD_ON
+        ),
+    )
+    typing.screenshot(simulator, folder, "06b-learned-on-teach")
+    records.append(
+        {
+            "name": "06b-learned-on-teach-screenshot",
+            "file": "06b-learned-on-teach.png",
+        }
+    )
+    clear_editor(driver)
+    records.append({"name": "6-learned-shijian", "detail": learned_on_teach})
+    save_lifecycle(folder, records)
+
+    switch_result = set_full_access(driver, False)
+    records.append({"name": "7-settings-full-access-off", "result": switch_result})
+    save_lifecycle(folder, records)
+    state = assertion(
+        folder,
+        records,
+        "7-home-full-access-off",
+        lambda: home_access_state(driver, simulator, False),
+    )
+    typing.screenshot(simulator, folder, "07-home-full-access-off")
+    records.append(
+        {
+            "name": "07-home-full-access-off-screenshot",
+            "file": "07-home-full-access-off.png",
+            "state": state,
+        }
+    )
+    save_lifecycle(folder, records)
+
+    typing.open_editor(driver, simulator)
+    typing.calibrate_keyboard(driver)
+    centers = {
+        letter: typing.center(typing.element(driver, f"{typing.KEY_PREFIX}{letter}"))
+        for letter in set(
+            typing.APPLE_PINYIN + HAN_PINYIN + LEARNED_PINYIN + LEARNED_PINYIN_ON
+        )
+    }
+    assertion(
+        folder,
+        records,
+        "7-learned-shijian-survives-full-access-off",
+        lambda: require_candidate_rank(
+            driver, centers, LEARNED_PINYIN_ON, LEARNED_WORD_ON
+        ),
+    )
+    typing.screenshot(simulator, folder, "07-learned-off")
+    records.append({"name": "07-learned-off-screenshot", "file": "07-learned-off.png"})
+    typing.clear_composition(driver, "")
+    save_lifecycle(folder, records)
+
+    switch_result = set_full_access(driver, True)
+    records.append({"name": "8-settings-full-access-on", "result": switch_result})
+    save_lifecycle(folder, records)
+    state = assertion(
+        folder,
+        records,
+        "8-home-full-access-on",
+        lambda: home_access_state(driver, simulator, True),
+    )
+    typing.screenshot(simulator, folder, "08-home-full-access-on")
+    records.append(
+        {
+            "name": "08-home-full-access-on-screenshot",
+            "file": "08-home-full-access-on.png",
+            "state": state,
+        }
+    )
+    save_lifecycle(folder, records)
+
+    typing.open_editor(driver, simulator)
+    typing.calibrate_keyboard(driver)
+    centers = {
+        letter: typing.center(typing.element(driver, f"{typing.KEY_PREFIX}{letter}"))
+        for letter in set(
+            typing.APPLE_PINYIN + HAN_PINYIN + LEARNED_PINYIN + LEARNED_PINYIN_ON
+        )
     }
     type_pinyin(driver, centers, typing.APPLE_PINYIN)
     assertion(
