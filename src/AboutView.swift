@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftUtil
 
-private let sourceRepo = "https://github.com/washingtonshao-web/tinypy-ios-app"
+private let sourceRepo = "https://github.com/tinypy-ios/tinypy-ios-app"
 private let baseRepo = "https://github.com/fcitx-contrib/fcitx5-ios"
 
 private func getDate() -> String {
