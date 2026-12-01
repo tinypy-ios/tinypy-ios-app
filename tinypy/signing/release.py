@@ -318,6 +318,10 @@ def set_testflight_plists(app, extension, build_number, toolchain):
         else:
             info.setdefault("UIDeviceFamily", [1])
             info.setdefault("ITSAppUsesNonExemptEncryption", False)
+            # ITMS-90502: a 64-bit binary must require arm64.
+            capabilities = info.setdefault("UIRequiredDeviceCapabilities", [])
+            if isinstance(capabilities, list) and "arm64" not in capabilities:
+                capabilities.append("arm64")
         if package == "APPL" and not isinstance(info.get("UILaunchScreen", {}), dict):
             info["UILaunchScreen"] = {}
         dump_plist(path, info)

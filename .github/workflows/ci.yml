@@ -82,6 +82,23 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
           cmake --build build/${{ matrix.platform }}
 
+      - name: Record the iOS SDK in the binaries
+        run: bash tinypy/ci/record-sdk-version.sh "build/${{ matrix.platform }}/src/Fcitx5.app" ${{ matrix.platform }}
+
+      - name: Check the SDK recorded in the binaries
+        run: |
+          if [[ "${{ matrix.platform }}" == OS64 ]]; then sdk_name=iphoneos; else sdk_name=iphonesimulator; fi
+          want=$(xcrun --sdk "$sdk_name" --show-sdk-version)
+          app="build/${{ matrix.platform }}/src/Fcitx5.app"
+          for binary in Fcitx5 PlugIns/Rime.appex/Rime Frameworks/FcitxRuntime.framework/FcitxRuntime; do
+            got=$(xcrun vtool -show-build "$app/$binary" | awk '$1 == "sdk" { print $2; exit }')
+            echo "$binary: sdk $got (Xcode $sdk_name SDK $want)"
+            if [[ "$got" != "$want" ]]; then
+              echo "::error::$binary records iOS SDK $got, not $want; App Store Connect refuses it (ITMS-90725)."
+              exit 1
+            fi
+          done
+
       - name: Download rime-data artifact
         uses: actions/download-artifact@v8
         with:

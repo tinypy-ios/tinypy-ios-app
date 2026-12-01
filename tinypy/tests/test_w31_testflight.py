@@ -73,6 +73,8 @@ def test_testflight_plists_add_the_keys_app_store_connect_requires(tmp_path):
     for bundle in (app, extension):
         assert read(bundle)["ITSAppUsesNonExemptEncryption"] is False
         assert read(bundle)["UIDeviceFamily"] == [1]
+        assert read(bundle)["UIRequiredDeviceCapabilities"] == ["arm64"]  # ITMS-90502 in run 46746039156
+    assert "UIRequiredDeviceCapabilities" not in read(framework)
     assert read(app)["UILaunchScreen"] == {}
     framework_info = read(framework)
     assert framework_info["CFBundleName"] == "FcitxRuntime"
