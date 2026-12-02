@@ -88,6 +88,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private var isSlidingBackspace = false
   private var hasMarkedText = false
   private var answeredFullAccessProbe = false
+  private var fullAccessProbeAnsweredAt = Date.distantPast
   private var lastBlacklistMirror = Date.distantPast
   static let keyboard = Bundle.main.bundleURL.deletingPathExtension().lastPathComponent
   static private var clipboardText = ""
@@ -474,8 +475,12 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       answeredFullAccessProbe = false
       return false
     }
-    if !answeredFullAccessProbe {
+    // The field still holds only the probe: nothing was answered yet, or the answer was lost
+    // because the app's field was not ready. Answer again, at most once a second.
+    let now = Date()
+    if !answeredFullAccessProbe || now.timeIntervalSince(fullAccessProbeAnsweredAt) > 1 {
       answeredFullAccessProbe = true
+      fullAccessProbeAnsweredAt = now
       textDocumentProxy.insertText(hasFullAccess ? syncConfigFullAccess : syncConfigNoFullAccess)
     }
     return true

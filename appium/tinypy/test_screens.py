@@ -11,6 +11,7 @@ from xml.etree import ElementTree
 import pytest
 from selenium.common.exceptions import TimeoutException, WebDriverException
 
+from tinypy import retries
 from tinypy import test_typing as typing
 from tinypy.screen_geometry import (
     LETTERS,
@@ -629,12 +630,30 @@ class ScreenRun:
             self.settle_landscape()
             self.legends("中", "拼")
         with self.step("tinypy-composing"):
-            self.type_pinyin(PINYIN, single=True)
-            self.until(
-                lambda _: self.gloss_visible(),
-                "Missing 苹果 with the apple gloss in the landscape candidate strip",
-                seconds=60,
-            )
+            # The first tap after the turn was lost once (the field held "ingguo", e2e
+            # 46965059468). Whether the simulator or the keyboard dropped it is not known,
+            # so the second try is recorded with what the field held.
+            for attempt in (1, 2):
+                self.type_pinyin(PINYIN, single=True)
+                try:
+                    self.until(
+                        lambda _: self.gloss_visible(),
+                        "Missing 苹果 with the apple gloss in the landscape candidate strip",
+                        seconds=60,
+                    )
+                    break
+                except TimeoutException as error:
+                    if attempt == 2:
+                        raise
+                    retries.record_retry(
+                        f"type {PINYIN} in landscape",
+                        attempt,
+                        2,
+                        retries.describe(error),
+                        field=typing.editor_value(driver),
+                        composing=typing.is_composing(driver),
+                    )
+                    typing.retype_after_missed_hold(driver, "", lambda: None)
         with self.step("tinypy-expanded"):
             self.tap(typing.EXPAND)
             typing.element(driver, typing.NEXT_PAGE)
