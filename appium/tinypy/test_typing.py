@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import time
 from collections.abc import Generator
@@ -26,6 +27,7 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from appium import webdriver
+from tinypy.latency import LOG_PREDICATE, format_summary, parse_ndjson, summarize
 from tinypy.lifecycle_helpers import candidate_snapshot
 from tinypy.simulator import (
     DEVICE_NAME,
@@ -380,6 +382,119 @@ def pick_tinypy_from_globe_menu(driver: WebDriver, globe: WebElement) -> bool:
         wait(driver, 8).until(lambda _: by_id(driver, f"{KEY_PREFIX}p"))
     dump_step(driver, "10-switched-menu")
     return bool(by_id(driver, f"{KEY_PREFIX}p"))
+
+
+def kill_keyboard(simulator: Simulator) -> None:
+    pid = simulator.keyboard_pid()
+    os.kill(pid, signal.SIGKILL)
+    time.sleep(0.5)
+
+
+def collect_latency(
+    simulator: Simulator, artifacts: Path, profile: str = "single-80-200"
+) -> None:
+    try:
+        ndjson = simctl(
+            "spawn",
+            simulator.udid,
+            "log",
+            "show",
+            "--info",
+            "--style",
+            "ndjson",
+            "--predicate",
+            LOG_PREDICATE,
+            "--last",
+            "90m",
+            timeout=120,
+        )
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        pytest.fail(f"Latency log collection failed: {error}")
+    (artifacts / "latency.ndjson").write_text(ndjson + "\n", encoding="utf-8")
+    summary = summarize(parse_ndjson(ndjson))
+    (artifacts / "latency.json").write_text(
+        json.dumps(
+            {
+                "predicate": LOG_PREDICATE,
+                "window": "90m",
+                "typing_profile": profile,
+                **summary,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    if summary["key_to_candidates_ms"]["count"] < 60:
+        pytest.fail("Latency logs missing key-to-candidates records")
+    if summary["cold_presentation_ms"]["count"] < 5:
+        pytest.fail("Latency logs missing cold-presentation records")
+    print(f"{format_summary(summary)} profile={profile}")
+
+
+def cold_presentation_samples(
+    driver: WebDriver, simulator: Simulator, samples: int = 5
+) -> None:
+    for _ in range(samples):
+        kill_keyboard(simulator)
+        open_editor(driver, simulator)
+        wait(driver, 30).until(
+            lambda _: by_id(driver, f"{KEY_PREFIX}p"),
+            message="TinyPY keyboard did not relaunch after process kill",
+        )
+
+
+def ordinary_text_host(driver: WebDriver) -> tuple[str, WebElement, str]:
+    attempts = []
+    for name, bundle_id in (
+        ("Messages", "com.apple.MobileSMS"),
+        ("Notes", "com.apple.mobilenotes"),
+    ):
+        try:
+            driver.activate_app(bundle_id)
+            driver.update_settings({"defaultActiveApplication": bundle_id})
+            if name == "Messages":
+                with suppress(Exception):
+                    driver.execute_script(
+                        "mobile: deepLink", {"url": "sms:", "bundleId": bundle_id}
+                    )
+            for label in (
+                "Compose",
+                "New Message",
+                "New Note",
+                "Create",
+                "New",
+            ):
+                with suppress(Exception):
+                    button = next(iter(by_id(driver, label)), None)
+                    if button:
+                        button.click()
+                        break
+            field = wait(driver, 15).until(
+                lambda _: next(
+                    iter(
+                        visible(
+                            driver,
+                            AppiumBy.IOS_PREDICATE,
+                            'type == "XCUIElementTypeTextView" OR '
+                            'type == "XCUIElementTypeTextField"',
+                        )
+                    ),
+                    False,
+                ),
+                message=f"{name} has no visible text field",
+            )
+            field.click()
+            wait(driver, 30).until(lambda _: by_id(driver, f"{KEY_PREFIX}p"))
+            reason = (
+                "Messages exposed a text view."
+                if name == "Messages"
+                else f"Messages was unavailable ({attempts[-1]}); Notes exposed a text view."
+            )
+            return name, field, reason
+        except (AssertionError, TimeoutError, WebDriverException) as error:
+            attempts.append(f"{name}: {type(error).__name__}: {error}")
+    raise AssertionError("No ordinary stock text host: " + " | ".join(attempts))
 
 
 # (name, seconds held, seconds between taps, one request per tap)
@@ -902,6 +1017,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     expect_commit(driver, committed)
     measure("start")
 
+    typing.update(hold=0.08, gap=0.20, single=True)
     workload = ""
     han_count = pinyin_count = commits = 0
     while han_count < MIN_HAN:
@@ -921,12 +1037,61 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     screenshot(simulator, artifacts, "05-after-300-hanzi")
     memory.update(committed_han=han_count, pinyin_keys=pinyin_count, commits=commits)
     measure("end")
-    for phase in ("cold", "start", "end"):
+    # The 300-hanzi run must not have restarted the keyboard; the cold-start samples below kill it on purpose.
+    assert len({memory[phase]["pid"] for phase in ("cold", "start", "end")}) == 1, (
+        "Keyboard extension restarted"
+    )
+
+    cold_presentation_samples(driver, simulator)
+    try:
+        ordinary_host, _, selection_reason = ordinary_text_host(driver)
+    except AssertionError as error:
+        pytest.fail(str(error))
+    else:
+        host_key = ordinary_host.lower()
+        calibrate_keyboard(driver)
+        ordinary_artifacts = {
+            "host": ordinary_host,
+            "selection_reason": selection_reason,
+            "target_hanzi": MIN_HAN,
+            "screenshots": [
+                f"07-{host_key}-0",
+                f"07-{host_key}-150",
+                f"07-{host_key}-300",
+            ],
+        }
+        (artifacts / "ordinary-host.json").write_text(
+            json.dumps(ordinary_artifacts, indent=2) + "\n", encoding="utf-8"
+        )
+        screenshot(simulator, artifacts, ordinary_artifacts["screenshots"][0])
+        ordinary_han_count = ordinary_commits = 0
+        ordinary_150_saved = False
+        while ordinary_han_count < MIN_HAN:
+            pinyin = WORKLOAD[ordinary_commits % len(WORKLOAD)]
+            type_pinyin(pinyin)
+            top = first_candidate(driver)
+            text = top.get_attribute("label") or ""
+            added = len(HAN.findall(text))
+            assert added, f"Expected Chinese text in {ordinary_host}: {text!r}"
+            tap(top)
+            ordinary_commits += 1
+            ordinary_han_count += added
+            if not ordinary_150_saved and ordinary_han_count >= 150:
+                screenshot(simulator, artifacts, ordinary_artifacts["screenshots"][1])
+                ordinary_150_saved = True
+        screenshot(simulator, artifacts, ordinary_artifacts["screenshots"][2])
+        memory["ordinary_end"] = simulator.memory(artifacts, "ordinary-end")
+        memory["ordinary_host"] = {
+            "host": ordinary_host,
+            "committed_han": ordinary_han_count,
+            "commits": ordinary_commits,
+        }
+        save_memory()
+
+    collect_latency(simulator, artifacts)
+    for phase in ("cold", "start", "end", "ordinary_end"):
         sample = memory[phase]
         assert "error" not in sample, f"{phase}: {sample.get('error')}"
         assert sample["physical_footprint_bytes"] <= FOOTPRINT_BUDGET, (
             f"{phase}: {sample['physical_footprint_mib']} MiB exceeds the 60 MiB budget"
         )
-    assert len({memory[phase]["pid"] for phase in ("cold", "start", "end")}) == 1, (
-        "Keyboard extension restarted"
-    )

@@ -8,6 +8,13 @@ import SwiftUtil
 import UIKit
 import os
 
+private let latencyLogger = Logger(subsystem: "app.tinypy.ios.Rime", category: "latency")
+
+private func logLatency(_ event: String) {
+  let nanoseconds = DispatchTime.now().uptimeNanoseconds
+  latencyLogger.notice("event=\(event, privacy: .public) t_ns=\(nanoseconds, privacy: .public)")
+}
+
 private func redirectStderr(_ root: URL) {
   let file = fopen("\(root.path)/log.txt", "w")
   if let file = file {
@@ -396,6 +403,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   override func viewDidLoad() {
+    logLatency("view_did_load")
     countedAsLive = true
     Self.liveControllerCount += 1
     FCITX_INFO("viewDidLoad \(self.uuid) liveControllers=\(Self.liveControllerCount)")
@@ -474,6 +482,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   override func viewWillAppear(_ animated: Bool) {
+    logLatency("view_will_appear")
     FCITX_INFO("viewWillAppear \(self.uuid)")
     acceptsFcitxCommands = false
     answeredFullAccessProbe = false
@@ -524,6 +533,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     }
     startDocumentPolling()
     answerFullAccessProbe(textDocumentProxy.documentContextBeforeInput)
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    logLatency("view_did_appear")
   }
 
   override func viewWillDisappear(_ animated: Bool) {

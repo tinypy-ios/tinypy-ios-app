@@ -4,6 +4,14 @@ import FcitxProtocol
 import SwiftUI
 import SwiftUtil
 import UIPanel
+import os
+
+private let latencyLogger = Logger(subsystem: "app.tinypy.ios.Rime", category: "latency")
+
+private func logLatency(_ event: String) {
+  let nanoseconds = DispatchTime.now().uptimeNanoseconds
+  latencyLogger.notice("event=\(event, privacy: .public) t_ns=\(nanoseconds, privacy: .public)")
+}
 
 public enum DisplayMode {
   case initial
@@ -204,6 +212,7 @@ public class ViewModel: ObservableObject {
     rowItemCount = calculateLayout(
       candidates, expandedCandidateListWidth(), maxColumns: expandedCandidateColumnCount())
     pendingScroll = bulk ? 0 : -1
+    logLatency("candidates_published")
   }
 
   public func clearInputPanel() {
@@ -551,6 +560,7 @@ public class ViewModel: ObservableObject {
 
 public struct VirtualKeyboardView: View {
   @ObservedObject var viewModel = vm
+  @State private var loggedFirstFrame = false
 
   public init() {}
 
@@ -643,6 +653,10 @@ public struct VirtualKeyboardView: View {
         viewModel.showMenu = false
         viewModel.showOpenURLFullAccessDialog = false
       }.onAppear {
+        if !loggedFirstFrame {
+          loggedFirstFrame = true
+          logLatency("keyboard_view_first_frame")
+        }
         updateSize(geometry.size.width)
       }.onChange(of: geometry.size.width) { newWidth in
         // Floating has variable width before stable.
