@@ -236,6 +236,11 @@ def type_pinyin(
     centers: dict[str, tuple[int, int]],
     text: str,
 ) -> None:
+    # Centres are collected for one word and often reused for another; look up any key the
+    # map lacks instead of failing with KeyError (gate round 5 M4: "apple" after "pingguomy").
+    missing = set(text) - centers.keys()
+    if missing:
+        centers.update(key_centers(driver, "".join(sorted(missing))))
     typing.tap_points(driver, [centers[letter] for letter in text], **CLEAN_TAP)
 
 
@@ -523,7 +528,7 @@ def add_user_gloss(driver: WebDriver, simulator: Simulator, folder: Path) -> dic
         typing.dump_step(driver, "gloss-editor-no-tinypy")
         pytest.fail("TinyPY did not come up in the gloss editor")
     typing.calibrate_keyboard(driver)
-    centers = key_centers(driver, typing.APPLE_PINYIN + "my")
+    centers = key_centers(driver, typing.APPLE_PINYIN + "my" + "apple")
     type_pinyin(driver, centers, typing.APPLE_PINYIN)
     typing.pick_from_pages(driver, typing.APPLE)
     typing.wait(driver).until(

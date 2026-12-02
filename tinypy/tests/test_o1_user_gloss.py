@@ -274,7 +274,9 @@ def test_parse_matches_upstream_tables(tables, tmp_path):
     mine = ours.module._user_gloss
     theirs = upstream.module._cache
     assert as_dict(mine.zh) == as_dict(theirs.user_zh)
-    assert as_dict(mine.en) == as_dict(theirs.user_en)
+    # Ours keeps exact words and lowercase aliases apart; with no case conflicts the union
+    # equals 2.1.4's single table.
+    assert {**as_dict(mine.en.lower), **as_dict(mine.en.exact)} == as_dict(theirs.user_en)
     assert as_dict(mine.zh)["苹果|ping_guo"] == "spaced"
 
 
@@ -382,3 +384,25 @@ def test_locale_sensitive_classes_are_gone():
         )
         assert not re.search(r"%[aAcCdDgGlLpPsSuUwWxX]", code), path.name
         assert not re.search(r"(:|string\.)(lower|upper)\(", code), path.name
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["en	hello	int. new", "en	Hello	int. old"],
+        ["en	Hello	int. old", "en	hello	int. new"],
+    ],
+)
+def test_case_variants_do_not_override_each_other(tables, tmp_path, lines):
+    # Gate round 5 M3: the editor writes the newest row first, and 2.1.4's single table let
+    # the older "Hello" row's lowercase alias replace the newer exact "hello" row.
+    write_user(tmp_path, chr(10).join(lines) + chr(10))
+    f = Filter(OURS, tables, tmp_path)
+    f.comments()
+    en = f.module._user_gloss.en
+    assert en.exact["hello"] == "int. new"
+    assert en.exact["Hello"] == "int. old"
+    state = f.module
+    assert state._user_gloss_en("hello")[0] == "int. new"
+    assert state._user_gloss_en("Hello")[0] == "int. old"
+    assert state._user_gloss_en("HELLO")[0] == "int. new"

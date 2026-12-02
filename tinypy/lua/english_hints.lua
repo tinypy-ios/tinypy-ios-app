@@ -281,13 +281,15 @@ local USER_GLOSS_FILE = "user_english_gloss.tsv"
 
 local user = {
     zh = nil,      -- ["词|ping_guo"] 或 ["词|*"] = 释义
-    en = nil,      -- ["Word"] 和 ["word"] = 释义
+    en = nil,      -- exact["Word"] = 释义；lower["word"] = 释义
     raw = nil,     -- 上次读到的文件内容；false 表示没有文件
     checked = nil, -- 上次检查时的 os.time()
 }
 
 local function parse_user_gloss(text)
-    local zh, en, any = {}, {}, false
+    -- exact 存原样的词，lower 存小写别名。2.1.4 把两者放在同一张表里，后写的行会用小写别名覆盖
+    -- 另一行原样写的词（先 hello 后 Hello，打 hello 得到 Hello 的释义）；分开存后与行序无关。
+    local zh, en, any = {}, { exact = {}, lower = {} }, false
     for line in text:gmatch("[^\n]+") do
         line = line:gsub("\r$", "")
         if line ~= "" and line:sub(1, 1) ~= "#" then
@@ -295,8 +297,8 @@ local function parse_user_gloss(text)
             if c1 and c2 then
                 c1, c2, c3 = trim(c1), trim(c2), trim(c3 or "")
                 if ascii_lower(c1) == "en" and c2 ~= "" then
-                    en[c2] = c3
-                    en[ascii_lower(c2)] = c3
+                    en.exact[c2] = c3
+                    en.lower[ascii_lower(c2)] = c3
                     any = true
                 elseif c1 ~= "" and c2 ~= "" then
                     local rk = (c2 == "*") and "*" or (ascii_lower(c2):gsub(WS, "_"))
@@ -360,8 +362,10 @@ end
 local function user_gloss_en(word)
     local t = user.en
     if not t then return nil, false end
-    local ov = t[word]
-    if ov == nil then ov = t[ascii_lower(word)] end
+    local lw = ascii_lower(word)
+    local ov = t.exact[word]
+    if ov == nil then ov = t.exact[lw] end
+    if ov == nil then ov = t.lower[lw] end
     if ov == nil then return nil, false end
     if ov == "" or ov == "-" or ov == "NONE" then return nil, true end
     return ov, true
@@ -753,6 +757,7 @@ M._bucket_of = bucket_of
 M._user_gloss = user
 M._parse_user_gloss = parse_user_gloss
 M._refresh_user_gloss = refresh_user_gloss
+M._user_gloss_en = user_gloss_en
 M._strip_pos = strip_pos
 
 function M.fini(env)

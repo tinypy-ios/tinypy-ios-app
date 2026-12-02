@@ -93,13 +93,26 @@ private final class UserGlossModel: ObservableObject {
   @Published private(set) var entries: [UserGlossEntry] = []
   @Published var showingWriteError = false
   private var otherLines: [String] = []
+  private var readFailed = false
   private let file = appGroupData.appendingPathComponent("rime", isDirectory: true)
     .appendingPathComponent(userGlossFile)
 
   func refresh() {
     guard appGroupAvailable else { return }
+    // Only a missing file is an empty table. Any other read error keeps the list as shown
+    // and blocks saving, so the next edit cannot replace a table that could not be read.
+    var data = Data()
+    if FileManager.default.fileExists(atPath: file.path) {
+      do {
+        data = try Data(contentsOf: file)
+      } catch {
+        FCITX_ERROR("Failed to read TinyPY personal glosses: \(error)")
+        readFailed = true
+        return
+      }
+    }
+    readFailed = false
     // Decode leniently: a table copied from elsewhere must not be wiped by the next save.
-    let data = (try? Data(contentsOf: file)) ?? Data()
     let table = UserGlossTable(String(decoding: data, as: UTF8.self))
     if entries != table.entries { entries = table.entries }
     otherLines = table.otherLines
@@ -130,6 +143,10 @@ private final class UserGlossModel: ObservableObject {
   @discardableResult
   private func write(_ updated: [UserGlossEntry], allowed: Bool) -> Bool {
     guard allowed, appGroupAvailable else { return false }
+    guard !readFailed else {
+      showingWriteError = true
+      return false
+    }
     let lines = otherLines + updated.map(\.line)
     do {
       if lines.isEmpty {
