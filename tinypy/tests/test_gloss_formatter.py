@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import locale
 import re
 import shutil
 import subprocess
@@ -11,6 +12,14 @@ from pathlib import Path
 
 import pytest
 from lupa import lua54
+
+# Lua's %s and %a follow the C library locale. Python switches LC_CTYPE to the
+# user's locale at start-up; on macOS a UTF-8 locale makes isspace() true for
+# bytes 0x85 and 0xA0, which occur inside Chinese characters (包 = E5 8C 85), so
+# gsub("%s+", " ") would cut them (ci 46818326391). The keyboard process never
+# calls setlocale and iOS gives it no LANG, so librime-lua runs in the "C"
+# locale; test the Lua the same way.
+locale.setlocale(locale.LC_CTYPE, "C")
 
 
 ASCII_SPACE = re.compile(r"[ \t\r\n\f\v]+")

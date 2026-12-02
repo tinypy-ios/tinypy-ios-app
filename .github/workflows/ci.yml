@@ -24,6 +24,8 @@ jobs:
 
       - name: Swift host tests
         run: |
+          # swiftc run directly needs the SDK to find the Swift standard library.
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           # Homebrew's Python refuses global installs (PEP 668), so use a private venv.
           python3 -m venv "$RUNNER_TEMP/swift-tests-venv"
           "$RUNNER_TEMP/swift-tests-venv/bin/python" -m pip install --quiet pytest lupa
