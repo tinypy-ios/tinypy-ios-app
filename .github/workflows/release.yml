@@ -23,7 +23,7 @@ on:
         description: Successful tinypy ci run ID (check-release-inputs, release, or testflight)
         type: string
       e2e_run_ids:
-        description: E2E run IDs for that build (three typing passes total; lifecycle and all sizes per run)
+        description: E2E run IDs for that build (three typing passes total; lifecycle, migration parts a-c and all sizes per run)
         type: string
       build_number:
         description: testflight-public only. Build number to give external testers (empty means the newest valid build)

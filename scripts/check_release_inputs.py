@@ -16,9 +16,33 @@ from zipfile import BadZipFile, ZipFile
 RUN_ID = re.compile(r"[1-9][0-9]*")
 SHA = re.compile(r"[0-9a-f]{40}")
 TYPING_JOB = re.compile(r"simulator \(([123])\)")
+# The migration scenario runs as three jobs, each on a fresh simulator. A part's
+# migration-faults.json must hold exactly these passed records and then `part-complete`
+# (appium/tinypy/migration_faults.py decides which part runs which step).
+MIGRATION_PARTS = {
+    "a": ("seeded-both-stores", "after-staging-recovered", "after-ready-marker-recovered"),
+    "b": (
+        "seeded-both-stores",
+        "between-swap-and-backup-move-recovered",
+        "before-marker-removal-recovered",
+    ),
+    "c": (
+        "seeded-both-stores",
+        "forced-write-failure-recovered",
+        "forced-failure-1",
+        "forced-failure-2",
+        "forced-failure-3",
+        "forced-failure-backoff",
+        "forced-failure-later-success",
+    ),
+}
+MIGRATION_ARTIFACTS = {f"tinypy-migration-{part}": part for part in MIGRATION_PARTS}
 REQUIRED_E2E = {
     "lifecycle": ("tinypy-lifecycle", "test_full_access_lifecycle"),
-    "migration": ("tinypy-migration", "test_migration_faults"),
+    **{
+        f"migration ({part})": (name, "test_migration_faults")
+        for name, part in MIGRATION_ARTIFACTS.items()
+    },
     **{
         f"screens ({size})": (f"tinypy-screens-{size}", "test_screens")
         for size in ("largest", "standard", "smallest")
@@ -78,13 +102,16 @@ def required_job(jobs, name, run_id):
     return job
 
 
-def scenario_pass(root, test_name):
+def counted_run(root):
+    """The one run of an artifact that is not an infrastructure retry, or None."""
     runs = json.loads((root / "memory.json").read_text(encoding="utf-8"))["runs"]
     counted = [run for run in runs if run["infrastructure_retry"] is False]
-    if len(counted) != 1:
-        return False
-    run = counted[0]
-    if run["passed"] is not True or run["pytest_exit_code"] != 0:
+    return counted[0] if len(counted) == 1 else None
+
+
+def scenario_pass(root, test_name):
+    run = counted_run(root)
+    if run is None or run["passed"] is not True or run["pytest_exit_code"] != 0:
         return False
     report = root / f"run-{int(run['attempt'])}" / "pytest.xml"
     cases = list(ElementTree.parse(report).getroot().iter("testcase"))
@@ -92,6 +119,29 @@ def scenario_pass(root, test_name):
         len(cases) == 1
         and cases[0].get("name") == test_name
         and all(cases[0].find(tag) is None for tag in ("failure", "error", "skipped"))
+    )
+
+
+def migration_part_complete(root, part):
+    """Whether the counted run's evidence shows `part` ran each of its steps to the end."""
+    run = counted_run(root)
+    if run is None:
+        return False
+    evidence = root / f"run-{int(run['attempt'])}" / "migration-faults.json"
+    records = json.loads(evidence.read_text(encoding="utf-8"))["assertions"]
+    if len(records) < 2:
+        return False
+    environment, *steps, complete = records
+    expected = list(MIGRATION_PARTS[part])
+    detail = complete.get("detail") or {}
+    return (
+        environment.get("name") == "environment"
+        and environment.get("part") == part
+        and [step.get("name") for step in steps] == expected
+        and all(step.get("passed") is True for step in (*steps, complete))
+        and complete.get("name") == "part-complete"
+        and detail.get("part") == part
+        and detail.get("steps") == expected
     )
 
 
@@ -268,6 +318,12 @@ def check_release_inputs(repo, ci_run_id, e2e_run_ids, bundle_id, output):
                     raise InputError(
                         f"expected exactly one non-skipped, passing {test_name} result"
                     )
+                part = MIGRATION_ARTIFACTS.get(name)
+                if part and not migration_part_complete(root, part):
+                    raise InputError(
+                        f"migration-faults.json must record every step of part {part} "
+                        "and end with its part-complete record"
+                    )
             except (OSError, ValueError, KeyError, BadZipFile, ElementTree.ParseError) as error:
                 raise InputError(f"run {run_id} / {name}: {error}") from error
             verified = (
@@ -290,7 +346,7 @@ def check_release_inputs(repo, ci_run_id, e2e_run_ids, bundle_id, output):
     print(f"CI {ci_run_id} @ {ci_sha}: OS64 archive and unsigned IPA checked and unpacked")
     print(
         f"Verified {len(passes)} typing passes and {len(required_passes)} "
-        "lifecycle/migration/screen passes:"
+        f"lifecycle, migration part ({'/'.join(MIGRATION_PARTS)}) and screen passes:"
     )
     for verified in passes + required_passes:
         print(f"  {verified}")

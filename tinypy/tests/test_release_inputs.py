@@ -5,11 +5,14 @@ from pathlib import Path
 
 import pytest
 
+from appium.tinypy.migration_faults import FAULT_POINTS, PARTS, TAIL_STEPS, migration_part
+
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 SPEC = importlib.util.spec_from_file_location("release_inputs", SCRIPTS / "check_release_inputs.py")
 release_inputs = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release_inputs)
 FIXTURES = SCRIPTS / "fixtures/release-inputs"
+PARTS_ABC = tuple(release_inputs.MIGRATION_PARTS)
 RUN = "1234567"
 CI_SHA = "1" * 40
 TEST_SHA = "2" * 40
@@ -78,16 +81,53 @@ def test_lifecycle_and_migration_artifacts_match_e2e_workflow():
     workflow = (SCRIPTS.parent / release_inputs.E2E_WORKFLOW).read_text(encoding="utf-8")
     blocks = re.split(r"\n  (?=[a-z][\w-]*:\n)", workflow)
     jobs = {block.split(":", 1)[0]: block for block in blocks}
-    test_files = {"lifecycle": "test_full_access.py", "migration": "test_migration_faults.py"}
-    for job_name, test_file in test_files.items():
-        artifact, test_name = release_inputs.REQUIRED_E2E[job_name]
-        assert f"TINYPY_E2E_TEST: {test_file}\n" in jobs[job_name]
-        assert f"name: {artifact}\n" in jobs[job_name]
+    # job: (test file, the names GitHub gives its runs, the artifact name it uploads)
+    scenarios = {
+        "lifecycle": ("test_full_access.py", ["lifecycle"], "tinypy-lifecycle"),
+        "migration": (
+            "test_migration_faults.py",
+            [f"migration ({part})" for part in PARTS_ABC],
+            "tinypy-migration-${{ matrix.part }}",
+        ),
+    }
+    for job, (test_file, job_names, upload) in scenarios.items():
+        # The gate looks jobs up by the names GitHub derives from the matrix.
+        assert "\n    name:" not in jobs[job]
+        assert f"TINYPY_E2E_TEST: {test_file}\n" in jobs[job]
+        assert f"          name: {upload}\n" in jobs[job]
         source = (SCRIPTS.parent / "appium/tinypy" / test_file).read_text(encoding="utf-8")
-        assert re.findall(r"^def (test_\w+)\(", source, re.MULTILINE) == [test_name]
+        for job_name in job_names:
+            artifact, test_name = release_inputs.REQUIRED_E2E[job_name]
+            part = job_name.removeprefix(job).strip(" ()")
+            assert artifact == upload.replace("${{ matrix.part }}", part)
+            assert re.findall(r"^def (test_\w+)\(", source, re.MULTILINE) == [test_name]
+    migration = jobs["migration"]
+    matrix = re.search(
+        r"\n      fail-fast: false\n      matrix:\n(?:        #.*\n)*(.*)\n", migration
+    )
+    assert matrix and matrix[1] == f"        part: [{', '.join(PARTS_ABC)}]"
+    assert "          TINYPY_MIGRATION_PART: ${{ matrix.part }}\n" in migration
+    assert workflow.count("TINYPY_MIGRATION_PART") == 1
+    assert "\n    timeout-minutes: 150\n" in migration
+    # Nothing else in the workflow waits for the migration job or reads its evidence.
+    assert not re.search(r"needs:.*migration|(pattern|name): tinypy-migration(?!-\$)", workflow)
 
 
-def preflight(monkeypatch, tmp_path, jobs, failing_scenario=None):
+def test_migration_gate_steps_are_the_steps_the_scenario_parts_run():
+    assert set(PARTS_ABC) == set(PARTS)
+    for part, steps in release_inputs.MIGRATION_PARTS.items():
+        assert steps == migration_part(part).steps
+        assert release_inputs.MIGRATION_ARTIFACTS[f"tinypy-migration-{part}"] == part
+    gated = [step for steps in release_inputs.MIGRATION_PARTS.values() for step in steps]
+    # Together the three required parts cover every fault point and every tail step once.
+    assert sorted(set(gated)) == sorted(migration_part("all").steps)
+    assert [step for step in gated if step != "seeded-both-stores"] == [
+        *(f"{point}-recovered" for point in FAULT_POINTS),
+        *TAIL_STEPS,
+    ]
+
+
+def preflight(monkeypatch, tmp_path, jobs, failing_scenario=None, incomplete_part=None):
     """Run check_release_inputs on one e2e run with GitHub and the archives stubbed."""
     downloads, scenarios = [], []
 
@@ -116,6 +156,12 @@ def preflight(monkeypatch, tmp_path, jobs, failing_scenario=None):
         scenarios.append(test_name)
         return test_name != failing_scenario
 
+    def migration_part_complete(root, part):
+        assert root.name == f"7654321-tinypy-migration-{part}"
+        scenarios.append(f"part-complete {part}")
+        return part != incomplete_part
+
+    monkeypatch.setattr(release_inputs, "migration_part_complete", migration_part_complete)
     monkeypatch.setattr(release_inputs, "run_info", run_info)
     monkeypatch.setattr(release_inputs, "latest_jobs", latest_jobs)
     monkeypatch.setattr(release_inputs, "download", download)
@@ -131,29 +177,130 @@ def e2e_jobs():
     return {name: {"name": name, "conclusion": "success", "run_attempt": 1} for name in names}
 
 
-def test_preflight_downloads_and_checks_the_migration_artifact(monkeypatch, tmp_path, capsys):
+def test_preflight_downloads_and_checks_each_migration_part(monkeypatch, tmp_path, capsys):
     downloads, scenarios = preflight(monkeypatch, tmp_path / "out", e2e_jobs())
-    assert ("7654321", "tinypy-migration", "migration") in downloads
-    assert scenarios.count("test_migration_faults") == 1
-    assert "lifecycle/migration/screen passes" in capsys.readouterr().out
+    assert PARTS_ABC == ("a", "b", "c")
+    for part in PARTS_ABC:
+        # Each part comes from its own artifact, uploaded by its own job of the same run.
+        assert ("7654321", f"tinypy-migration-{part}", f"migration ({part})") in downloads
+        assert scenarios.count(f"part-complete {part}") == 1
+    assert not [name for _, name, _ in downloads if name == "tinypy-migration"]
+    assert scenarios.count("test_migration_faults") == 3
+    output = capsys.readouterr().out
+    # 1 lifecycle + 3 migration parts + 3 screen sizes.
+    assert "3 typing passes and 7 lifecycle, migration part (a/b/c) and screen passes:" in output
+    assert [line.split("/")[1].split(" attempt")[0] for line in output.splitlines()[2:]] == [
+        *(f"simulator ({attempt})" for attempt in (1, 2, 3)),
+        *release_inputs.REQUIRED_E2E,
+    ]
 
 
+@pytest.mark.parametrize("part", ["a", "b", "c"])
 @pytest.mark.parametrize("conclusion", [None, "failure", "cancelled", "skipped"])
-def test_preflight_rejects_a_run_without_a_passing_migration_job(
-    monkeypatch, tmp_path, conclusion
+def test_preflight_rejects_a_run_without_every_passing_migration_part(
+    monkeypatch, tmp_path, conclusion, part
 ):
     jobs = e2e_jobs()
     if conclusion is None:
-        del jobs["migration"]
+        del jobs[f"migration ({part})"]
     else:
-        jobs["migration"]["conclusion"] = conclusion
-    with pytest.raises(release_inputs.InputError, match="latest migration job must succeed"):
+        jobs[f"migration ({part})"]["conclusion"] = conclusion
+    with pytest.raises(
+        release_inputs.InputError, match=rf"latest migration \({part}\) job must succeed"
+    ):
+        preflight(monkeypatch, tmp_path / "out", jobs)
+
+
+def test_preflight_rejects_the_unsplit_migration_job(monkeypatch, tmp_path):
+    """A run from before the split has one `migration` job and no part evidence."""
+    jobs = {name: job for name, job in e2e_jobs().items() if not name.startswith("migration")}
+    jobs["migration"] = {"name": "migration", "conclusion": "success", "run_attempt": 1}
+    with pytest.raises(release_inputs.InputError, match=r"latest migration \(a\) job must succeed"):
         preflight(monkeypatch, tmp_path / "out", jobs)
 
 
 def test_preflight_rejects_a_failed_migration_scenario(monkeypatch, tmp_path):
-    with pytest.raises(release_inputs.InputError, match="tinypy-migration.*test_migration_faults"):
+    with pytest.raises(
+        release_inputs.InputError, match="tinypy-migration-a: .*test_migration_faults"
+    ):
         preflight(monkeypatch, tmp_path / "out", e2e_jobs(), "test_migration_faults")
+
+
+@pytest.mark.parametrize("part", ["a", "b", "c"])
+def test_preflight_rejects_a_migration_part_that_did_not_finish(monkeypatch, tmp_path, part):
+    with pytest.raises(
+        release_inputs.InputError,
+        match=f"tinypy-migration-{part}: .*every step of part {part} .*part-complete",
+    ):
+        preflight(monkeypatch, tmp_path / "out", e2e_jobs(), incomplete_part=part)
+
+
+def migration_evidence(root, part, steps=None, *, attempt=1):
+    """Write the artifact of one migration job the way run_ci.py and the scenario do."""
+    steps = list(release_inputs.MIGRATION_PARTS[part] if steps is None else steps)
+    records = [
+        {"name": "environment", "simulator_udid": "UDID", "runtime": "iOS 27.1", "part": part},
+        *({"name": step, "passed": True, "detail": {}} for step in steps),
+        {
+            "name": "part-complete",
+            "passed": True,
+            "detail": {"part": part, "fault_points": [], "steps": steps},
+        },
+    ]
+    retry = {"attempt": attempt - 1, "infrastructure_retry": True, "passed": False}
+    counted = {"attempt": attempt, "infrastructure_retry": False, "passed": True}
+    root.mkdir(exist_ok=True)
+    (root / "memory.json").write_text(json.dumps({"runs": [retry, counted]}), encoding="utf-8")
+    folder = root / f"run-{attempt}"
+    folder.mkdir(exist_ok=True)
+    (folder / "migration-faults.json").write_text(
+        json.dumps({"assertions": records}, ensure_ascii=False), encoding="utf-8"
+    )
+    return records, folder / "migration-faults.json"
+
+
+@pytest.mark.parametrize("part", ["a", "b", "c"])
+def test_migration_part_evidence_must_be_that_part_run_to_its_end(tmp_path, part):
+    records, evidence = migration_evidence(tmp_path, part, attempt=2)
+    assert release_inputs.migration_part_complete(tmp_path, part)
+    # Another part's evidence under this artifact name does not count.
+    for other in set(PARTS_ABC) - {part}:
+        assert not release_inputs.migration_part_complete(tmp_path, other)
+
+    def rejected(changed):
+        evidence.write_text(json.dumps({"assertions": changed}), encoding="utf-8")
+        return not release_inputs.migration_part_complete(tmp_path, part)
+
+    environment, *steps, complete = records
+    assert rejected([environment, *steps])  # cut off before part-complete
+    assert rejected([environment, *steps[:-1], complete])  # a step never recorded
+    assert rejected([environment, *steps[1:], steps[0], complete])  # out of order
+    assert rejected([environment, *steps, steps[-1], complete])  # a record too many
+    assert rejected([{**environment, "part": "all"}, *steps, complete])
+    assert rejected([{k: v for k, v in environment.items() if k != "part"}, *steps, complete])
+    assert rejected([environment, {**steps[0], "passed": False}, *steps[1:], complete])
+    assert rejected([environment, *steps, {**complete, "passed": False}])
+    assert rejected([environment, *steps, {**complete, "name": steps[-1]["name"]}])
+    assert rejected(
+        [environment, *steps, {**complete, "detail": {**complete["detail"], "part": "all"}}]
+    )
+    assert rejected(
+        [environment, *steps, {**complete, "detail": {**complete["detail"], "steps": []}}]
+    )
+    assert rejected([environment, *steps, {"name": "part-complete", "passed": True}])
+    assert rejected([environment])
+    assert rejected([])
+    assert not rejected(records)
+    # The evidence must sit in the run that counted, not in an infrastructure retry.
+    (tmp_path / "run-2").rename(tmp_path / "run-1")
+    with pytest.raises(FileNotFoundError):
+        release_inputs.migration_part_complete(tmp_path, part)
+
+
+def test_whole_scenario_evidence_is_not_a_part(tmp_path):
+    steps = migration_part("all").steps
+    migration_evidence(tmp_path, "a", steps)
+    assert not release_inputs.migration_part_complete(tmp_path, "a")
 
 
 @pytest.mark.parametrize(

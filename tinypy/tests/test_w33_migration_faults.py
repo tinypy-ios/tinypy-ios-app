@@ -9,6 +9,9 @@ from appium.tinypy.migration_faults import (
     FAULT_MARKER_PREFIX,
     FAULT_POINTS,
     FAULT_STATE,
+    PART_VARIABLE,
+    PARTS,
+    TAIL_STEPS,
     backoff_delay_seconds,
     blacklisted_words,
     check_fault_hit,
@@ -17,6 +20,7 @@ from appium.tinypy.migration_faults import (
     fault_hit,
     fault_marker,
     from_swift_date,
+    migration_part,
     migration_state,
     parse_fault_hit,
     read_failure,
@@ -109,6 +113,73 @@ def test_backoff_schedule_matches_migration_policy() -> None:
     ]
     with pytest.raises(ValueError, match="positive"):
         backoff_delay_seconds(0)
+
+
+def test_each_fault_point_and_tail_step_belongs_to_exactly_one_part() -> None:
+    assert PART_VARIABLE == "TINYPY_MIGRATION_PART"
+    parts = {name: migration_part(name) for name in PARTS}
+    assert list(parts) == ["a", "b", "c"]
+    assert [part.name for part in parts.values()] == ["a", "b", "c"]
+    for point in FAULT_POINTS:
+        assert [n for n, part in parts.items() if point in part.fault_points] == [
+            {
+                "after-staging": "a",
+                "after-ready-marker": "a",
+                "between-swap-and-backup-move": "b",
+                "before-marker-removal": "b",
+                "forced-write-failure": "c",
+            }[point]
+        ]
+    assert TAIL_STEPS == (
+        "forced-failure-1",
+        "forced-failure-2",
+        "forced-failure-3",
+        "forced-failure-backoff",
+        "forced-failure-later-success",
+    )
+    for step in TAIL_STEPS:
+        assert [n for n, part in parts.items() if step in part.tail_steps] == ["c"]
+    # The tail needs the failure marker of each step before it, so it is never split,
+    # and it follows the forced-write-failure point as it does in the whole scenario.
+    assert parts["c"].tail_steps == TAIL_STEPS
+    assert parts["a"].tail_steps == parts["b"].tail_steps == ()
+    # No part names a point or a step the scenario does not have.
+    for part in parts.values():
+        assert set(part.fault_points) <= set(FAULT_POINTS)
+        assert len(set(part.fault_points)) == len(part.fault_points)
+
+
+@pytest.mark.parametrize("value", [None, "all"])
+def test_unset_or_all_is_the_union_of_the_parts_in_scenario_order(value) -> None:
+    whole = migration_part(value)
+    parts = [migration_part(name) for name in PARTS]
+    assert whole.name == "all"
+    assert whole.fault_points == FAULT_POINTS
+    assert whole.fault_points == tuple(p for part in parts for p in part.fault_points)
+    assert whole.tail_steps == TAIL_STEPS
+    assert whole.tail_steps == tuple(s for part in parts for s in part.tail_steps)
+    assert whole.steps == (
+        "seeded-both-stores",
+        "after-staging-recovered",
+        "after-ready-marker-recovered",
+        "between-swap-and-backup-move-recovered",
+        "before-marker-removal-recovered",
+        "forced-write-failure-recovered",
+        *TAIL_STEPS,
+    )
+    # Every part seeds its own simulator; apart from the seed the parts share no step.
+    shared = [step for part in parts for step in part.steps]
+    assert shared.count("seeded-both-stores") == len(parts)
+    assert sorted(set(shared)) == sorted(whole.steps)
+    assert len(shared) == len(whole.steps) + len(parts) - 1
+
+
+@pytest.mark.parametrize("value", ["", "d", "A", " a", "a,b", "abc", "ALL", "1"])
+def test_unknown_part_raises(value) -> None:
+    with pytest.raises(
+        ValueError, match="unknown migration part .*TINYPY_MIGRATION_PART"
+    ):
+        migration_part(value)
 
 
 def test_swift_date_uses_default_jsonencoder_reference_date() -> None:
