@@ -6,6 +6,21 @@ import UIPanel
 
 let candidateCommentFontSize: CGFloat = 11
 
+// A glossed candidate stacks hanzi over gloss in the 36 pt phone strip (Apple's bar is 45 pt,
+// but TinyPY's strip height and the expanded rows stay as measured). At 19.2/11 pt with no
+// spacing the stack filled all 36 pt: about 5 pt from the hanzi to the gloss and 1 pt from the
+// gloss to the key row (iPhone 17e, e2e 27). 18/10.5 pt with 1.25 pt between the lines and
+// 0.75 pt below leaves about 6 pt and 1.7 pt.
+private let glossedCandidateFontSize: CGFloat = 18
+private let candidateGlossFontSize: CGFloat = 10.5
+private let candidateGlossSpacing: CGFloat = 1.25
+private let candidateGlossBottomInset: CGFloat = 0.75
+/// Height the spacing above is designed for; shorter cells (a preedit row) scale it down.
+private let candidateGlossDesignHeight: CGFloat = 36
+/// A gloss too wide for its cell shrinks to about 9 pt, then truncates, instead of following
+/// the first candidate's 50% hanzi scale down to an unreadable 5 pt.
+private let candidateGlossMinimumScale: CGFloat = 0.86
+
 private let candidatePartOfSpeechPattern = try? NSRegularExpression(
   pattern: #"\b(n|v|vt|vi|adj|adv|prep|conj|pron|num|art|int|aux|abbr|phr|idiom|part|cl|det)\."#)
 private let candidateGlossParentheses = #"[ \t\r\n\f\x0B]*\([^)]*\)"#
@@ -85,17 +100,23 @@ struct CandidateView: View {
       Text(candidate.text).font(.system(size: candidateFontSize))
         .padding(.vertical, candidateVerticalPadding)
     } else {
-      let glossSize = min(candidateCommentFontSize, max(1, height / 3))
+      let scale = min(1, height / candidateGlossDesignHeight)
+      let spacing = candidateGlossSpacing * scale
+      let bottomInset = candidateGlossBottomInset * scale
+      let glossSize = min(candidateGlossFontSize, max(1, height / 3))
       let glossLineHeight = UIFont.systemFont(ofSize: glossSize).lineHeight
       let mainLineHeight = UIFont.systemFont(ofSize: candidateFontSize).lineHeight
+      let mainRoom = height - glossLineHeight - spacing - bottomInset
       let mainSize = min(
-        candidateFontSize, max(1, candidateFontSize * (height - glossLineHeight) / mainLineHeight))
+        glossedCandidateFontSize, max(1, candidateFontSize * mainRoom / mainLineHeight))
 
-      VStack(spacing: 0) {
+      VStack(spacing: spacing) {
         Text(candidate.text).font(.system(size: mainSize))
         Text(attributedGloss(comment)).font(.system(size: glossSize))
           .foregroundStyle(candidateGlossColor(colorScheme))
+          .minimumScaleFactor(candidateGlossMinimumScale)
       }
+      .padding(.bottom, bottomInset)
       .lineLimit(expanded ? nil : 1)
       .truncationMode(.tail)
       .frame(height: height)

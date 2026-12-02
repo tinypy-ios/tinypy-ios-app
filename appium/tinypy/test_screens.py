@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from functools import partial
 from pathlib import Path
+from string import ascii_lowercase
 from xml.etree import ElementTree
 
 import pytest
@@ -19,9 +20,13 @@ from tinypy.screen_geometry import (
     apple_state_verified,
     extension_offset,
     frame,
+    layout_problems,
     named,
     native_point,
+    screen_orientation,
+    screen_size,
     shown,
+    tiny_key_frames,
 )
 from tinypy.simulator import DEVICE_NAME, Simulator, simctl
 
@@ -42,6 +47,8 @@ PINYIN = typing.APPLE_PINYIN
 LANG, SPACE, NUM, SYM, ABC = (
     f"{KEY}{suffix}" for suffix in ("Lang", "Space", "123", "Symbols", "Pinyin")
 )
+# Light-appearance captures with the simulator turned sideways, next to light/ and dark/.
+LANDSCAPE = "landscape"
 
 
 class ScreenRun:
@@ -120,8 +127,9 @@ class ScreenRun:
         point = typing.center(typing.element(self.driver, LANG))
         typing.tap_points(self.driver, [point], hold=hold, gap=gap, single=True)
 
-    def type_pinyin(self, text: str) -> None:
-        hold, gap, single = self.profile
+    def type_pinyin(self, text: str, *, single: bool | None = None) -> None:
+        hold, gap, profile_single = self.profile
+        single = profile_single if single is None else single
         typing.tap_points(
             self.driver,
             [
@@ -492,6 +500,99 @@ class ScreenRun:
             self.tap(f"{KEY}，")
             typing.expect_commit(driver, "你好，")
 
+    def rotate(self, orientation: str) -> None:
+        # Assigning to a missing property would only add an attribute to the driver.
+        assert isinstance(getattr(type(self.driver), "orientation", None), property), (
+            "This Appium client has no orientation property to rotate the simulator"
+        )
+        self.driver.orientation = orientation
+        self.until(
+            lambda _: screen_orientation(self.source()) == orientation,
+            f"The host window did not turn {orientation.lower()}",
+            seconds=30,
+        )
+
+    def landscape_problems(self) -> list[str]:
+        source = self.source()
+        size = screen_size(source)
+        if size is None:
+            return ["No full-screen host window in the page source"]
+        width, height = size
+        problems = [] if width > height else [f"Host window is {width}x{height}"]
+        frames = tiny_key_frames(source)
+        missing = [
+            letter for letter in ascii_lowercase if f"{KEY}{letter}" not in frames
+        ]
+        if missing:
+            problems.append(f"Missing TinyPY letter keys {''.join(missing)!r}")
+        return problems + layout_problems(frames, width, height)
+
+    def settle_landscape(self) -> None:
+        typing.element(self.driver, f"{KEY}q")
+        # The extension lays its keys out again after the turn; wait for a sound layout,
+        # then fail only if a key is still off-screen, missing or on top of another.
+        with suppress(TimeoutException):
+            self.until(
+                lambda _: not self.landscape_problems(),
+                "TinyPY keys did not settle in landscape",
+                seconds=15,
+            )
+        problems = self.landscape_problems()
+        assert not problems, "TinyPY landscape layout: " + "; ".join(problems)
+        typing.calibrate_keyboard(self.driver)
+
+    def capture_landscape(self, *, apple: bool) -> None:
+        portrait = self.destination
+        self.destination = portrait.parent / LANDSCAPE
+        try:
+            if apple:
+                # As in portrait, Apple's captures are evidence; their failures are kept
+                # as *-failed images and do not fail the scenario.
+                with suppress(*STEP_ERRORS):
+                    self.capture_apple_landscape()
+            self.capture_tiny_landscape()
+        finally:
+            self.destination = portrait
+
+    def capture_apple_landscape(self) -> None:
+        # Switch keyboards in portrait, where the globe is known to work, then turn.
+        with self.step("apple-idle"):
+            self.rotate("PORTRAIT")
+            self.open_tiny()
+            self.apple_letters()
+            self.wait_apple_state("idle")
+            self.rotate("LANDSCAPE")
+            self.wait_apple_state("idle")
+        with self.step("apple-composing"):
+            for letter in PINYIN:
+                self.tap_native(letter)
+            self.wait_apple_state("composing")
+
+    def capture_tiny_landscape(self) -> None:
+        driver = self.driver
+        with self.step("steps/tinypy-portrait-selected"):
+            self.rotate("PORTRAIT")
+            self.open_tiny()
+        with self.step("tinypy-idle"):
+            self.rotate("LANDSCAPE")
+            self.settle_landscape()
+            self.legends("中", "拼")
+        with self.step("tinypy-composing"):
+            self.type_pinyin(PINYIN, single=True)
+            self.until(
+                lambda _: self.gloss_visible(),
+                "Missing 苹果 with the apple gloss in the landscape candidate strip",
+                seconds=60,
+            )
+        with self.step("tinypy-expanded"):
+            self.tap(typing.EXPAND)
+            typing.element(driver, typing.NEXT_PAGE)
+            typing.first_candidate(driver)
+
+    def restore_portrait(self) -> None:
+        with self.step("steps/portrait-restored"):
+            self.rotate("PORTRAIT")
+
 
 def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -> None:
     simulator, driver = session
@@ -537,4 +638,8 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
                 run.capture_apple()
         attempt(partial(run.capture_tiny, delete=appearance == "dark"))
         attempt(run.english_and_punctuation)
+        if appearance == "light":
+            attempt(partial(run.capture_landscape, apple=apple_enabled))
+            # Separate so the dark pass starts in portrait even after a landscape failure.
+            attempt(run.restore_portrait)
     assert not failures, "Screen scenario failures:\n" + "\n".join(failures)

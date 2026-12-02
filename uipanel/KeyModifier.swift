@@ -36,6 +36,7 @@ private func clearBubble() {
 struct KeyModifier: ViewModifier {
   @Environment(\.colorScheme) var colorScheme
   @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
+  @Environment(\.modernPhoneKeycapStyle) private var modernPhoneKeycapStyle
 
   let threshold: CGFloat = 30
   let stepSize: CGFloat = 15
@@ -288,7 +289,9 @@ struct KeyModifier: ViewModifier {
   }
 
   func body(content: Content) -> some View {
-    let cornerRadius = radius ?? (modernPhoneKeycaps ? modernPhoneCornerRadius() : keyCornerRadius)
+    // Landscape phones keep the portrait keycap style: iOS 26 keys have no drop shadow.
+    let flatKeycaps = modernPhoneKeycaps || modernPhoneKeycapStyle
+    let cornerRadius = radius ?? (flatKeycaps ? modernPhoneCornerRadius() : keyCornerRadius)
     return VStack {
       if isPressed, let pressedView = pressedView {
         AnyView(pressedView)
@@ -300,7 +303,7 @@ struct KeyModifier: ViewModifier {
       .cornerRadius(cornerRadius)
       .foregroundColor(isPressed ? pressedForeground : foreground)
       .overlay {
-        if !modernPhoneKeycaps {
+        if !flatKeycaps {
           ShadowView(width: bubbleWidth, height: 1, radius: cornerRadius, color: shadow)
             .offset(y: (bubbleHeight - cornerRadius + 1) / 2)
         }

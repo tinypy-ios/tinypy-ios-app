@@ -24,7 +24,13 @@ STATES = {
     "composing": "Composing pingguo",
     "123": "123 layer",
     "symbols": "#+= layer",
+    "expanded": "Expanded candidates",
 }
+PORTRAIT_STATES = ("idle", "composing", "123", "symbols")
+# test_screens turns the light pass sideways into <device>/landscape/.
+LANDSCAPE = "landscape"
+LANDSCAPE_STATES = ("idle", "composing", "expanded")
+APPEARANCES = {"light", "dark", LANDSCAPE}
 KEYS = [(key, (key,), f"TinyPYKey-{key}") for key in ascii_lowercase] + [
     ("123", NUMBERS, "TinyPYKey-123"),
     ("emoji / language slot", ("Emoji",), "TinyPYKey-Lang"),
@@ -50,7 +56,7 @@ def capture_folders(root: Path) -> list[Path]:
         {
             path.parent
             for path in root.rglob("*.png")
-            if path.name in CAPTURE_NAMES and path.parent.name in {"light", "dark"}
+            if path.name in CAPTURE_NAMES and path.parent.name in APPEARANCES
         },
         key=lambda folder: (folder.parent.name, folder.name != "light", str(folder)),
     )
@@ -311,7 +317,7 @@ def main() -> None:
                 [folder],
                 args.output / f"{device}-{appearance}.png",
                 title=f"{device} / {appearance.title()}",
-                states=tuple(STATES),
+                states=LANDSCAPE_STATES if appearance == LANDSCAPE else PORTRAIT_STATES,
                 width=720,
                 apple_title=args.apple_title,
             )

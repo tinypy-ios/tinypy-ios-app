@@ -164,6 +164,70 @@ def extension_offset(source: Element, anchor: Element) -> tuple[int, int] | None
     return None
 
 
+def screen_size(source: Element) -> tuple[int, int] | None:
+    """Width and height of the full-screen host window, in its current orientation."""
+    for node in source.iter("XCUIElementTypeWindow"):
+        bounds = frame(node)
+        if bounds is not None and bounds[:2] == (0, 0):
+            return bounds[2], bounds[3]
+    return None
+
+
+def screen_orientation(source: Element) -> str | None:
+    size = screen_size(source)
+    if size is None:
+        return None
+    width, height = size
+    return "LANDSCAPE" if width > height else "PORTRAIT"
+
+
+def tiny_key_frames(source: Element) -> dict[str, Frame]:
+    """Screen frames of the visible TinyPY keys, by accessibility identifier."""
+    anchor = tiny_anchor(source)
+    offset = extension_offset(source, anchor) if anchor is not None else None
+    if offset is None:
+        return {}
+    frames = {}
+    for node in source.iter():
+        name = node.get("name", "")
+        bounds = frame(node)
+        if name.startswith("TinyPYKey-") and shown(node) and bounds is not None:
+            horizontal, vertical, width, height = bounds
+            frames[name] = (horizontal + offset[0], vertical + offset[1], width, height)
+    return frames
+
+
+def overlap(first: Frame, second: Frame, tolerance: int = 1) -> bool:
+    x1, y1, w1, h1 = first
+    x2, y2, w2, h2 = second
+    across = min(x1 + w1, x2 + w2) - max(x1, x2)
+    down = min(y1 + h1, y2 + h2) - max(y1, y2)
+    return across > tolerance and down > tolerance
+
+
+def layout_problems(
+    frames: dict[str, Frame], width: int, height: int, tolerance: int = 1
+) -> list[str]:
+    """Keys outside the screen or on top of another key; empty for a sound layout."""
+    problems = []
+    for name, (x, y, w, h) in sorted(frames.items()):
+        if (
+            x < -tolerance
+            or y < -tolerance
+            or x + w > width + tolerance
+            or y + h > height + tolerance
+        ):
+            problems.append(
+                f"{name} at {x},{y} {w}x{h} leaves the {width}x{height} screen"
+            )
+    items = sorted(frames.items())
+    for index, (name, bounds) in enumerate(items):
+        for other, other_bounds in items[index + 1 :]:
+            if overlap(bounds, other_bounds, tolerance):
+                problems.append(f"{name} {bounds} overlaps {other} {other_bounds}")
+    return problems
+
+
 def keyboard_viewport(source: Element, keyboard: str) -> tuple[int, int, int]:
     anchor = tiny_anchor(source) if keyboard == "tinypy" else native_keyboard(source)
     assert anchor is not None, f"No visible {keyboard} keyboard in source"

@@ -35,10 +35,20 @@ private struct ModernPhoneKeycapsKey: EnvironmentKey {
   static let defaultValue = false
 }
 
+private struct ModernPhoneKeycapStyleKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
 extension EnvironmentValues {
   var modernPhoneKeycaps: Bool {
     get { self[ModernPhoneKeycapsKey.self] }
     set { self[ModernPhoneKeycapsKey.self] = newValue }
+  }
+
+  /// The iOS 26 keycap look without the portrait-only metrics of `modernPhoneKeycaps`.
+  var modernPhoneKeycapStyle: Bool {
+    get { self[ModernPhoneKeycapStyleKey.self] }
+    set { self[ModernPhoneKeycapStyleKey.self] = newValue }
   }
 
   var functionKeyIconScale: CGFloat { modernPhoneKeycaps ? 0.32 : 0.4 }
