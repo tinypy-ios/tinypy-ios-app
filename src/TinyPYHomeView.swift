@@ -211,6 +211,12 @@ struct TinyPYHomeView: View {
         )
         .disabled(!model.canEditSharedData || !model.glossEnabled)
         .accessibilityIdentifier("TinyPYHome-PartOfSpeechToggle")
+        NavigationLink {
+          UserGlossView(canEdit: model.canEditSharedData, fullAccess: model.fullAccess)
+        } label: {
+          Text("自定义释义")
+        }
+        .accessibilityIdentifier("TinyPYHome-UserGloss")
         sharedControlNote
       }
       deletedPhrasesSection
@@ -397,18 +403,8 @@ struct TinyPYHomeView: View {
     }
   }
 
-  @ViewBuilder
   private var sharedControlNote: some View {
-    if !appGroupAvailable {
-      Text("此安装无法与键盘共享数据。")
-        .font(.footnote).foregroundStyle(.secondary)
-    } else if model.fullAccess == false {
-      Text("开启完全访问后才能改。")
-        .font(.footnote).foregroundStyle(.secondary)
-    } else if !model.canEditSharedData {
-      Text("确认完全访问后才能改。")
-        .font(.footnote).foregroundStyle(.secondary)
-    }
+    TinyPYSharedControlNote(fullAccess: model.fullAccess, canEdit: model.canEditSharedData)
   }
 
   private var moreSection: some View {

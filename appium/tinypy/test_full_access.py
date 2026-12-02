@@ -13,7 +13,11 @@ from selenium.common.exceptions import (
 )
 
 from tinypy import test_typing as typing
-from tinypy.lifecycle_helpers import candidate_index
+from tinypy.lifecycle_helpers import (
+    candidate_gloss,
+    candidate_index,
+    candidate_snapshot,
+)
 from tinypy.simulator import Simulator
 
 artifacts = typing.artifacts
@@ -40,6 +44,20 @@ CLEAN_TAP = next(
     for _, hold, gap, single in typing.TAP_PROFILES
     if single
 )
+# Personal gloss table (TinyPY 2.1.4's user_english_gloss.tsv), edited on the home screen.
+USER_GLOSS_ID = "TinyPYHome-UserGloss"
+GLOSS_ADD_ID = "TinyPYUserGloss-Add"
+GLOSS_WORD_ID = "TinyPYUserGloss-Word"
+GLOSS_TEXT_ID = "TinyPYUserGloss-Gloss"
+GLOSS_SAVE_ID = "TinyPYUserGloss-Save"
+GLOSS_DELETE_ID = "TinyPYUserGloss-Delete"
+GLOSS_ROW_PREFIX = "TinyPYUserGloss-Row-"
+LANG_KEY = f"{typing.KEY_PREFIX}Lang"
+SPACE_KEY = f"{typing.KEY_PREFIX}Space"
+ASCII_MODE_LABEL = chr(0x82F1)
+CHINESE_MODE_LABEL = chr(0x4E2D)
+MY_APPLE = "my apple"
+BUILTIN_APPLE_GLOSS = "n. apple"
 
 
 def save_lifecycle(folder: Path, records: list[dict]) -> None:
@@ -443,6 +461,159 @@ def recover_apple_pair(
     }
 
 
+def key_centers(driver: WebDriver, letters: str) -> dict[str, tuple[int, int]]:
+    return {
+        letter: typing.center(typing.element(driver, f"{typing.KEY_PREFIX}{letter}"))
+        for letter in set(letters)
+    }
+
+
+def field_value(driver: WebDriver, identifier: str) -> str:
+    return typing.element(driver, identifier).get_attribute("value") or ""
+
+
+def home_screen(driver: WebDriver, simulator: Simulator) -> None:
+    """Bring back the home screen from the text editor or the gloss list."""
+    driver.activate_app(simulator.bundle_id)
+    driver.update_settings({"defaultActiveApplication": simulator.bundle_id})
+    if typing.by_id(driver, typing.HOST_FIELD):
+        typing.element(driver, "Cancel").click()
+    for _ in range(4):
+        if typing.by_id(driver, FULL_ACCESS_ID):
+            return
+        if typing.by_id(driver, GLOSS_ADD_ID):
+            with suppress(WebDriverException):
+                driver.back()
+        else:
+            driver.execute_script("mobile: swipe", {"direction": "down"})
+        time.sleep(1)
+    typing.element(driver, FULL_ACCESS_ID)
+
+
+def open_user_gloss(driver: WebDriver) -> None:
+    for _ in range(5):
+        links = typing.by_id(driver, USER_GLOSS_ID)
+        if links:
+            links[0].click()
+            break
+        driver.execute_script("mobile: swipe", {"direction": "up"})
+    typing.element(driver, GLOSS_ADD_ID)
+
+
+def set_ascii_mode(driver: WebDriver, on: bool) -> None:
+    wanted = ASCII_MODE_LABEL if on else CHINESE_MODE_LABEL
+    key = typing.element(driver, LANG_KEY)
+    if (key.get_attribute("label") or "") != wanted:
+        typing.tap_points(driver, [typing.center(key)], **CLEAN_TAP)
+    typing.wait(driver).until(
+        lambda _: any(
+            (item.get_attribute("label") or "") == wanted
+            for item in typing.by_id(driver, LANG_KEY)
+        ),
+        message=f"TinyPY language key did not show {'English' if on else 'Chinese'}",
+    )
+
+
+def add_user_gloss(driver: WebDriver, simulator: Simulator, folder: Path) -> dict:
+    """Add 苹果 -> "my apple" in the app, typing both fields with TinyPY itself."""
+    open_user_gloss(driver)
+    typing.element(driver, GLOSS_ADD_ID).click()
+    typing.element(driver, GLOSS_WORD_ID).click()
+    if not typing.select_tinypy(driver):
+        typing.dump_step(driver, "gloss-editor-no-tinypy")
+        pytest.fail("TinyPY did not come up in the gloss editor")
+    typing.calibrate_keyboard(driver)
+    centers = key_centers(driver, typing.APPLE_PINYIN + "my")
+    type_pinyin(driver, centers, typing.APPLE_PINYIN)
+    typing.pick_from_pages(driver, typing.APPLE)
+    typing.wait(driver).until(
+        lambda _: field_value(driver, GLOSS_WORD_ID) == typing.APPLE,
+        message="The word field did not receive the picked candidate",
+    )
+    typing.element(driver, GLOSS_TEXT_ID).click()
+    set_ascii_mode(driver, True)
+    type_pinyin(driver, centers, "my")
+    space = typing.element(driver, SPACE_KEY)
+    typing.tap_points(driver, [typing.center(space)], **CLEAN_TAP)
+    type_pinyin(driver, centers, "apple")
+    typing.wait(driver).until(
+        lambda _: field_value(driver, GLOSS_TEXT_ID) == MY_APPLE,
+        message=f"The gloss field did not read {MY_APPLE!r}",
+    )
+    set_ascii_mode(driver, False)
+    typing.screenshot(simulator, folder, "09a-user-gloss-editor")
+    typing.element(driver, GLOSS_SAVE_ID).click()
+    row = typing.element(driver, f"{GLOSS_ROW_PREFIX}{typing.APPLE}")
+    typing.screenshot(simulator, folder, "09b-user-gloss-list")
+    return {"word": typing.APPLE, "gloss": MY_APPLE, "row": row.get_attribute("label")}
+
+
+def delete_user_gloss(driver: WebDriver, simulator: Simulator, folder: Path) -> dict:
+    open_user_gloss(driver)
+    row_id = f"{GLOSS_ROW_PREFIX}{typing.APPLE}"
+    typing.element(driver, row_id).click()
+    typing.element(driver, GLOSS_DELETE_ID).click()
+    typing.wait(driver).until(
+        lambda _: (
+            not typing.by_id(driver, row_id)
+            and bool(typing.by_id(driver, GLOSS_ADD_ID))
+        ),
+        message=f"{typing.APPLE!r} is still in the gloss list",
+    )
+    typing.screenshot(simulator, folder, "10a-user-gloss-deleted")
+    return {"word": typing.APPLE, "deleted": True}
+
+
+def restart_keyboard(driver: WebDriver, simulator: Simulator) -> dict:
+    """Kill the keyboard process, then let iOS start it again for a fresh editor."""
+    killed = None
+    with suppress(AssertionError, ProcessLookupError):
+        killed = simulator.keyboard_pid()
+        typing.kill_keyboard(simulator)
+    typing.open_editor(driver, simulator)
+    typing.calibrate_keyboard(driver)
+    return {"killed_pid": killed, "new_pid": keyboard_pid(driver, simulator)}
+
+
+def expect_apple_gloss(
+    driver: WebDriver,
+    simulator: Simulator,
+    folder: Path,
+    expected: str,
+    name: str,
+) -> dict:
+    centers = key_centers(driver, typing.APPLE_PINYIN)
+    type_pinyin(driver, centers, typing.APPLE_PINYIN)
+
+    def shown(_) -> bool:
+        item = typing.candidate(driver, typing.APPLE)
+        return item is not None and (item.get_attribute("value") or "") == expected
+
+    with suppress(TimeoutException):
+        typing.wait(driver, 30).until(shown)
+    seen = candidate_snapshot(
+        (item.get_attribute("label"), item.get_attribute("value"))
+        for item in typing.candidates(driver)
+    )
+    (folder / f"{name}-candidates.json").write_text(
+        json.dumps(
+            {
+                "typed_keys": typing.APPLE_PINYIN,
+                "expected_gloss": expected,
+                "candidates": seen,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    typing.screenshot(simulator, folder, name)
+    gloss = candidate_gloss(seen, typing.APPLE)
+    assert gloss == expected, {"expected_gloss": expected, "candidates": seen}
+    return {"typed_keys": typing.APPLE_PINYIN, "gloss": gloss, "file": f"{name}.png"}
+
+
 def test_full_access_lifecycle(
     session: tuple[Simulator, WebDriver], artifacts: Path
 ) -> None:
@@ -780,3 +951,69 @@ def test_full_access_lifecycle(
         }
     )
     save_lifecycle(folder, records)
+
+    # Personal gloss override with Full Access on: added in the app, read by a
+    # restarted keyboard, and gone again once deleted.
+    home_screen(driver, simulator)
+    assertion(
+        folder,
+        records,
+        "9-home-full-access-on-before-gloss-edit",
+        lambda: home_access_state(driver, simulator, True),
+    )
+    assertion(
+        folder,
+        records,
+        "9-user-gloss-added-in-app",
+        lambda: add_user_gloss(driver, simulator, folder),
+    )
+    records.append(
+        {
+            "name": "9-keyboard-restarted-after-add",
+            **restart_keyboard(driver, simulator),
+        }
+    )
+    save_lifecycle(folder, records)
+    assertion(
+        folder,
+        records,
+        "9-pingguo-shows-user-gloss",
+        lambda: expect_apple_gloss(
+            driver, simulator, folder, MY_APPLE, "09c-user-gloss-candidates"
+        ),
+    )
+    typing.clear_composition(driver, "")
+
+    home_screen(driver, simulator)
+    assertion(
+        folder,
+        records,
+        "10-home-full-access-on-before-gloss-delete",
+        lambda: home_access_state(driver, simulator, True),
+    )
+    assertion(
+        folder,
+        records,
+        "10-user-gloss-deleted-in-app",
+        lambda: delete_user_gloss(driver, simulator, folder),
+    )
+    records.append(
+        {
+            "name": "10-keyboard-restarted-after-delete",
+            **restart_keyboard(driver, simulator),
+        }
+    )
+    save_lifecycle(folder, records)
+    assertion(
+        folder,
+        records,
+        "10-pingguo-shows-builtin-gloss-again",
+        lambda: expect_apple_gloss(
+            driver,
+            simulator,
+            folder,
+            BUILTIN_APPLE_GLOSS,
+            "10b-builtin-gloss-candidates",
+        ),
+    )
+    typing.clear_composition(driver, "")

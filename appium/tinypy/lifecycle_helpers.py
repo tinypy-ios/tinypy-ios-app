@@ -15,3 +15,8 @@ def candidate_snapshot(
     return [
         {"label": label or "", "comment": comment or ""} for label, comment in items
     ]
+
+
+def candidate_gloss(snapshot: Sequence[dict[str, str]], target: str) -> str | None:
+    """Return the gloss under the first visible candidate labelled `target`."""
+    return next((item["comment"] for item in snapshot if item["label"] == target), None)

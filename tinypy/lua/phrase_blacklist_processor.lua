@@ -24,11 +24,12 @@ local function update_event_log(changes)
     if fh then
         for line in fh:lines() do
             line = line:gsub("\r$", "")
+            -- [0-9] rather than %d: Lua classes follow the C library locale.
             local stamp, kind, code, word, hits, decision = line:match(
-                "^(%d+)\t([DR])\t([^\t]+)\t([^\t]+)\t(%d+)\t(%d+)$")
+                "^([0-9]+)\t([DR])\t([^\t]+)\t([^\t]+)\t([0-9]+)\t([0-9]+)$")
             if not stamp then
                 stamp, kind, code, word, hits = line:match(
-                    "^(%d+)\t([DR])\t([^\t]+)\t([^\t]+)\t(%d+)$")
+                    "^([0-9]+)\t([DR])\t([^\t]+)\t([^\t]+)\t([0-9]+)$")
             end
             if stamp then
                 local key = store.normalize_code(code) .. "\t" .. word
