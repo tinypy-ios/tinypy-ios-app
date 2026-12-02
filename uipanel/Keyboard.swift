@@ -73,6 +73,7 @@ struct KeyboardView: View {
     }
     .frame(height: keyboardHeight)
     .environment(\.modernPhoneKeycaps, usesModernPhoneLayout)
+    .environment(\.modernPhoneKeycapStyle, usesModernPhoneKeycapStyle)
     .onAppear {
       setLayout()
     }
@@ -105,10 +106,15 @@ struct KeyboardView: View {
     guard rowWidth > 0, var keys = row["keys"] as? [[String: Any]], !keys.isEmpty else {
       return AnyView(EmptyView())
     }
-    let modernNumeric = usesModernPhoneLayout && (layer == "numpad" || layer == "symbol")
-    let numericPunctuation = modernNumeric && rowIndex == 2 && keys.count == 8
+    let numericLayer = layer == "numpad" || layer == "symbol"
+    // Portrait-only label size; the row proportions below apply in landscape too.
+    let modernNumeric = usesModernPhoneLayout && numericLayer
+    // qwerty.json gives every key of these rows flex 1, so in landscape the 拼音, space and
+    // return keys were each a third of the row. Apple's 123 rows keep the letters' bottom row.
+    let phoneNumericRows = usesModernPhoneKeycapStyle && numericLayer
+    let numericPunctuation = phoneNumericRows && rowIndex == 2 && keys.count == 8
     let flexes: [CGFloat]
-    if modernNumeric && rowIndex == 3
+    if phoneNumericRows && rowIndex == 3
       && keys.compactMap({ $0["type"] as? String }) == ["pinyin", "space", "enter"]
     {
       keys.insert(["type": "lang"], at: 1)

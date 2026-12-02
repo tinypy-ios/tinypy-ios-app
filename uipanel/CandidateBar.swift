@@ -107,7 +107,9 @@ struct CandidateBarView: View {
     let barHeight = getBarHeight(totalHeight)
     let keyboardHeight = getKeyboardHeight(totalHeight)
     let modern = usesModernPhoneLayout
-    let dividerColor = modern ? modernCandidateDividerColor(colorScheme) : expandDividerColor
+    // The divider keeps its iOS 26 hairline and dark-mode color when the phone turns sideways.
+    let modernStyle = usesModernPhoneKeycapStyle
+    let dividerColor = modernStyle ? modernCandidateDividerColor(colorScheme) : expandDividerColor
     let hasAuxPreedit = !auxUp.isEmpty || !preedit.isEmpty
     let compactPreedit = modern && !expanded
     let preeditHeight: CGFloat = compactPreedit ? 11 : barHeight * auxPreeditRatio
@@ -130,7 +132,7 @@ struct CandidateBarView: View {
     let candidateListWidth =
       tabActions.isEmpty ? expandedListWidth : expandedListWidth - tabActionColumnWidth
     let stripInset = modern ? modernPhoneKeySideInset + 3 : columnGap / 2
-    let dividerWidth = modern ? 2 / displayScale : 1
+    let dividerWidth = modernStyle ? 2 / displayScale : 1
     let stripAccessoryWidth = showsLayerBackButton ? width / 7 : expandWidth + dividerWidth
     let stripWidth = max(1, width - stripInset - stripAccessoryWidth)
 

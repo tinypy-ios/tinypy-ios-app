@@ -108,6 +108,7 @@ struct NumpadView: View {
       }
       .frame(width: width, height: keyboardHeight)
       .environment(\.modernPhoneKeycaps, usesModernPhoneLayout)
+      .environment(\.modernPhoneKeycapStyle, usesModernPhoneKeycapStyle)
     }
   }
 }

@@ -46,8 +46,19 @@ var usesModernPhoneLayout: Bool {
     && getKeyboardState() == .portrait
 }
 
+/// iOS 26 keycaps (no drop shadow, the larger corner radius) on a phone in either orientation.
+/// Apple keeps one keycap style when the phone turns; only the row height, gaps and side
+/// inset of `usesModernPhoneLayout` are portrait measurements.
 @MainActor
-var usesWidePhoneLayout: Bool { UIScreen.main.bounds.width >= 414 }
+var usesModernPhoneKeycapStyle: Bool {
+  usesModernKeyColors && UIDevice.current.userInterfaceIdiom == .phone
+}
+
+/// Classified by the portrait width so a phone keeps its size class when it turns sideways.
+@MainActor
+var usesWidePhoneLayout: Bool {
+  min(UIScreen.main.bounds.width, UIScreen.main.bounds.height) >= 414
+}
 
 @MainActor
 private var modernPhoneRowHeight: CGFloat { usesWidePhoneLayout ? 56 : 54 }

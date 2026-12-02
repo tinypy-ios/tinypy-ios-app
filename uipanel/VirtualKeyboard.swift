@@ -232,6 +232,14 @@ public class ViewModel: ObservableObject {
     scrollEnd = end
   }
 
+  /// Rows of the expanded grid were laid out for the width at the time candidates arrived.
+  /// Rotating while composing changes the width, so lay them out again.
+  func relayoutCandidates() {
+    guard !candidates.isEmpty else { return }
+    rowItemCount = calculateLayout(
+      candidates, expandedCandidateListWidth(), maxColumns: expandedCandidateColumnCount())
+  }
+
   private func expandedCandidateColumnCount() -> Int {
     return tabActions.isEmpty ? 6 : 5
   }
@@ -686,7 +694,11 @@ public struct VirtualKeyboardView: View {
       return
     }
     setFloating(width)
+    let widthChanged = viewModel.totalWidth != width
     viewModel.totalWidth = width
     viewModel.totalHeight = getDefaultTotalHeight()
+    if widthChanged {
+      viewModel.relayoutCandidates()
+    }
   }
 }
