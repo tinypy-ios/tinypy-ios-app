@@ -14,6 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # WarpBuild's macOS image defaults to Xcode 26.6; the host Swift tests need 27.1.
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: 27.1
+
       - name: Install dependencies
         run: |
           brew install clang-format swift-format
@@ -30,7 +35,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/swift-tests-venv"
           "$RUNNER_TEMP/swift-tests-venv/bin/python" -m pip install --quiet pytest lupa
           set +e
-          "$RUNNER_TEMP/swift-tests-venv/bin/python" -m pytest -q tinypy/tests/test_w27_paging.py tinypy/tests/test_w26_merge.py tinypy/tests/test_gloss_formatter.py > "$RUNNER_TEMP/tinypy-swift-tests.txt" 2>&1
+          "$RUNNER_TEMP/swift-tests-venv/bin/python" -m pytest -q tinypy/tests/test_w27_paging.py tinypy/tests/test_w26_merge.py tinypy/tests/test_gloss_formatter.py tinypy/tests/test_o1_user_gloss.py >"$RUNNER_TEMP/tinypy-swift-tests.txt" 2>&1
           status=$?
           cat "$RUNNER_TEMP/tinypy-swift-tests.txt"
           if [ "$status" -ne 0 ]; then
