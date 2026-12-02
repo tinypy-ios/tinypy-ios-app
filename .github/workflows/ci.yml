@@ -22,6 +22,23 @@ jobs:
       - name: Lint
         run: ./scripts/lint.sh
 
+      - name: Swift host tests
+        run: |
+          python3 -m pip install pytest lupa
+          set +e
+          python3 -m pytest -q tinypy/tests/test_w27_paging.py tinypy/tests/test_w26_merge.py tinypy/tests/test_gloss_formatter.py > "$RUNNER_TEMP/tinypy-swift-tests.txt" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/tinypy-swift-tests.txt"
+          if [ "$status" -ne 0 ]; then
+            echo "Swift host tests failed"
+            exit 1
+          fi
+          if grep -Eq '[0-9]+ skipped' "$RUNNER_TEMP/tinypy-swift-tests.txt"; then
+            echo "Swift host tests were skipped"
+            exit 1
+          fi
+          echo "Swift host tests passed without skips"
+
   data:
     runs-on: ubuntu-24.04
     steps:

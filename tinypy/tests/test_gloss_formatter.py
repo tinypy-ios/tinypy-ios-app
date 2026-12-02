@@ -18,6 +18,18 @@ POS = re.compile(r"\b(n|v|vt|vi|adj|adv|prep|conj|pron|num|art|int|aux|abbr|phr|
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def swift_tool() -> str | None:
+    if sys.platform == "darwin":
+        xcrun = shutil.which("xcrun")
+        if xcrun:
+            result = subprocess.run(
+                [xcrun, "--find", "swift"], capture_output=True, text=True, check=False
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout.strip()
+    return shutil.which("swift")
+
+
 def android_shell(raw: str) -> str:
     # compactMobileGloss in apply-tinypy-android.py; Kotlin's \s does not match U+00A0.
     raw = raw.strip()
@@ -118,7 +130,7 @@ def test_chinese_gloss_cap():
 
 
 def test_swift_collapsed_formatter(tmp_path):
-    swift = shutil.which("swift")
+    swift = swift_tool()
     if not swift:
         pytest.skip("Swift interpreter unavailable")
     source = (ROOT / "uipanel/Candidate.swift").read_text(encoding="utf-8")
