@@ -18,6 +18,22 @@ class SigningError(Exception):
     pass
 
 
+class AppleError(SigningError):
+    """An HTTP error from Apple's API, with the status and Apple's error codes for callers that branch on them."""
+
+    def __init__(self, message, status, codes=()):
+        super().__init__(message)
+        self.status = status
+        self.codes = tuple(codes)
+
+
+def mask(text, secrets, shortest=1):
+    """Replace every secret value in text with ***, longest first."""
+    for secret in sorted({value for value in secrets if value and len(value) >= shortest}, key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return text
+
+
 def required(name):
     value = os.environ.get(name, "").strip()
     if not value:
@@ -71,6 +87,10 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class AppleAPI:
+    read_only = False  # dry runs: refuse every request that is not a GET
+    explain = False    # add Apple's own error codes and details to raised errors
+    private = ()       # values that must never appear in error text (contact details)
+
     def __init__(self, scratch, openssl):
         self.openssl = openssl
         self.key_id = required("ASC_KEY_ID")
@@ -95,11 +115,32 @@ class AppleAPI:
             raise SigningError("ASC_KEY_P8 is not readable. Paste the whole downloaded .p8 file.")
         return b".".join((message, base64url(es256_signature(signature.stdout)))).decode()
 
+    def explanation(self, error, data):
+        """Apple's error codes, plus its detail text when the request carried no private value."""
+        try:
+            errors = json.loads(error.read().decode("utf-8", "replace")).get("errors") or []
+        except (OSError, ValueError, AttributeError):
+            return (), ""
+        carried_private = data is not None and any(
+            value and value in json.dumps(data, ensure_ascii=False) for value in self.private)
+        codes, lines = [], []
+        for entry in errors[:5]:
+            if not isinstance(entry, dict):
+                continue
+            code = str(entry.get("code", "UNKNOWN"))
+            codes.append(code)
+            pointer = (entry.get("source") or {}).get("pointer") if isinstance(entry.get("source"), dict) else None
+            detail = "" if carried_private else str(entry.get("detail") or entry.get("title") or "")[:300]
+            lines.append(code + (f" at {pointer}" if pointer else "") + (f": {detail}" if detail else ""))
+        return codes, mask("; ".join(lines), self.private)
+
     def request(self, method, path, *, query=None, data=None):
         url = ORIGIN + path if path.startswith("/") else path
         parsed = urlsplit(url)
         if (parsed.scheme, parsed.netloc) != ("https", "api.appstoreconnect.apple.com"):
             raise SigningError("Unexpected App Store Connect API host.")
+        if self.read_only and method != "GET":
+            raise SigningError(f"Dry run: refusing {method} {parsed.path}.")
         if query:
             url += "?" + urlencode(query)
         try:
@@ -124,8 +165,10 @@ class AppleAPI:
                 422: "Check the requested resource in Certificates, Identifiers & Profiles.",
                 429: "Apple rate-limited the request; wait before retrying.",
             }
-            raise SigningError(f"Apple API {method} {route}: HTTP {error.code}. "
-                               f"{hints.get(error.code, 'Try again later.')}") from None
+            codes, explanation = self.explanation(error, data) if self.explain else ((), "")
+            raise AppleError(f"Apple API {method} {route}: HTTP {error.code}. "
+                             f"{explanation or hints.get(error.code, 'Try again later.')}",
+                             error.code, codes) from None
         except (URLError, TimeoutError):
             raise SigningError("Could not reach the Apple API. Check runner connectivity, then retry.") from None
 
@@ -141,6 +184,10 @@ class AppleAPI:
         if relationships:
             data["relationships"] = relationships
         return self.request("POST", f"/v1/{kind}", data=data)["data"]
+
+    def update(self, kind, identifier, attributes):
+        data = {"type": kind, "id": identifier, "attributes": attributes}
+        return self.request("PATCH", f"/v1/{kind}/{identifier}", data=data)["data"]
 
     def prepare(self, identifier, title):
         # Apple's identifier filter also returns longer identifiers that start with this one
