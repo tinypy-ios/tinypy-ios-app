@@ -1,6 +1,7 @@
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -21,8 +22,20 @@ CASES = (
 )
 
 
+def swift_tool() -> str | None:
+    if sys.platform == "darwin":
+        xcrun = shutil.which("xcrun")
+        if xcrun:
+            result = subprocess.run(
+                [xcrun, "--find", "swift"], capture_output=True, text=True, check=False
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout.strip()
+    return shutil.which("swift")
+
+
 def test_paging_swift(tmp_path):
-    swift = shutil.which("swift")
+    swift = swift_tool()
     if swift is None:
         pytest.skip("Swift toolchain unavailable")
     source = SOURCE.read_text(encoding="utf-8")

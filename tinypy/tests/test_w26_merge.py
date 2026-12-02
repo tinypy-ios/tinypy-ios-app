@@ -103,6 +103,21 @@ VECTORS = [
 ]
 
 
+def swiftc_tool() -> str | None:
+    override = os.environ.get("TINYPY_SWIFTC")
+    if override:
+        return override
+    if sys.platform == "darwin":
+        xcrun = shutil.which("xcrun")
+        if xcrun:
+            result = subprocess.run(
+                [xcrun, "--find", "swiftc"], capture_output=True, text=True, check=False
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout.strip()
+    return shutil.which("swiftc")
+
+
 @pytest.mark.parametrize(
     (
         "name",
@@ -226,7 +241,7 @@ try RimeDataMigration(
 
 
 def test_swift_vectors(tmp_path):
-    swift = os.environ.get("TINYPY_SWIFTC") or shutil.which("swiftc")
+    swift = swiftc_tool()
     if not swift:
         pytest.skip("Swift host toolchain unavailable")
     script = tmp_path / "W26.swift"

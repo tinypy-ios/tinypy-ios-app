@@ -257,7 +257,7 @@ struct TinyPYHomeView: View {
         .disabled(!model.canEditSharedData)
         .accessibilityIdentifier("TinyPYHome-ConfirmRestoreAll")
     } message: {
-      Text("这会恢复共享列表中的词，下次用 TinyPY 打字时生效。")
+      Text("这些词会在你下次用 TinyPY 打字时回来。")
     }
     .alert("未能保存，请重试。", isPresented: $model.showingWriteError) {
       Button("好", role: .cancel) {}
@@ -275,10 +275,13 @@ struct TinyPYHomeView: View {
       fullAccessTitle = "完全访问未开启"
       fullAccessHint = "在设置中选「TinyPY 拼音 → 允许完全访问」"
     case nil:
-      fullAccessTitle = "完全访问 · 等待 TinyPY 键盘"
-      fullAccessHint =
-        model.keyboardEnabled
-        ? "在试打框长按地球键，选「TinyPY 拼音」。" : "添加键盘后即可检查。"
+      if model.keyboardEnabled {
+        fullAccessTitle = "完全访问 · 等键盘回应"
+        fullAccessHint = "点下面的「试一试」，再选「TinyPY 拼音」。"
+      } else {
+        fullAccessTitle = "完全访问 · 等待添加键盘"
+        fullAccessHint = "先添加 TinyPY 键盘。"
+      }
     }
     return Section("启用键盘") {
       setupStep(
@@ -293,7 +296,7 @@ struct TinyPYHomeView: View {
         complete: model.fullAccess,
         identifier: "TinyPYHome-FullAccessStep")
       if model.fullAccess == false {
-        Text("不开完全访问也能打字。此时键盘使用自己的词库和删词记录。")
+        Text("不开完全访问也能打字。键盘会用自己的词库和删词记录。")
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
@@ -311,7 +314,7 @@ struct TinyPYHomeView: View {
   }
 
   private func setupStepIcon(_ complete: Bool?) -> String {
-    guard let complete else { return "questionmark.circle" }
+    guard let complete else { return "ellipsis.circle" }
     return complete ? "checkmark.circle.fill" : "circle"
   }
 
@@ -333,7 +336,7 @@ struct TinyPYHomeView: View {
       }
     }
     .accessibilityElement(children: .combine)
-    .accessibilityValue(complete.map { $0 ? "已完成" : "未启用" } ?? "等待 TinyPY 键盘")
+    .accessibilityValue(complete.map { $0 ? "已完成" : "未启用" } ?? title)
     .accessibilityIdentifier(identifier)
   }
 
@@ -345,12 +348,12 @@ struct TinyPYHomeView: View {
           .accessibilityIdentifier("TinyPYHome-SharedDataUnavailable")
       } else {
         if !model.canEditSharedData {
-          Text("这里只显示共享记录，不是关闭完全访问时键盘自己的记录。")
+          Text("这里显示的是共享记录；没开完全访问时，键盘会用自己的记录。")
             .font(.footnote)
             .foregroundStyle(.secondary)
           sharedControlNote
         }
-        Text("在键盘上逐字打两遍可恢复。每遍用 `ping` 选「苹」，8 秒内再用 `guo` 选「果」。")
+        Text("在键盘上逐字打两遍就能恢复：用 `ping` 选「苹」，8 秒内再用 `guo` 选「果」。两遍之间不用赶。")
           .font(.footnote)
           .foregroundStyle(.secondary)
         if model.deletedPhrases.isEmpty {
@@ -384,7 +387,7 @@ struct TinyPYHomeView: View {
           .disabled(!model.canEditSharedData)
           .accessibilityIdentifier("TinyPYHome-RestoreAll")
           if model.restorePending && model.canEditSharedData {
-            Text("恢复会在你下次用 TinyPY 打字时生效。")
+            Text("下次用 TinyPY 打字时，这些词就能用了。")
               .font(.footnote)
               .foregroundStyle(.secondary)
               .accessibilityIdentifier("TinyPYHome-RestorePending")
@@ -400,10 +403,10 @@ struct TinyPYHomeView: View {
       Text("此安装无法与键盘共享数据。")
         .font(.footnote).foregroundStyle(.secondary)
     } else if model.fullAccess == false {
-      Text("开启完全访问后可用。")
+      Text("开启完全访问后才能改。")
         .font(.footnote).foregroundStyle(.secondary)
     } else if !model.canEditSharedData {
-      Text("确认完全访问已开启后可用。")
+      Text("确认完全访问后才能改。")
         .font(.footnote).foregroundStyle(.secondary)
     }
   }
