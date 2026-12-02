@@ -18,6 +18,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 TYPING_JOB = re.compile(r"simulator \(([123])\)")
 REQUIRED_E2E = {
     "lifecycle": ("tinypy-lifecycle", "test_full_access_lifecycle"),
+    "migration": ("tinypy-migration", "test_migration_faults"),
     **{
         f"screens ({size})": (f"tinypy-screens-{size}", "test_screens")
         for size in ("largest", "standard", "smallest")
@@ -288,7 +289,8 @@ def check_release_inputs(repo, ci_run_id, e2e_run_ids, bundle_id, output):
             raise InputError(f"e2e run {run_id} was rerun during preflight; run the check again")
     print(f"CI {ci_run_id} @ {ci_sha}: OS64 archive and unsigned IPA checked and unpacked")
     print(
-        f"Verified {len(passes)} typing passes and {len(required_passes)} lifecycle/screen passes:"
+        f"Verified {len(passes)} typing passes and {len(required_passes)} "
+        "lifecycle/migration/screen passes:"
     )
     for verified in passes + required_passes:
         print(f"  {verified}")

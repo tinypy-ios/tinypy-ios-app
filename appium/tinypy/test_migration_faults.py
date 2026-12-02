@@ -5,17 +5,27 @@ import os
 import plistlib
 import signal
 import time
+from collections.abc import Callable
 from contextlib import suppress
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from tinypy import test_typing as typing
 from tinypy.lifecycle_helpers import candidate_index
 from tinypy.migration_faults import (
+    BLACKLIST_FILE,
     FAULT_POINTS,
+    backoff_delay_seconds,
+    blacklisted_words,
+    check_fault_hit,
+    expire_failure,
     failure_marker,
+    fault_hit,
     fault_marker,
+    from_swift_date,
     migration_state,
+    parse_fault_hit,
+    read_failure,
 )
 from tinypy.simulator import Simulator, simctl
 
@@ -23,6 +33,16 @@ artifacts = typing.artifacts
 session = typing.session
 
 LEARNED = (("pingguo", "平果"), ("shijian", "世间"))
+# A fresh phrase is deleted with Full Access off right before each fault, so every fault
+# interrupts a migration that still has to carry that deletion into the App Group.
+DELETED = {
+    "after-staging": ("hanyu", "汉语"),
+    "after-ready-marker": ("diannao", "电脑"),
+    "between-swap-and-backup-move": ("wenti", "问题"),
+    "before-marker-removal": ("yanjiu", "研究"),
+    "forced-write-failure": ("fazhan", "发展"),
+}
+RETRY_DELETED = ("nihao", "你好")
 
 
 def save(folder: Path, records: list[dict]) -> None:
@@ -68,13 +88,16 @@ def group_rime(simulator: Simulator) -> Path:
 def arm(root: Path, point: str) -> Path:
     marker = fault_marker(root, point)
     marker.parent.mkdir(parents=True, exist_ok=True)
+    with suppress(FileNotFoundError):
+        fault_hit(root, point).unlink()
     marker.touch()
     return marker
 
 
 def disarm(root: Path, point: str) -> None:
-    with suppress(FileNotFoundError):
-        fault_marker(root, point).unlink()
+    for path in (fault_marker(root, point), fault_hit(root, point)):
+        with suppress(FileNotFoundError):
+            path.unlink()
 
 
 def current_pid(simulator: Simulator) -> int | None:
@@ -83,16 +106,21 @@ def current_pid(simulator: Simulator) -> int | None:
     return None
 
 
-def wait_for_process(simulator: Simulator, expected: bool, seconds: int = 20) -> dict:
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def wait_until(check: Callable[[], object], seconds: float = 20) -> object:
     deadline = time.monotonic() + seconds
-    observed: list[int | None] = []
-    while time.monotonic() < deadline:
-        current = current_pid(simulator)
-        observed.append(current)
-        if (current is not None) == expected:
-            return {"expected": expected, "observed": observed, "matched": True}
+    while not (result := check()) and time.monotonic() < deadline:
         time.sleep(0.5)
-    return {"expected": expected, "observed": observed, "matched": False}
+    return result
 
 
 def kill_keyboard(simulator: Simulator, pid: int) -> None:
@@ -143,6 +171,65 @@ def require_rank(
     return detail
 
 
+def listed_deletions(root: Path) -> set[str]:
+    path = root / BLACKLIST_FILE
+    return (
+        blacklisted_words(path.read_text(encoding="utf-8")) if path.is_file() else set()
+    )
+
+
+def delete_phrase(
+    driver,
+    centers: dict[str, tuple[int, int]],
+    private: Path,
+    group: Path,
+    pinyin: str,
+    word: str,
+) -> dict:
+    """Delete `word` with Full Access off, as test_full_access deletes 汉语."""
+    assert word not in listed_deletions(private) | listed_deletions(group), word
+    type_pinyin(driver, centers, pinyin)
+    item = typing.wait(driver, 60).until(
+        lambda _: typing.candidate(driver, word),
+        message=f"Missing {word!r} for {pinyin}",
+    )
+    hold_x, hold_y = typing.center(item)
+    driver.execute_script(
+        "mobile: touchAndHold", {"x": hold_x, "y": hold_y, "duration": 0.9}
+    )
+    typing.tap(typing.element(driver, typing.DELETE_WORD_ID))
+    typing.wait(driver).until(
+        lambda _: (
+            typing.is_composing(driver) and typing.candidate(driver, word) is None
+        ),
+        message=f"{word!r} stayed on the candidate bar after Delete",
+    )
+    typing.clear_composition(driver, "", pinyin)
+    seeded = wait_until(lambda: word in listed_deletions(private))
+    assert seeded, f"{word!r} was not written to the private {BLACKLIST_FILE}"
+    # Only the migration may carry the deletion into the App Group.
+    assert word not in listed_deletions(group), word
+    return {"pinyin": pinyin, "word": word, "private": True, "group": False}
+
+
+def require_hidden(
+    driver, centers: dict[str, tuple[int, int]], pinyin: str, word: str
+) -> dict:
+    from tinypy.test_full_access import expect_hidden
+
+    type_pinyin(driver, centers, pinyin)
+    expect_hidden(driver, word)
+    typing.clear_composition(driver, "", pinyin)
+    return {"pinyin": pinyin, "word": word, "hidden_on_all_pages": True}
+
+
+def require_stores_hide(private: Path, group: Path, words: list[str]) -> dict:
+    listed = {"private": listed_deletions(private), "group": listed_deletions(group)}
+    missing = {name: sorted(set(words) - rows) for name, rows in listed.items()}
+    assert not any(missing.values()), {"missing": missing}
+    return {"words": words, "stores": sorted(listed)}
+
+
 def residue(*roots: Path) -> dict:
     states = {
         str(root): [item.name for item in migration_state(root).iterdir()]
@@ -175,6 +262,21 @@ def residue(*roots: Path) -> dict:
     }
 
 
+def require_clean(private: Path, group: Path) -> dict:
+    detail = residue(private, group)
+    assert not detail["incoming"] and not detail["ready"], detail
+    assert not detail["failure_markers"], detail
+    leftovers = [
+        str(path)
+        for name in FAULT_POINTS
+        for path in (fault_marker(private, name), fault_hit(private, name))
+        if path.exists()
+    ]
+    assert not leftovers, {"fault_files": leftovers, **detail}
+    assert len(detail["backups"]) <= 2, detail
+    return detail
+
+
 def start_keyboard(driver, simulator: Simulator) -> None:
     typing.open_editor(driver, simulator)
     typing.calibrate_keyboard(driver)
@@ -187,20 +289,85 @@ def restart_keyboard(driver, simulator: Simulator) -> int:
     return simulator.keyboard_pid()
 
 
-def launch_fault(
-    driver, simulator: Simulator, private: Path, point: str
-) -> tuple[Path, dict, str | None]:
+def launch_fault(driver, simulator: Simulator, private: Path, point: str) -> dict:
+    """Start the keyboard with Full Access on and prove it reached `point`."""
     marker = arm(private, point)
     set_full_access(driver, True)
-    if (pid := current_pid(simulator)) is not None:
-        kill_keyboard(simulator, pid)
+    killed = current_pid(simulator)
+    if killed is not None:
+        kill_keyboard(simulator, killed)
     start_error: str | None = None
     try:
         start_keyboard(driver, simulator)
     except BaseException as error:  # noqa: BLE001
         start_error = f"{type(error).__name__}: {error}"
-    outcome = wait_for_process(simulator, point == "forced-write-failure")
-    return marker, outcome, start_error
+    hit_file = fault_hit(private, point)
+    assert wait_until(hit_file.is_file), {
+        "point": point,
+        "error": "the keyboard never reached the fault point",
+        "start_error": start_error,
+    }
+    hit = parse_fault_hit(hit_file.read_text(encoding="utf-8"))
+    detail = {
+        "marker": str(marker),
+        "killed_pid": killed,
+        "hit": hit,
+        "start_error": start_error,
+    }
+    assert not marker.exists(), {"error": "the fault did not disarm", **detail}
+    assert hit["pid"] != killed, {"error": "fault fired in the old process", **detail}
+    check_fault_hit(point, hit)
+    if point == "forced-write-failure":
+        assert pid_alive(hit["pid"]), {"error": "write failure killed it", **detail}
+    else:
+        exited = wait_until(lambda: not pid_alive(hit["pid"]), seconds=10)
+        assert exited, {"error": "the faulting process did not exit", **detail}
+    return detail
+
+
+def wait_for_failure(path: Path, attempts: int) -> dict:
+    seen: list[dict] = []
+
+    def recorded() -> dict | None:
+        with suppress(FileNotFoundError):
+            seen.append(read_failure(path))
+            if seen[-1]["attempts"] == attempts:
+                return seen[-1]
+        return None
+
+    details = wait_until(recorded)
+    assert details, {"path": str(path), "attempts": attempts, "seen": seen[-1:]}
+    written = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+    delay = (from_swift_date(details["retryAt"]) - written).total_seconds()
+    assert abs(delay - backoff_delay_seconds(attempts)) < 5, {**details, "delay": delay}
+    return {**details, "retry_delay_seconds": round(delay, 1)}
+
+
+def recover(
+    driver,
+    simulator: Simulator,
+    centers: dict[str, tuple[int, int]],
+    stores: tuple[Path, Path],
+    faulting_pid: int,
+    deleted: list[tuple[str, str]],
+) -> dict:
+    """Restart without and then with Full Access; check both stores in each mode."""
+    private, group = stores
+    pinyin, word = deleted[-1]
+    modes = {}
+    for name, on in (("private", False), ("group", True)):
+        set_full_access(driver, on)
+        pid = restart_keyboard(driver, simulator)
+        assert pid != faulting_pid, {"mode": name, "pid": pid}
+        modes[name] = {
+            "pid": pid,
+            "ranks": [require_rank(driver, centers, *item) for item in LEARNED],
+            "hidden": require_hidden(driver, centers, pinyin, word),
+        }
+    modes["blacklist_files"] = require_stores_hide(
+        private, group, [item for _, item in deleted]
+    )
+    return modes
 
 
 def test_migration_faults(session, artifacts: Path) -> None:
@@ -216,9 +383,10 @@ def test_migration_faults(session, artifacts: Path) -> None:
     typing.enable_keyboard(driver)
     set_full_access(driver, False)
     start_keyboard(driver, simulator)
+    words = [*LEARNED, *DELETED.values(), RETRY_DELETED]
     centers = {
         letter: typing.center(typing.element(driver, f"{typing.KEY_PREFIX}{letter}"))
-        for letter in {letter for pinyin, _ in LEARNED for letter in pinyin}
+        for letter in {letter for pinyin, _ in words for letter in pinyin}
     }
     from tinypy.test_full_access import teach_and_require_rank
 
@@ -228,6 +396,7 @@ def test_migration_faults(session, artifacts: Path) -> None:
     restart_keyboard(driver, simulator)
     teach_and_require_rank(driver, centers, *LEARNED[1])
     group = group_rime(simulator)
+    stores = (private, group)
     record(
         artifacts,
         records,
@@ -235,89 +404,80 @@ def test_migration_faults(session, artifacts: Path) -> None:
         {"words": LEARNED, "private": str(private), "group": str(group)},
     )
 
+    deleted: list[tuple[str, str]] = []
     for point in FAULT_POINTS:
         set_full_access(driver, False)
         restart_keyboard(driver, simulator)
-        marker, outcome, _start_error = launch_fault(driver, simulator, private, point)
-        if point != "forced-write-failure":
-            assert outcome["matched"], outcome
-        else:
-            assert failure_marker(private, "group").is_file()
-            failure_details = json.loads(
-                failure_marker(private, "group").read_text(encoding="utf-8")
-            )
-            failure_details["retryAt"] = (
-                datetime.now(UTC) - timedelta(seconds=1)
-            ).isoformat()
-            failure_marker(private, "group").write_text(
-                json.dumps(failure_details) + "\n", encoding="utf-8"
-            )
+        seeded = delete_phrase(driver, centers, private, group, *DELETED[point])
+        deleted.append(DELETED[point])
+        fault = launch_fault(driver, simulator, private, point)
+        failure = None
+        if point == "forced-write-failure":
+            failure = wait_for_failure(failure_marker(private, "group"), 1)
+            expire_failure(failure_marker(private, "group"), datetime.now(UTC))
         disarm(private, point)
-        set_full_access(driver, False)
-        restart_keyboard(driver, simulator)
-        private_ranks = [require_rank(driver, centers, *word) for word in LEARNED]
-        set_full_access(driver, True)
-        restart_keyboard(driver, simulator)
-        group_ranks = [require_rank(driver, centers, *word) for word in LEARNED]
-        residue_detail = residue(private, group)
-        assert not residue_detail["incoming"] and not residue_detail["ready"], (
-            residue_detail
+        recovered = recover(
+            driver, simulator, centers, stores, fault["hit"]["pid"], deleted
         )
-        assert not residue_detail["failure_markers"], residue_detail
-        assert not any(fault_marker(private, name).exists() for name in FAULT_POINTS), (
-            residue_detail
-        )
-        assert len(residue_detail["backups"]) <= 2, residue_detail
         record(
             artifacts,
             records,
             f"{point}-recovered",
             {
-                "marker": str(marker),
-                "outcome": outcome,
-                "private_ranks": private_ranks,
-                "group_ranks": group_ranks,
-                "residue": residue_detail,
+                "seeded_deletion": seeded,
+                "fault": fault,
+                "failure": failure,
+                "recovered": recovered,
+                "residue": require_clean(private, group),
             },
         )
 
     failure = failure_marker(private, "group")
     for attempt in range(1, 4):
         if attempt > 1:
-            details = json.loads(failure.read_text(encoding="utf-8"))
-            details["retryAt"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
-            failure.write_text(json.dumps(details) + "\n", encoding="utf-8")
+            expire_failure(failure, datetime.now(UTC))
         set_full_access(driver, False)
         restart_keyboard(driver, simulator)
-        marker, outcome, _start_error = launch_fault(
-            driver, simulator, private, "forced-write-failure"
-        )
-        assert failure.is_file(), (
-            f"forced failure attempt {attempt} did not record failure"
-        )
+        seeded = None
+        if attempt == 1:
+            seeded = delete_phrase(driver, centers, private, group, *RETRY_DELETED)
+            deleted.append(RETRY_DELETED)
+        fault = launch_fault(driver, simulator, private, "forced-write-failure")
+        details = wait_for_failure(failure, attempt)
         disarm(private, "forced-write-failure")
-        details = json.loads(failure.read_text(encoding="utf-8"))
-        assert details["attempts"] == attempt, details
-        record(artifacts, records, f"forced-failure-{attempt}", details)
+        record(
+            artifacts,
+            records,
+            f"forced-failure-{attempt}",
+            {"seeded_deletion": seeded, "fault": fault, "failure": details},
+        )
 
     before_retry = failure.stat().st_mtime_ns
-    if (pid := current_pid(simulator)) is not None:
-        kill_keyboard(simulator, pid)
+    backed_off = read_failure(failure)
+    old_pid = current_pid(simulator)
+    if old_pid is not None:
+        kill_keyboard(simulator, old_pid)
     start_keyboard(driver, simulator)
+    new_pid = simulator.keyboard_pid()
+    assert new_pid != old_pid, {"old_pid": old_pid, "new_pid": new_pid}
     assert failure.stat().st_mtime_ns == before_retry, (
         "immediate retry changed back-off marker"
     )
-    record(artifacts, records, "forced-failure-backoff", {"failure": str(failure)})
+    assert read_failure(failure) == backed_off, backed_off
+    record(
+        artifacts,
+        records,
+        "forced-failure-backoff",
+        {
+            "failure": str(failure),
+            "kept": backed_off,
+            "old_pid": old_pid,
+            "new_pid": new_pid,
+        },
+    )
 
-    details = json.loads(failure.read_text(encoding="utf-8"))
-    details["retryAt"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
-    failure.write_text(json.dumps(details) + "\n", encoding="utf-8")
-    set_full_access(driver, False)
-    restart_keyboard(driver, simulator)
-    private_ranks = [require_rank(driver, centers, *word) for word in LEARNED]
-    set_full_access(driver, True)
-    restart_keyboard(driver, simulator)
-    group_ranks = [require_rank(driver, centers, *word) for word in LEARNED]
+    expire_failure(failure, datetime.now(UTC))
+    recovered = recover(driver, simulator, centers, stores, new_pid, deleted)
     assert not failure.exists(), (
         f"back-off did not allow a later successful migration: {failure}"
     )
@@ -325,5 +485,5 @@ def test_migration_faults(session, artifacts: Path) -> None:
         artifacts,
         records,
         "forced-failure-later-success",
-        {"private_ranks": private_ranks, "group_ranks": group_ranks},
+        {"recovered": recovered, "residue": require_clean(private, group)},
     )
