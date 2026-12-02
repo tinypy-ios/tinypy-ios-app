@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -73,7 +74,92 @@ def test_latest_required_e2e_job_must_succeed(name, result):
     assert release_inputs.required_job({name: job}, name, RUN) is job
 
 
-@pytest.mark.parametrize("test_name", ["test_typing", "test_full_access_lifecycle", "test_screens"])
+def test_lifecycle_and_migration_artifacts_match_e2e_workflow():
+    workflow = (SCRIPTS.parent / release_inputs.E2E_WORKFLOW).read_text(encoding="utf-8")
+    blocks = re.split(r"\n  (?=[a-z][\w-]*:\n)", workflow)
+    jobs = {block.split(":", 1)[0]: block for block in blocks}
+    test_files = {"lifecycle": "test_full_access.py", "migration": "test_migration_faults.py"}
+    for job_name, test_file in test_files.items():
+        artifact, test_name = release_inputs.REQUIRED_E2E[job_name]
+        assert f"TINYPY_E2E_TEST: {test_file}\n" in jobs[job_name]
+        assert f"name: {artifact}\n" in jobs[job_name]
+        source = (SCRIPTS.parent / "appium/tinypy" / test_file).read_text(encoding="utf-8")
+        assert re.findall(r"^def (test_\w+)\(", source, re.MULTILINE) == [test_name]
+
+
+def preflight(monkeypatch, tmp_path, jobs, failing_scenario=None):
+    """Run check_release_inputs on one e2e run with GitHub and the archives stubbed."""
+    downloads, scenarios = [], []
+
+    def run_info(repo, run_id, path, events):
+        event = "push" if path == release_inputs.CI_WORKFLOW else "workflow_run"
+        return {
+            "head_branch": "tinypy",
+            "conclusion": "success",
+            "head_sha": CI_SHA,
+            "event": event,
+            "run_attempt": 1,
+        }
+
+    def latest_jobs(repo, run_id):
+        return {"build (OS64)": {"name": "build (OS64)", "conclusion": "success"}} if (
+            run_id == RUN
+        ) else jobs
+
+    def download(repo, run_id, name, root, job):
+        root.mkdir()
+        (root / "source.txt").write_text("", encoding="utf-8")
+        downloads.append((run_id, name, job["name"]))
+        return len(downloads)
+
+    def scenario_pass(root, test_name):
+        scenarios.append(test_name)
+        return test_name != failing_scenario
+
+    monkeypatch.setattr(release_inputs, "run_info", run_info)
+    monkeypatch.setattr(release_inputs, "latest_jobs", latest_jobs)
+    monkeypatch.setattr(release_inputs, "download", download)
+    monkeypatch.setattr(release_inputs, "check_source", lambda *args, **kwargs: None)
+    monkeypatch.setattr(release_inputs, "unpack_device", lambda *args: None)
+    monkeypatch.setattr(release_inputs, "scenario_pass", scenario_pass)
+    release_inputs.check_release_inputs("owner/repo", RUN, ["7654321"], "app.tinypy.ios", tmp_path)
+    return downloads, scenarios
+
+
+def e2e_jobs():
+    names = [*release_inputs.REQUIRED_E2E, "simulator (1)", "simulator (2)", "simulator (3)"]
+    return {name: {"name": name, "conclusion": "success", "run_attempt": 1} for name in names}
+
+
+def test_preflight_downloads_and_checks_the_migration_artifact(monkeypatch, tmp_path, capsys):
+    downloads, scenarios = preflight(monkeypatch, tmp_path / "out", e2e_jobs())
+    assert ("7654321", "tinypy-migration", "migration") in downloads
+    assert scenarios.count("test_migration_faults") == 1
+    assert "lifecycle/migration/screen passes" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("conclusion", [None, "failure", "cancelled", "skipped"])
+def test_preflight_rejects_a_run_without_a_passing_migration_job(
+    monkeypatch, tmp_path, conclusion
+):
+    jobs = e2e_jobs()
+    if conclusion is None:
+        del jobs["migration"]
+    else:
+        jobs["migration"]["conclusion"] = conclusion
+    with pytest.raises(release_inputs.InputError, match="latest migration job must succeed"):
+        preflight(monkeypatch, tmp_path / "out", jobs)
+
+
+def test_preflight_rejects_a_failed_migration_scenario(monkeypatch, tmp_path):
+    with pytest.raises(release_inputs.InputError, match="tinypy-migration.*test_migration_faults"):
+        preflight(monkeypatch, tmp_path / "out", e2e_jobs(), "test_migration_faults")
+
+
+@pytest.mark.parametrize(
+    "test_name",
+    ["test_typing", "test_full_access_lifecycle", "test_migration_faults", "test_screens"],
+)
 @pytest.mark.parametrize("outcome", ["", "<skipped/>", "<failure/>", "<error/>"])
 def test_only_real_scenario_pass_counts(tmp_path, test_name, outcome):
     retry = {"attempt": 1, "infrastructure_retry": True, "pytest_exit_code": 1, "passed": False}
