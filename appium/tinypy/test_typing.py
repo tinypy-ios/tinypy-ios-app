@@ -470,16 +470,16 @@ def ordinary_text_host(driver: WebDriver) -> tuple[str, WebElement, str]:
                     if button:
                         button.click()
                         break
+            # Messages' To: field only offers the system keyboard; type in the body field.
+            predicate = (
+                'name == "messageBodyField"'
+                if name == "Messages"
+                else '(type == "XCUIElementTypeTextView" OR '
+                'type == "XCUIElementTypeTextField") AND name != "To:"'
+            )
             field = wait(driver, 15).until(
-                lambda _: next(
-                    iter(
-                        visible(
-                            driver,
-                            AppiumBy.IOS_PREDICATE,
-                            'type == "XCUIElementTypeTextView" OR '
-                            'type == "XCUIElementTypeTextField"',
-                        )
-                    ),
+                lambda _, predicate=predicate: next(
+                    iter(visible(driver, AppiumBy.IOS_PREDICATE, predicate)),
                     False,
                 ),
                 message=f"{name} has no visible text field",

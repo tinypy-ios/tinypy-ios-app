@@ -19,6 +19,9 @@ from tinypy.migration_faults import (
 )
 from tinypy.simulator import Simulator, simctl
 
+artifacts = typing.artifacts
+session = typing.session
+
 LEARNED = (("pingguo", "平果"), ("shijian", "世间"))
 
 
