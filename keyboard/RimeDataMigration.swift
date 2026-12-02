@@ -22,6 +22,20 @@ struct RimeDataMigration {
   private let userdb = "rime_ice.userdb"
   private let transactionMarker = "ready"
   private let failureMarker = ".tinypy-migration-failure.json"
+  private enum FaultPoint: String {
+    case afterStaging = "after-staging"
+    case afterReadyMarker = "after-ready-marker"
+    case betweenSwapAndBackupMove = "between-swap-and-backup-move"
+    case beforeMarkerRemoval = "before-marker-removal"
+    case forcedWriteFailure = "forced-write-failure"
+
+    var markerName: String { ".tinypy-migration-fault-\(rawValue)" }
+  }
+
+  private enum MigrationFault: Error {
+    case forcedWriteFailure
+  }
+
   private var snapshot: URL { privateRime.appendingPathComponent(".tinypy-blacklist-sync") }
   private var baseline: URL {
     privateRime.appendingPathComponent(".tinypy-blacklist-baseline.tsv")
@@ -197,16 +211,39 @@ struct RimeDataMigration {
     try pruneLegacyBackups(at: root)
     try files.createDirectory(at: state, withIntermediateDirectories: true)
     try files.copyItem(at: source, to: staged)
+    // Simulator-only fault seam: simctl may create one named marker in the keyboard's
+    // private Documents/data/rime directory. It is inert in normal builds and never runs
+    // outside this migration transaction; kill markers use _exit(0), while the write marker
+    // throws to model low disk space.
+    try injectFaultIfArmed(.afterStaging)
     let stagedDigest = try storeDigest(staged)
-    try stagedDigest.write(to: marker, options: .atomic)
+    try writeMarker(stagedDigest, to: marker)
+    try injectFaultIfArmed(.afterReadyMarker)
     if files.fileExists(atPath: destination.path) {
       try removeIfPresent(state.appendingPathComponent("previous"))
       try swapStores(staged, destination)
+      try injectFaultIfArmed(.betweenSwapAndBackupMove)
       try copyStoreAside(staged, at: state)
     } else {
       try files.moveItem(at: staged, to: destination)
     }
+    try injectFaultIfArmed(.beforeMarkerRemoval)
     try files.removeItem(at: marker)
+  }
+
+  private func injectFaultIfArmed(_ point: FaultPoint) throws {
+    let marker = privateRime.appendingPathComponent(point.markerName)
+    guard files.fileExists(atPath: marker.path) else { return }
+    FCITX_ERROR("Injected TinyPY migration fault: \(point.rawValue)")
+    if point == .forcedWriteFailure {
+      throw MigrationFault.forcedWriteFailure
+    }
+    _exit(EXIT_SUCCESS)
+  }
+
+  private func writeMarker(_ data: Data, to marker: URL) throws {
+    try injectFaultIfArmed(.forcedWriteFailure)
+    try data.write(to: marker, options: .atomic)
   }
 
   private func swapStores(_ staged: URL, _ destination: URL) throws {
