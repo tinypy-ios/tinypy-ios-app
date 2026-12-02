@@ -20,6 +20,7 @@ struct RimeDataMigration {
   private let blacklist = "deleted_phrases.tsv"
   private let events = ".tinypy-blacklist-events.tsv"
   private let userdb = "rime_ice.userdb"
+  private let userGloss = "user_english_gloss.tsv"
   private let transactionMarker = "ready"
   private let failureMarker = ".tinypy-migration-failure.json"
   private enum FaultPoint: String {
@@ -69,6 +70,7 @@ struct RimeDataMigration {
         try recoverReplacement(at: privateRime)
         try migrateUserDatabaseToPrivate()
       } blacklistWork: {
+        try? mirrorUserGloss(removingMissing: false)
         try synchronizeBlacklistToPrivate()
       }
     }
@@ -84,6 +86,7 @@ struct RimeDataMigration {
   }
 
   func mirrorFromGroup(preservingPrivateEdits: Bool) throws {
+    let gloss = Result { try mirrorUserGloss(removingMissing: !preservingPrivateEdits) }
     let privateFile = privateRime.appendingPathComponent(blacklist)
     var privateChanged = false
     if preservingPrivateEdits {
@@ -94,6 +97,28 @@ struct RimeDataMigration {
       try storePrivateSnapshot(groupData)
       try groupData.write(to: baseline, options: .atomic)
       try compactEvents(at: privateRime, baseline: groupData)
+    }
+    try gloss.get()
+  }
+
+  // The app edits the personal gloss table (TinyPY 2.1.4's user_english_gloss.tsv) only in
+  // the App Group, which is the keyboard's RIME directory while it has Full Access. Keep a
+  // private copy so the same glosses apply after Full Access is turned off; only the app
+  // edits the table, so the group copy always wins. Without Full Access the group may be
+  // unreadable or look empty, so a missing group file removes the copy only with access.
+  private func mirrorUserGloss(removingMissing: Bool) throws {
+    let privateFile = privateRime.appendingPathComponent(userGloss)
+    guard let groupData = try readIfPresent(groupRime.appendingPathComponent(userGloss)) else {
+      if removingMissing, files.fileExists(atPath: groupRime.path),
+        files.fileExists(atPath: privateFile.path)
+      {
+        try files.removeItem(at: privateFile)
+      }
+      return
+    }
+    if groupData != (try readIfPresent(privateFile)) {
+      try files.createDirectory(at: privateRime, withIntermediateDirectories: true)
+      try groupData.write(to: privateFile, options: .atomic)
     }
   }
 

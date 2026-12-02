@@ -15,10 +15,46 @@
 -- tools/build_gloss_buckets.py 从 english_gloss.tsv 生成的分桶文件），则只把 4,097 个桶偏移读进内存，
 -- 每次查词按键哈希定位一个约 2 KB 的桶从磁盘读取，并保留一个小的近期结果缓存；
 -- 找不到 .bkt 时退回原来的整表加载方式，行为与原版完全一致。
+--
+-- 个人覆盖表 user_english_gloss.tsv（与 TinyPY 2.1.4 相同，见下方「个人覆盖表」一节）：
+-- 放在用户 RIME 目录，升级不覆盖；先查它再查内置词表，释义填 "-" 可隐藏该词释义。
+--
+-- 与 locale 无关：Lua 的 %s/%a/%w/%l/%u/%p 和 string.lower 跟随 C 库 locale。macOS 的 UTF-8
+-- locale 把字节 0x85、0xA0 当空白，而它们出现在汉字的 UTF-8 编码里（包 = E5 8C 85），所以本文件
+-- 只用显式 ASCII 字符集；在 "C" locale 下结果与原写法逐字节相同。
 
 local M = {}
 
 local HOT_MAX = 1024
+
+-- ASCII 空白，等于 "C" locale 的 %s
+local WS = "[ \t\r\n\f\v]+"
+local LEAD_WS = "^[ \t\r\n\f\v]+"
+local TRAIL_WS = "[ \t\r\n\f\v]+$"
+
+local ASCII_LOWER = {}
+for byte = 65, 90 do
+    ASCII_LOWER[string.char(byte)] = string.char(byte + 32)
+end
+
+-- 只把 A-Z 变小写，等于 "C" locale 的 string.lower
+local function ascii_lower(s)
+    return (s:gsub("[A-Z]", ASCII_LOWER))
+end
+
+local function trim(s)
+    return (s:gsub(LEAD_WS, ""):gsub(TRAIL_WS, ""))
+end
+
+local function path_sep()
+    if rime_api and rime_api.get_distribution_code_name then
+        local ok, dist = pcall(rime_api.get_distribution_code_name)
+        if ok and type(dist) == "string" and ascii_lower(dist):match("weasel") then
+            return "\\"
+        end
+    end
+    return "/"
+end
 
 local cache = {
     loaded = false,
@@ -60,7 +96,7 @@ local function normalize_reading(raw, delimiter)
     if delimiter and delimiter ~= "" and delimiter ~= " " then
         s = s:gsub(delimiter, " ")
     end
-    s = s:gsub("'", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    s = s:gsub("'", " "):gsub(WS, " "):gsub(LEAD_WS, ""):gsub(TRAIL_WS, "")
     if s == "" or not s:match("^[a-z ]+$") then
         return nil
     end
@@ -68,13 +104,7 @@ local function normalize_reading(raw, delimiter)
 end
 
 local function resolve_data_path(env)
-    local sep = "/"
-    if rime_api and rime_api.get_distribution_code_name then
-        local ok, dist = pcall(rime_api.get_distribution_code_name)
-        if ok and type(dist) == "string" and dist:lower():match("weasel") then
-            sep = "\\"
-        end
-    end
+    local sep = path_sep()
     local candidates = {}
     if env and env.data_path and env.data_path ~= "" then
         table.insert(candidates, env.data_path)
@@ -113,13 +143,7 @@ local function bkt_path_for(tsv_path)
 end
 
 local function resolve_bucket_path(env)
-    local sep = "/"
-    if rime_api and rime_api.get_distribution_code_name then
-        local ok, dist = pcall(rime_api.get_distribution_code_name)
-        if ok and type(dist) == "string" and dist:lower():match("weasel") then
-            sep = "\\"
-        end
-    end
+    local sep = path_sep()
     local candidates = {}
     if env and env.bucket_path and env.bucket_path ~= "" then
         table.insert(candidates, env.bucket_path)
@@ -165,7 +189,7 @@ local function open_buckets(path)
     local fh = io.open(path, "rb")
     if not fh then return false end
     local header = fh:read("*l")
-    local n = header and header:match("^# RimeInput%-English%-bkt%-v1 (%d+)$")
+    local n = header and header:match("^# RimeInput%-English%-bkt%-v1 ([0-9]+)$")
     n = n and tonumber(n)
     if not n or n < 1 then
         fh:close()
@@ -178,7 +202,7 @@ local function open_buckets(path)
     end
     local offsets = {}
     local i = 0
-    for num in index:gmatch("(%d+)\n") do
+    for num in index:gmatch("([0-9]+)\n") do
         i = i + 1
         offsets[i] = tonumber(num)
     end
@@ -243,8 +267,117 @@ local function bucket_lookup(k)
     return wp, pl
 end
 
+-- ---------- 个人覆盖表 user_english_gloss.tsv ----------
+-- 与 TinyPY 2.1.4 english_hints.lua 的 load_user_overrides / lookup_zh / lookup_en 相同：
+-- 先找用户 RIME 目录，再找共享目录。UTF-8，每行三列，用 Tab 分隔：
+--   词<TAB>读音或 *<TAB>释义      汉→英；读音按音节用空格分开（ping guo），* 表示所有读音
+--   en<TAB>英文词<TAB>中文释义     英→汉；先按原样查，再按小写查
+-- 释义为 "-"、"NONE" 或空即隐藏该词释义；空行、# 开头的行和列数不是 3 的行忽略；同一个词后写的行优先。
+-- 显示时与内置释义同样处理：关闭词性时去掉 "n. " 等前缀，过长时按同一规则缩短。
+-- 2.1.4 只在加载词表时读一次。iOS 键盘进程常驻，而 TinyPY App 随时会改这个文件，所以打字时
+-- 最多每秒读一次文件，内容变了才重新解析；表只有用户自己写的几行，内存可忽略。
+
+local USER_GLOSS_FILE = "user_english_gloss.tsv"
+
+local user = {
+    zh = nil,      -- ["词|ping_guo"] 或 ["词|*"] = 释义
+    en = nil,      -- ["Word"] 和 ["word"] = 释义
+    raw = nil,     -- 上次读到的文件内容；false 表示没有文件
+    checked = nil, -- 上次检查时的 os.time()
+}
+
+local function parse_user_gloss(text)
+    local zh, en, any = {}, {}, false
+    for line in text:gmatch("[^\n]+") do
+        line = line:gsub("\r$", "")
+        if line ~= "" and line:sub(1, 1) ~= "#" then
+            local c1, c2, c3 = line:match("^([^\t]+)\t([^\t]+)\t([^\t]*)$")
+            if c1 and c2 then
+                c1, c2, c3 = trim(c1), trim(c2), trim(c3 or "")
+                if ascii_lower(c1) == "en" and c2 ~= "" then
+                    en[c2] = c3
+                    en[ascii_lower(c2)] = c3
+                    any = true
+                elseif c1 ~= "" and c2 ~= "" then
+                    local rk = (c2 == "*") and "*" or (ascii_lower(c2):gsub(WS, "_"))
+                    zh[c1 .. "|" .. rk] = c3
+                    any = true
+                end
+            end
+        end
+    end
+    if any then return zh, en end
+    return nil, nil
+end
+
+local function read_user_gloss_file()
+    local sep = path_sep()
+    for _, getter in ipairs({ "get_user_data_dir", "get_shared_data_dir" }) do
+        if rime_api and rime_api[getter] then
+            local ok, dir = pcall(rime_api[getter])
+            if ok and type(dir) == "string" and dir ~= "" then
+                local fh = io.open((dir .. "/" .. USER_GLOSS_FILE):gsub("/", sep), "rb")
+                if fh then
+                    local text = fh:read("*a")
+                    fh:close()
+                    return text or ""
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function refresh_user_gloss(force)
+    local now = os.time()
+    if not force and user.checked == now then return end
+    user.checked = now
+    local text = read_user_gloss_file()
+    if text == user.raw then return end
+    user.raw = text
+    if text then
+        user.zh, user.en = parse_user_gloss(text)
+    else
+        user.zh, user.en = nil, nil
+    end
+end
+
+local function clear_user_gloss()
+    user.zh, user.en, user.raw, user.checked = nil, nil, nil, nil
+end
+
+-- 返回 释义, 是否命中个人表；命中但设为隐藏时释义为 nil
+local function user_gloss_zh(word, reading)
+    local t = user.zh
+    if not t then return nil, false end
+    local ov = t[word .. "|" .. (reading:gsub(" ", "_"))]
+    if ov == nil then ov = t[word .. "|*"] end
+    if ov == nil then return nil, false end
+    if ov == "" or ov == "-" or ov == "NONE" then return nil, true end
+    return ov, true
+end
+
+local function user_gloss_en(word)
+    local t = user.en
+    if not t then return nil, false end
+    local ov = t[word]
+    if ov == nil then ov = t[ascii_lower(word)] end
+    if ov == nil then return nil, false end
+    if ov == "" or ov == "-" or ov == "NONE" then return nil, true end
+    return ov, true
+end
+
+-- 个人释义只有一列，关闭词性时与 2.1.4 一样去掉 "n. " 之类的前缀
+local function strip_pos(gloss)
+    if not gloss or gloss == "" then return gloss end
+    local s = gloss:gsub("^[A-Za-z]+%.[ \t\r\n\f\v]+", "")
+    s = s:gsub(" / [A-Za-z]+%.[ \t\r\n\f\v]+", " / ")
+    return s
+end
+
 local function release_cache()
     if not cache.loaded then return end
+    clear_user_gloss()
     close_buckets()
     cache.offsets, cache.path = nil, nil
     cache.with_pos, cache.plain, cache.hot = {}, {}, {}
@@ -264,7 +397,7 @@ end
 local function lookup_en(word, show_pos)
     if not cache.bucketed then return nil end
     local with_pos, plain = bucket_lookup("en|" .. word)
-    local lower = word:lower()
+    local lower = ascii_lower(word)
     if not (with_pos or plain) and lower ~= word then
         with_pos, plain = bucket_lookup("en|" .. lower)
     end
@@ -273,6 +406,7 @@ end
 
 local function ensure_loaded(env)
     if cache.loaded then return true end
+    refresh_user_gloss(true)
     local bpath = resolve_bucket_path(env)
     if bpath and open_buckets(bpath) then
         return true
@@ -324,7 +458,7 @@ local function extract_compact_preedit(cand, ctx)
         pre = ctx.input:sub(cand.start + 1, cand._end)
     end
     if not pre or pre == "" then return "" end
-    return pre:lower():gsub("[%s']", "")
+    return ascii_lower(pre):gsub("[ \t\r\n\f\v']", "")
 end
 
 local function matches_full_preedit(cand, reading, ctx)
@@ -367,8 +501,8 @@ local function compact_gloss(gloss, max_len, is_zh_gloss)
     end
     local cleaned_parts = {}
     for part in (gloss .. " / "):gmatch("(.-) / ") do
-        local p = part:gsub("%s*%b()", ""):gsub("%s+", " ")
-            :gsub("^%s+", ""):gsub("%s+$", "")
+        local p = part:gsub("[ \t\r\n\f\v]*%b()", ""):gsub(WS, " ")
+            :gsub(LEAD_WS, ""):gsub(TRAIL_WS, "")
         if p ~= "" and not p:match("^[a-z]+%.$") then
             table.insert(cleaned_parts, p)
         end
@@ -387,13 +521,13 @@ local function compact_gloss(gloss, max_len, is_zh_gloss)
     end
     local cut = s:sub(1, pos - 1)
     if not is_zh_gloss then
-        local space_pos = cut:match("^.*()%s")
+        local space_pos = cut:match("^.*()[ \t\r\n\f\v]")
         if space_pos and space_pos >= math.floor(#cut * 0.5) then
             cut = cut:sub(1, space_pos - 1)
         end
     end
     while true do
-        cut = cut:gsub("[%s/,;:]+$", "")
+        cut = cut:gsub("[ \t\r\n\f\v/,;:]+$", "")
         local last = cut:sub(-3)
         if last ~= "，" and last ~= "；" and last ~= "、" then break end
         cut = cut:sub(1, -4)
@@ -451,15 +585,16 @@ local function read_android_override()
     local hints = nil
     local pos = nil
     if content then
-        content = content:gsub("%s+", "")
+        content = content:gsub(WS, "")
         if content == "1" then hints = true end
         if content == "0" then hints = false end
-        local key, value = content:match("^([%w_]+)=([01])$")
+        local key, value = content:match("^([A-Za-z0-9_]+)=([01])$")
         if key == "hints" then hints = value == "1" end
         if key == "pos" then pos = value == "1" end
     end
     for line in fh:lines() do
-        local key, value = line:match("^([%w_]+)%s*=%s*([01])%s*$")
+        local key, value = line:match(
+            "^([A-Za-z0-9_]+)[ \t\r\n\f\v]*=[ \t\r\n\f\v]*([01])[ \t\r\n\f\v]*$")
         if key == "hints" then hints = value == "1" end
         if key == "pos" then pos = value == "1" end
     end
@@ -482,7 +617,7 @@ local function apply_restore_requests()
     if not claimed_fh then return end
     local requests = {}
     for line in claimed_fh:lines() do
-        local code, word = line:match("^([^%s\t]+)\t([^\t]+)$")
+        local code, word = line:match("^([^ \t\r\n\f\v]+)\t([^\t]+)$")
         if code and word then requests[#requests + 1] = { code, word } end
     end
     claimed_fh:close()
@@ -547,7 +682,7 @@ function M.func(input, env)
         end
     end
     if enabled then
-        ensure_loaded(env)
+        if ensure_loaded(env) then refresh_user_gloss(false) end
     else
         release_cache()
     end
@@ -572,10 +707,13 @@ function M.func(input, env)
                         allow = (#compact_pre >= 2)
                     end
                     if allow then
-                        local k = text .. "\t" .. reading
-                        local g = gloss_for(k, show_pos)
+                        local g, mine = user_gloss_zh(text, reading)
+                        if not mine then
+                            g = gloss_for(text .. "\t" .. reading, show_pos)
+                        end
                         if g and g ~= "" then
                             g = apply_context_disambiguation(text, reading, g, show_pos, committed)
+                            if mine and not show_pos then g = strip_pos(g) end
                             new_comment = compact_gloss(g, env.max_len, false)
                         end
                     end
@@ -585,7 +723,12 @@ function M.func(input, env)
         elseif enabled and env.enable_en_to_zh and cache.loaded and comment == "" then
             local text = cand.text or ""
             if is_pure_english_word(text) and has_two_typed_letters(cand, ctx) then
-                local gloss = lookup_en(text, show_pos)
+                local gloss, mine = user_gloss_en(text)
+                if not mine then
+                    gloss = lookup_en(text, show_pos)
+                elseif gloss and not show_pos then
+                    gloss = strip_pos(gloss)
+                end
                 if gloss then
                     local genuine = cand.get_genuine and cand:get_genuine() or cand
                     genuine.comment = compact_gloss(gloss, env.max_len, true)
@@ -607,6 +750,10 @@ M._gloss_for = gloss_for
 M._lookup_en = lookup_en
 M._compact_gloss = compact_gloss
 M._bucket_of = bucket_of
+M._user_gloss = user
+M._parse_user_gloss = parse_user_gloss
+M._refresh_user_gloss = refresh_user_gloss
+M._strip_pos = strip_pos
 
 function M.fini(env)
     release_cache()
