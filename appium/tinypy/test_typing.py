@@ -4,7 +4,7 @@ import re
 import signal
 import subprocess
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlencode
@@ -27,6 +27,7 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from appium import webdriver
+from tinypy import retries
 from tinypy.latency import LOG_PREDICATE, format_summary, parse_ndjson, summarize
 from tinypy.lifecycle_helpers import candidate_snapshot
 from tinypy.simulator import (
@@ -53,6 +54,8 @@ EXPAND = "TinyPYExpandCandidates"
 NEXT_PAGE = "TinyPYNextCandidates"
 SETTINGS = "com.apple.Preferences"
 NEXT_KEYBOARD = "Next keyboard"
+# Seconds the globe key is held to list the keyboards: first, second, third try.
+GLOBE_HOLD_SECONDS = (1.2, 1.6, 2.0)
 KEYBOARD_NAME = "TinyPY"
 APPLE = "苹果"
 APPLE_PINYIN = "pingguo"
@@ -214,9 +217,78 @@ def press(find) -> None:
             time.sleep(1)
 
 
+def bring_to_front(driver: WebDriver, bundle_id: str) -> None:
+    """Activate an app, confirm it is in the foreground, and point XCUITest at it.
+
+    iOS ends TinyPY when Full Access changes in Settings. The next activation once
+    stalled for a minute and left the springboard in front, so the state is checked;
+    an app that is not in the foreground is terminated and launched, three tries in
+    all, each retry recorded.
+    """
+    query = {"bundleId": bundle_id}
+
+    def state() -> object:
+        seen: list[object] = []
+
+        def foreground(_) -> bool:
+            seen.append(driver.execute_script("mobile: queryAppState", query))
+            return seen[-1] == retries.RUNNING_FOREGROUND
+
+        with suppress(TimeoutException):
+            wait(driver, 5).until(foreground)
+        return seen[-1]
+
+    def relaunch() -> None:
+        with suppress(WebDriverException):
+            driver.execute_script("mobile: terminateApp", query)
+        time.sleep(2)
+        driver.execute_script("mobile: launchApp", query)
+
+    retries.bring_to_front(
+        lambda: driver.activate_app(bundle_id),
+        relaunch,
+        state,
+        f"activate {bundle_id}",
+        errors=(WebDriverException,),
+    )
+    driver.update_settings({"defaultActiveApplication": bundle_id})
+
+
+def long_press(
+    driver: WebDriver,
+    locate: Callable[[], tuple[int, int]],
+    appeared: Callable[[], object],
+    restore: Callable[[], object],
+    what: str,
+    *,
+    message: str,
+    holds: tuple[float, ...] = retries.HOLD_SECONDS,
+):
+    """Hold the screen point `locate()` returns until `appeared()` is true.
+
+    The simulator sometimes reads a long-press as a tap. Then `restore()` undoes what
+    the tap did, the point is located again (it may have moved) and the press is
+    repeated with a longer hold: three presses in all, each retry recorded. The last
+    one raises the TimeoutException a single press used to raise.
+    """
+
+    def hold(duration: float) -> None:
+        horizontal, vertical = locate()
+        driver.execute_script(
+            "mobile: touchAndHold",
+            {"x": horizontal, "y": vertical, "duration": duration},
+        )
+
+    def shown(seconds: float):
+        return wait(driver, seconds).until(lambda _: appeared(), message=message)
+
+    return retries.hold_until(
+        hold, shown, restore, what, errors=(TimeoutException,), holds=holds
+    )
+
+
 def enable_keyboard(driver: WebDriver) -> None:
-    driver.activate_app(SETTINGS)
-    driver.update_settings({"defaultActiveApplication": SETTINGS})
+    bring_to_front(driver, SETTINGS)
     press(lambda: settings_row(driver, "General"))
     press(lambda: settings_row(driver, "Keyboard"))
     dump_step(driver, "1-keyboard")
@@ -336,8 +408,7 @@ def open_editor(driver: WebDriver, simulator: Simulator) -> None:
     # globe menu, yet no TinyPY key is listed). A fresh editor makes iOS load a new
     # keyboard view, so the scenario reopens it before giving up.
     for opening in range(3):
-        driver.activate_app(simulator.bundle_id)
-        driver.update_settings({"defaultActiveApplication": simulator.bundle_id})
+        bring_to_front(driver, simulator.bundle_id)
         query = urlencode({"id": str(uuid4()), "text": ""})
         driver.execute_script(
             "mobile: deepLink",
@@ -357,24 +428,43 @@ def pick_tinypy_from_globe_menu(driver: WebDriver, globe: WebElement) -> bool:
     # A tap on the globe only toggles between the two most recent keyboards, so
     # once the screen test has used Apple's Pinyin, taps alternate between Apple's
     # keyboards and never reach TinyPY. Holding the globe lists every keyboard.
-    rect = globe.rect
-    driver.execute_script(
-        "mobile: touchAndHold",
-        {
-            "x": round(rect["x"] + rect["width"] / 2),
-            "y": round(rect["y"] + rect["height"] / 2),
-            "duration": 1.2,
-        },
-    )
+    globes = [globe]
+
+    def locate() -> tuple[int, int]:
+        rect = globes[0].rect
+        return (
+            round(rect["x"] + rect["width"] / 2),
+            round(rect["y"] + rect["height"] / 2),
+        )
+
+    def tinypy_rows() -> list[WebElement]:
+        return visible(
+            driver,
+            AppiumBy.IOS_PREDICATE,
+            'type == "XCUIElementTypeCell" AND label CONTAINS "TinyPY"',
+        )
+
+    def find_globe_again() -> None:
+        # A hold read as a tap moved on to the next keyboard, whose globe may sit
+        # elsewhere. Nothing else changed, so there is nothing to undo.
+        globes[:] = by_id(driver, NEXT_KEYBOARD)[:1] or globes
+
+    with suppress(TimeoutException):
+        long_press(
+            driver,
+            locate,
+            lambda: tinypy_rows() or by_id(driver, f"{KEY_PREFIX}p"),
+            find_globe_again,
+            "keyboard list from the globe key",
+            message="Holding the globe key did not list TinyPY",
+            holds=GLOBE_HOLD_SECONDS,
+        )
     time.sleep(1)
     dump_step(driver, "10-globe-menu")
-    rows = visible(
-        driver,
-        AppiumBy.IOS_PREDICATE,
-        'type == "XCUIElementTypeCell" AND label CONTAINS "TinyPY"',
-    )
+    rows = tinypy_rows()
     if not rows:
-        return False
+        # Without the list, TinyPY is in front only if a tap toggled back to it.
+        return bool(by_id(driver, f"{KEY_PREFIX}p"))
     box = rows[0].rect
     point = (round(box["x"] + box["width"] / 2), round(box["y"] + box["height"] / 2))
     tap_points(driver, [point], hold=0.09, gap=0.2, single=True)
@@ -444,56 +534,74 @@ def cold_presentation_samples(
         )
 
 
+def open_text_host(driver: WebDriver, name: str, bundle_id: str) -> WebElement:
+    bring_to_front(driver, bundle_id)
+    if name == "Messages":
+        with suppress(Exception):
+            driver.execute_script(
+                "mobile: deepLink", {"url": "sms:", "bundleId": bundle_id}
+            )
+    for label in (
+        "Compose",
+        "New Message",
+        "New Note",
+        "Create",
+        "New",
+    ):
+        with suppress(Exception):
+            button = next(iter(by_id(driver, label)), None)
+            if button:
+                button.click()
+                break
+    # Messages' To: field only offers the system keyboard; type in the body field.
+    predicate = (
+        'name == "messageBodyField"'
+        if name == "Messages"
+        else '(type == "XCUIElementTypeTextView" OR '
+        'type == "XCUIElementTypeTextField") AND name != "To:"'
+    )
+    field = wait(driver, 15).until(
+        lambda _: next(
+            iter(visible(driver, AppiumBy.IOS_PREDICATE, predicate)),
+            False,
+        ),
+        message=f"{name} has no visible text field",
+    )
+    field.click()
+    wait(driver, 30).until(lambda _: by_id(driver, f"{KEY_PREFIX}p"))
+    return field
+
+
 def ordinary_text_host(driver: WebDriver) -> tuple[str, WebElement, str]:
     attempts = []
     for name, bundle_id in (
         ("Messages", "com.apple.MobileSMS"),
         ("Notes", "com.apple.mobilenotes"),
     ):
-        try:
-            driver.activate_app(bundle_id)
-            driver.update_settings({"defaultActiveApplication": bundle_id})
-            if name == "Messages":
-                with suppress(Exception):
-                    driver.execute_script(
-                        "mobile: deepLink", {"url": "sms:", "bundleId": bundle_id}
+        # A stock app that fails to open usually opens once it has been ended, so
+        # each host gets a second try from a fresh process before the next one.
+        for opening in (1, 2):
+            try:
+                field = open_text_host(driver, name, bundle_id)
+            except (AssertionError, TimeoutError, WebDriverException) as error:
+                attempts.append(f"{name}: {type(error).__name__}: {error}")
+                if opening == 1:
+                    retries.record_retry(
+                        f"open {name} as the text host", 1, 2, retries.describe(error)
                     )
-            for label in (
-                "Compose",
-                "New Message",
-                "New Note",
-                "Create",
-                "New",
-            ):
-                with suppress(Exception):
-                    button = next(iter(by_id(driver, label)), None)
-                    if button:
-                        button.click()
-                        break
-            # Messages' To: field only offers the system keyboard; type in the body field.
-            predicate = (
-                'name == "messageBodyField"'
-                if name == "Messages"
-                else '(type == "XCUIElementTypeTextView" OR '
-                'type == "XCUIElementTypeTextField") AND name != "To:"'
-            )
-            field = wait(driver, 15).until(
-                lambda _, predicate=predicate: next(
-                    iter(visible(driver, AppiumBy.IOS_PREDICATE, predicate)),
-                    False,
-                ),
-                message=f"{name} has no visible text field",
-            )
-            field.click()
-            wait(driver, 30).until(lambda _: by_id(driver, f"{KEY_PREFIX}p"))
+                    with suppress(WebDriverException):
+                        driver.execute_script(
+                            "mobile: terminateApp", {"bundleId": bundle_id}
+                        )
+                    time.sleep(5)
+                continue
             reason = (
                 "Messages exposed a text view."
-                if name == "Messages"
-                else f"Messages was unavailable ({attempts[-1]}); Notes exposed a text view."
+                if not attempts
+                else f"{name} exposed a text view after failed attempts: "
+                + " | ".join(attempts)
             )
             return name, field, reason
-        except (AssertionError, TimeoutError, WebDriverException) as error:
-            attempts.append(f"{name}: {type(error).__name__}: {error}")
     raise AssertionError("No ordinary stock text host: " + " | ".join(attempts))
 
 
@@ -697,6 +805,53 @@ def clear_composition(
     expect_commit(driver, committed)
 
 
+def retype_after_missed_hold(
+    driver: WebDriver, committed: str, retype: Callable[[], object]
+) -> dict:
+    """Undo a candidate long-press that opened no menu, then type the pinyin again.
+
+    Read as a tap, the press committed the candidate after `committed`. Dropped
+    altogether, it left the composition open. Both are deleted, so the field holds
+    `committed` with nothing being composed, as it did before the caller typed;
+    `retype()` then types the pinyin again. Returns what was found, for the record.
+    """
+    found = {"composing": is_composing(driver), "field": editor_value(driver)}
+    for _ in range(30):
+        if not is_composing(driver):
+            break
+        tap(element(driver, BACKSPACE))
+    # One backspace per character, reading the field each time: a tap the simulator
+    # doubles must not eat into `committed`.
+    for _ in range(30):
+        if len(editor_value(driver)) <= len(committed):
+            break
+        tap(element(driver, BACKSPACE))
+    expect_commit(driver, committed)
+    retype()
+    return found
+
+
+def open_delete_menu(
+    driver: WebDriver,
+    locate: Callable[[], WebElement],
+    restore: Callable[[], object],
+    word: str,
+) -> WebElement:
+    """Long-press the candidate `locate()` finds; return the visible 删词 button.
+
+    `restore` is called when no menu opened and must leave the pinyin typed again,
+    normally through `retype_after_missed_hold`.
+    """
+    return long_press(
+        driver,
+        lambda: center(locate()),
+        lambda: next(iter(by_id(driver, DELETE_WORD_ID)), False),
+        restore,
+        f"delete menu for {word}",
+        message=f"Missing visible accessibility element {DELETE_WORD_ID!r}",
+    )
+
+
 # The WebDriver of the running session, for screenshots. `simctl io screenshot`
 # hung for a minute on the CI runner once, which also let the session expire.
 ACTIVE_DRIVER: list[WebDriver] = []
@@ -721,11 +876,30 @@ def artifacts() -> Path:
     return folder
 
 
+def uncaptured(config: pytest.Config) -> Callable[[str], None]:
+    """A print that reaches the CI log even while pytest captures the test's output."""
+    capture = config.pluginmanager.getplugin("capturemanager")
+
+    def emit(line: str) -> None:
+        # pytest -v has already written the test's name without ending its line, so
+        # an empty line goes first and `RETRY` starts a line of its own.
+        if capture is None:
+            retries.say(f"\n{line}")
+            return
+        with capture.global_and_fixture_disabled():
+            retries.say(f"\n{line}")
+
+    return emit
+
+
 @pytest.fixture
-def session(artifacts: Path) -> Generator[tuple[Simulator, WebDriver], None, None]:
+def session(
+    artifacts: Path, request: pytest.FixtureRequest
+) -> Generator[tuple[Simulator, WebDriver], None, None]:
     app = os.environ.get("TINYPY_SIMULATOR_APP")
     if not app:
         pytest.skip("TINYPY_SIMULATOR_APP is not set")
+    retries.start(artifacts, uncaptured(request.config))
     with (
         boot_simulator(Path(app).resolve(), artifacts) as simulator,
         appium_server(artifacts) as server,
@@ -933,12 +1107,15 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     clear_composition(driver, APPLE)
 
     type_pinyin(APPLE_PINYIN)
-    apple = wait(driver).until(lambda _: candidate(driver, APPLE))
-    hold_x, hold_y = center(apple)
-    driver.execute_script(
-        "mobile: touchAndHold", {"x": hold_x, "y": hold_y, "duration": 0.9}
+    # The field holds the 苹果 committed above; a press read as a tap adds a second.
+    delete_word = open_delete_menu(
+        driver,
+        lambda: wait(driver).until(lambda _: candidate(driver, APPLE)),
+        lambda: retype_after_missed_hold(
+            driver, APPLE, lambda: type_pinyin(APPLE_PINYIN)
+        ),
+        APPLE,
     )
-    delete_word = element(driver, DELETE_WORD_ID)
     screenshot(simulator, artifacts, "03a-delete-menu")
     tap(delete_word)
     expect_hidden_apple(driver)
