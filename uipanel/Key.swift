@@ -1,8 +1,17 @@
 import SwiftUI
 import SwiftUtil
 import UIPanel
+import os
 
 let keyRepeatInterval = 0.08
+
+private let latencyLogger = Logger(subsystem: "app.tinypy.ios.Rime", category: "latency")
+
+private func logKeyTouch() {
+  latencyLogger.notice(
+    "event=key_touch_received t_ns=\(DispatchTime.now().uptimeNanoseconds, privacy: .public)"
+  )
+}
 
 func getNormalBackground(_ colorScheme: ColorScheme) -> Color {
   return colorScheme == .dark ? darkNormalBackground : lightNormalBackground
@@ -99,6 +108,7 @@ struct KeyView: View {
         action: GestureAction(
           onOrderedKeyPress: {
             return {
+              logKeyTouch()
               vm.resetLayerIfNotLocked()
               if forward && vm.isNumberOrSymbolLayer {
                 commitCandidatesThenInsert(vm.inputContext, key)
@@ -160,6 +170,7 @@ struct SpaceView: View {
         shadow: getShadow(colorScheme),
         action: GestureAction(
           onTap: {
+            logKeyTouch()
             vm.resetLayerIfNotLocked()
             if forward {
               client.resetInput()
@@ -234,6 +245,7 @@ struct BackspaceView: View {
         shadow: getShadow(colorScheme),
         action: GestureAction(
           onTap: {
+            logKeyTouch()
             vm.resetLayerIfNotLocked()
             client.keyPressed("", "Backspace")
           },
@@ -283,6 +295,7 @@ struct GlobeView: View {
         shadow: getShadow(colorScheme),
         action: GestureAction(
           onTap: {
+            logKeyTouch()
             vm.resetLayerIfNotLocked()
             client.globe()
           },
@@ -348,6 +361,7 @@ struct EnterView: View {
       shadow: getShadow(colorScheme),
       action: GestureAction(
         onTap: {
+          logKeyTouch()
           // When !cr && disable, still allow key press, because text empty detection is not
           // reliable. For example, WeChat can have an empty first line with text below it,
           // it says text is empty but should be sendable.
@@ -445,7 +459,10 @@ struct SymbolsKeyView: View {
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
-          onTap: { vm.setDisplayMode(.symbols) },
+          onTap: {
+            logKeyTouch()
+            vm.setDisplayMode(.symbols)
+          },
           onLongPress: { _ in
             if longPressShowsBrowser {
               vm.setDisplayMode(.symbol)
@@ -476,7 +493,10 @@ struct NumpadKeyView: View {
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
-          onTap: { vm.setDisplayMode(.numbers) },
+          onTap: {
+            logKeyTouch()
+            vm.setDisplayMode(.numbers)
+          },
           onLongPress: { _ in
             if longPressShowsBrowser {
               vm.setDisplayMode(.symbol)
@@ -505,7 +525,10 @@ struct LanguageKeyView: View {
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
-          onTap: { vm.toggleAsciiMode() },
+          onTap: {
+            logKeyTouch()
+            vm.toggleAsciiMode()
+          },
           onLongPress: { _ in vm.showLanguageMenu(x, y, width, height) }))
   }
 }
@@ -528,6 +551,9 @@ struct PinyinKeyView: View {
         pressedBackground: getKeyBackground(colorScheme, isFunction: true, isPressed: true),
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
-        action: GestureAction(onTap: { vm.returnToPinyin() }))
+        action: GestureAction(onTap: {
+          logKeyTouch()
+          vm.returnToPinyin()
+        }))
   }
 }
