@@ -279,7 +279,8 @@ struct TinyPYHomeView: View {
       fullAccessHint = ""
     case false?:
       fullAccessTitle = "完全访问未开启"
-      fullAccessHint = "在设置中选「TinyPY 拼音 → 允许完全访问」"
+      // 「打开设置」opens TinyPY's own Settings page; its 键盘 row holds both switches.
+      fullAccessHint = "点「打开设置」→ 键盘，打开「允许完全访问」"
     case nil:
       if model.keyboardEnabled {
         fullAccessTitle = "完全访问 · 等键盘回应"
@@ -292,7 +293,7 @@ struct TinyPYHomeView: View {
     return Section("启用键盘") {
       setupStep(
         model.keyboardEnabled ? "键盘已启用" : "添加 TinyPY 键盘",
-        path: model.keyboardEnabled ? "" : "设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → TinyPY",
+        path: model.keyboardEnabled ? "" : "点「打开设置」→ 键盘，打开「TinyPY 拼音」",
         complete: model.keyboardEnabled,
         identifier: model.keyboardEnabled
           ? "TinyPYHome-KeyboardEnabled" : "TinyPYHome-KeyboardStep")
