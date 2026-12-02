@@ -13,10 +13,15 @@ EVENT_RE = re.compile(r"\bevent=([a-z_]+)\b")
 TIMESTAMP_RE = re.compile(r"\bt_ns=(\d+)\b")
 
 
+# A candidate update more than this long after a key press is not that key's answer.
+MAX_KEY_TO_CANDIDATES_NS = 1_000_000_000
+
+
 @dataclass(frozen=True)
 class Event:
     kind: str
     timestamp_ns: int
+    pid: int = 0
 
 
 def parse_ndjson(lines: str) -> list[Event]:
@@ -32,7 +37,8 @@ def parse_ndjson(lines: str) -> list[Event]:
         event = EVENT_RE.search(message)
         timestamp = TIMESTAMP_RE.search(message)
         if event and timestamp:
-            events.append(Event(event.group(1), int(timestamp.group(1))))
+            pid = record.get("processID") or 0
+            events.append(Event(event.group(1), int(timestamp.group(1)), int(pid)))
     return sorted(events, key=lambda item: item.timestamp_ns)
 
 
@@ -56,33 +62,74 @@ def _summary(values: list[float], include_max: bool = True) -> dict:
 
 
 def summarize(events: list[Event]) -> dict:
-    pending_keys: list[int] = []
+    """Pair events within one keyboard process only.
+
+    Keys: each candidate update answers the latest key press in the same process, if it
+    came within MAX_KEY_TO_CANDIDATES_NS; a key with no update (space, return, a commit) is
+    dropped instead of being paired with a later key's update.
+    Cold: from the last viewDidLoad before a process first appears (it runs the first-load migration and
+    starts the engine) to that process's first viewDidAppear. Warm: later reopenings in the
+    same process, viewWillAppear to viewDidAppear.
+    """
+    pending_key: dict[int, int] = {}
     key_latencies = []
-    cold_latencies = []
-    first_frame_latencies = []
+    unanswered_keys = 0
     for event in events:
         if event.kind == "key_touch_received":
-            pending_keys.append(event.timestamp_ns)
-        elif event.kind == "candidates_published" and pending_keys:
-            key_timestamp = pending_keys.pop(0)
-            key_latencies.append((event.timestamp_ns - key_timestamp) / 1_000_000)
+            if event.pid in pending_key:
+                unanswered_keys += 1
+            pending_key[event.pid] = event.timestamp_ns
+        elif event.kind == "candidates_published" and event.pid in pending_key:
+            elapsed = event.timestamp_ns - pending_key.pop(event.pid)
+            if elapsed <= MAX_KEY_TO_CANDIDATES_NS:
+                key_latencies.append(elapsed / 1_000_000)
+            else:
+                unanswered_keys += 1
 
-    will_appear: list[int] = []
+    loaded: dict[int, int] = {}
+    appeared: set[int] = set()
+    will_appear: dict[int, int] = {}
+    cold_latencies = []
+    first_frame_latencies = []
+    warm_latencies = []
     for event in events:
-        if event.kind == "view_will_appear":
-            will_appear.append(event.timestamp_ns)
-        elif event.kind == "keyboard_view_first_frame" and will_appear:
-            start = will_appear[0]
-            first_frame_latencies.append((event.timestamp_ns - start) / 1_000_000)
-        elif event.kind == "view_did_appear" and will_appear:
-            start = will_appear.pop(0)
-            cold_latencies.append((event.timestamp_ns - start) / 1_000_000)
+        pid = event.pid
+        if event.kind == "view_did_load":
+            # iOS can create a controller it never shows; time from the last load before
+            # the process first appears.
+            if pid not in appeared:
+                loaded[pid] = event.timestamp_ns
+        elif event.kind == "view_will_appear":
+            will_appear[pid] = event.timestamp_ns
+        elif (
+            event.kind == "keyboard_view_first_frame"
+            and pid in loaded
+            and pid not in appeared
+        ):
+            first_frame_latencies.append((event.timestamp_ns - loaded[pid]) / 1_000_000)
+        elif event.kind == "view_did_appear":
+            if pid in loaded and pid not in appeared:
+                cold_latencies.append((event.timestamp_ns - loaded[pid]) / 1_000_000)
+                appeared.add(pid)
+            elif pid in will_appear:
+                warm_latencies.append(
+                    (event.timestamp_ns - will_appear[pid]) / 1_000_000
+                )
+            will_appear.pop(pid, None)
 
     return {
         "events": len(events),
+        "processes": len({event.pid for event in events}),
         "key_to_candidates_ms": _summary(key_latencies),
+        "keys_without_candidates": unanswered_keys,
         "cold_presentation_ms": _summary(cold_latencies, include_max=False),
         "first_frame_ms": _summary(first_frame_latencies, include_max=False),
+        "warm_presentation_ms": _summary(warm_latencies, include_max=False),
+        "method": (
+            "per keyboard process; key = latest key press to the next candidate update within "
+            "1 s; cold = last viewDidLoad to first viewDidAppear of a new process; warm = "
+            "later viewWillAppear to viewDidAppear"
+        ),
     }
 
 
