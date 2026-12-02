@@ -189,15 +189,20 @@ def delete_phrase(
     """Delete `word` with Full Access off, as test_full_access deletes 汉语."""
     assert word not in listed_deletions(private) | listed_deletions(group), word
     type_pinyin(driver, centers, pinyin)
-    item = typing.wait(driver, 60).until(
-        lambda _: typing.candidate(driver, word),
-        message=f"Missing {word!r} for {pinyin}",
+    # The editor is new and empty here. A press read as a tap commits `word`; it is
+    # deleted and the pinyin retyped before the next press.
+    delete_word = typing.open_delete_menu(
+        driver,
+        lambda: typing.wait(driver, 60).until(
+            lambda _: typing.candidate(driver, word),
+            message=f"Missing {word!r} for {pinyin}",
+        ),
+        lambda: typing.retype_after_missed_hold(
+            driver, "", lambda: type_pinyin(driver, centers, pinyin)
+        ),
+        word,
     )
-    hold_x, hold_y = typing.center(item)
-    driver.execute_script(
-        "mobile: touchAndHold", {"x": hold_x, "y": hold_y, "duration": 0.9}
-    )
-    typing.tap(typing.element(driver, typing.DELETE_WORD_ID))
+    typing.tap(delete_word)
     typing.wait(driver).until(
         lambda _: (
             typing.is_composing(driver) and typing.candidate(driver, word) is None

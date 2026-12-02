@@ -211,8 +211,7 @@ class ScreenRun:
         driver = self.driver
         if typing.by_id(driver, typing.HOST_FIELD):
             typing.element(driver, "Cancel").click()
-        driver.activate_app(self.simulator.bundle_id)
-        driver.update_settings({"defaultActiveApplication": self.simulator.bundle_id})
+        typing.bring_to_front(driver, self.simulator.bundle_id)
         typing.element(driver, "TinyPYHome-TrialField", seconds=60)
         self.until(
             lambda _: self.main_visible(),
@@ -264,26 +263,39 @@ class ScreenRun:
         # A tap on the globe only toggles between the two most recent keyboards;
         # holding it opens the list of all of them.
         with self.step("steps/apple-globe-menu"):
-            globe = typing.element(self.driver, typing.NEXT_KEYBOARD)
-            rect = globe.rect
-            self.driver.execute_script(
-                "mobile: touchAndHold",
-                {
-                    "x": round(rect["x"] + rect["width"] / 2),
-                    "y": round(rect["y"] + rect["height"] / 2),
-                    "duration": 1.2,
-                },
-            )
+
+            def globe() -> tuple[int, int]:
+                rect = typing.element(self.driver, typing.NEXT_KEYBOARD).rect
+                return (
+                    round(rect["x"] + rect["width"] / 2),
+                    round(rect["y"] + rect["height"] / 2),
+                )
+
+            def keyboard_list() -> ElementTree.Element | None:
+                return next(
+                    (
+                        node
+                        for node in self.source().iter("XCUIElementTypeTable")
+                        if shown(node) and named(node, "InputSwitcherTable")
+                    ),
+                    None,
+                )
+
+            # A hold read as a tap only moves on to the next keyboard, which has a
+            # globe of its own: nothing to undo before holding again.
+            with suppress(TimeoutException):
+                typing.long_press(
+                    self.driver,
+                    globe,
+                    lambda: keyboard_list() is not None,
+                    lambda: None,
+                    "keyboard list from the globe key",
+                    message="Holding the globe key did not open the keyboard list",
+                    holds=typing.GLOBE_HOLD_SECONDS,
+                )
             time.sleep(1)
             self.save("steps/apple-globe-menu-open")
-            menu = next(
-                (
-                    node
-                    for node in self.source().iter("XCUIElementTypeTable")
-                    if shown(node) and named(node, "InputSwitcherTable")
-                ),
-                None,
-            )
+            menu = keyboard_list()
             if menu is None:
                 return False
             rows = [
@@ -441,16 +453,27 @@ class ScreenRun:
             self.tap(typing.EXPAND)
             typing.element(driver, f"{KEY}q")
             typing.calibrate_keyboard(driver)
-            apple = self.until(
-                lambda current: typing.candidate(current, typing.APPLE),
-                "Missing 苹果 before long press",
+
+            def retype() -> None:
+                self.type_pinyin(PINYIN)
+                self.until(
+                    lambda _: self.gloss_visible(),
+                    "Missing 苹果 with the apple gloss after retyping",
+                    seconds=60,
+                )
+
+            # open_tiny left the editor empty. A press read as a tap commits 苹果,
+            # which check_delete must not find in the field: it is deleted and the
+            # pinyin retyped before the next press.
+            typing.open_delete_menu(
+                driver,
+                lambda: self.until(
+                    lambda current: typing.candidate(current, typing.APPLE),
+                    "Missing 苹果 before long press",
+                ),
+                lambda: typing.retype_after_missed_hold(driver, "", retype),
+                typing.APPLE,
             )
-            horizontal, vertical = typing.center(apple)
-            driver.execute_script(
-                "mobile: touchAndHold",
-                {"x": horizontal, "y": vertical, "duration": 0.9},
-            )
-            typing.element(driver, typing.DELETE_WORD_ID)
         if delete:
             self.check_delete()
 

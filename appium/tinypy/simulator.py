@@ -12,6 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
+try:
+    from .retries import retry_call
+except ImportError:
+    # screen_device.py runs as a script and imports this file as a top-level module.
+    from retries import retry_call
+
 DEVICE_NAME = os.environ.get("TINYPY_E2E_DEVICE", "iPhone 17")
 APPIUM_URL = "http://127.0.0.1:4723"
 FOOTPRINT = re.compile(
@@ -31,6 +37,22 @@ def simctl(*arguments: str, timeout: int = 60) -> str:
     if result.returncode:
         raise RuntimeError(f"simctl {' '.join(arguments)}: {result.stderr.strip()}")
     return result.stdout.strip()
+
+
+def wait_for_boot(udid: str, pause: float = 10) -> None:
+    """Block until the simulator has booted.
+
+    `simctl bootstatus` itself once crashed inside CoreSimulator (an
+    NSInternalInconsistencyException about `devicePair`) while the simulator was
+    fine, so a call that exits with an error is repeated, three calls in all. A call
+    that runs into its timeout is not: then the simulator is not booting.
+    """
+    retry_call(
+        lambda: simctl("bootstatus", udid, "-b", timeout=600),
+        "simctl bootstatus",
+        errors=(RuntimeError,),
+        between=lambda: time.sleep(pause),
+    )
 
 
 def read_plist(path: Path) -> dict:
@@ -136,7 +158,7 @@ def boot_simulator(app: Path, artifacts: Path) -> Generator[Simulator, None, Non
     udid = simctl("create", f"TinyPY E2E {uuid4().hex[:8]}", device_type, runtime)
     try:
         simctl("boot", udid)
-        simctl("bootstatus", udid, "-b", timeout=600)
+        wait_for_boot(udid)
         simctl("install", udid, str(app), timeout=600)
         installed = Path(
             simctl("get_app_container", udid, bundle_id, "app", timeout=300)

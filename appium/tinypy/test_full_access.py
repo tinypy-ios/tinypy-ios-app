@@ -11,6 +11,7 @@ from selenium.common.exceptions import (
     TimeoutException,
     WebDriverException,
 )
+from selenium.webdriver.remote.webelement import WebElement
 
 from tinypy import test_typing as typing
 from tinypy.lifecycle_helpers import (
@@ -113,8 +114,7 @@ def accept_access_confirmation(driver: WebDriver) -> bool:
 
 
 def open_tinypy_settings(driver: WebDriver):
-    driver.activate_app(typing.SETTINGS)
-    driver.update_settings({"defaultActiveApplication": typing.SETTINGS})
+    typing.bring_to_front(driver, typing.SETTINGS)
     switch = active_switch(driver)
     if switch is not None:
         return switch
@@ -171,8 +171,7 @@ def home_access_state(
     simulator: Simulator,
     expected: bool,
 ) -> dict:
-    driver.activate_app(simulator.bundle_id)
-    driver.update_settings({"defaultActiveApplication": simulator.bundle_id})
+    typing.bring_to_front(driver, simulator.bundle_id)
     title = (
         "".join(map(chr, (0x5B8C, 0x5168, 0x8BBF, 0x95EE, 0x5DF2, 0x5F00, 0x542F)))
         if expected
@@ -242,6 +241,32 @@ def type_pinyin(
     if missing:
         centers.update(key_centers(driver, "".join(sorted(missing))))
     typing.tap_points(driver, [centers[letter] for letter in text], **CLEAN_TAP)
+
+
+def open_delete_menu(
+    driver: WebDriver,
+    centers: dict[str, tuple[int, int]],
+    pinyin: str,
+    word: str,
+) -> WebElement:
+    """Type `pinyin` into the empty editor and long-press `word` until 删词 shows.
+
+    A press the simulator reads as a tap commits `word`; it is deleted again and the
+    pinyin retyped before the next press, so the editor ends as one press leaves it:
+    empty but for the open composition.
+    """
+    type_pinyin(driver, centers, pinyin)
+    return typing.open_delete_menu(
+        driver,
+        lambda: typing.wait(driver, 60).until(
+            lambda _: typing.candidate(driver, word),
+            message=f"Missing {word!r} for {pinyin}",
+        ),
+        lambda: typing.retype_after_missed_hold(
+            driver, "", lambda: type_pinyin(driver, centers, pinyin)
+        ),
+        word,
+    )
 
 
 def visible_candidate_labels(driver: WebDriver) -> list[str]:
@@ -479,8 +504,7 @@ def field_value(driver: WebDriver, identifier: str) -> str:
 
 def home_screen(driver: WebDriver, simulator: Simulator) -> None:
     """Bring back the home screen from the text editor or the gloss list."""
-    driver.activate_app(simulator.bundle_id)
-    driver.update_settings({"defaultActiveApplication": simulator.bundle_id})
+    typing.bring_to_front(driver, simulator.bundle_id)
     if typing.by_id(driver, typing.HOST_FIELD):
         typing.element(driver, "Cancel").click()
     for _ in range(4):
@@ -659,16 +683,7 @@ def test_full_access_lifecycle(
             typing.APPLE_PINYIN + HAN_PINYIN + LEARNED_PINYIN + LEARNED_PINYIN_ON
         )
     }
-    type_pinyin(driver, centers, typing.APPLE_PINYIN)
-    apple = typing.wait(driver, 60).until(
-        lambda _: typing.candidate(driver, typing.APPLE),
-        message=f"Missing {typing.APPLE!r} for {typing.APPLE_PINYIN}",
-    )
-    hold_x, hold_y = typing.center(apple)
-    driver.execute_script(
-        "mobile: touchAndHold", {"x": hold_x, "y": hold_y, "duration": 0.9}
-    )
-    typing.tap(typing.element(driver, typing.DELETE_WORD_ID))
+    typing.tap(open_delete_menu(driver, centers, typing.APPLE_PINYIN, typing.APPLE))
     assertion(
         folder,
         records,
@@ -789,16 +804,7 @@ def test_full_access_lifecycle(
     records.append({"name": "4-learned-pingguo", "detail": learned_off})
     save_lifecycle(folder, records)
 
-    type_pinyin(driver, centers, HAN_PINYIN)
-    han = typing.wait(driver, 60).until(
-        lambda _: typing.candidate(driver, HAN_WORD),
-        message=f"Missing {HAN_WORD!r} for {HAN_PINYIN}",
-    )
-    hold_x, hold_y = typing.center(han)
-    driver.execute_script(
-        "mobile: touchAndHold", {"x": hold_x, "y": hold_y, "duration": 0.9}
-    )
-    typing.tap(typing.element(driver, typing.DELETE_WORD_ID))
+    typing.tap(open_delete_menu(driver, centers, HAN_PINYIN, HAN_WORD))
     assertion(
         folder,
         records,
