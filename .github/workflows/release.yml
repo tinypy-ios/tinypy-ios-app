@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Apple setup, artifact preflight, certificate backup, Ad Hoc release, or TestFlight upload
+        description: Apple setup, artifact preflight, certificate backup, Ad Hoc release, TestFlight upload, or public TestFlight link
         type: choice
         required: true
         options:
@@ -13,6 +13,7 @@ on:
           - check-release-inputs
           - release
           - testflight
+          - testflight-public
           - renew-certificate
       bundle_identifier:
         description: CMake BUNDLE_IDENTIFIER
@@ -24,6 +25,13 @@ on:
       e2e_run_ids:
         description: E2E run IDs for that build (three typing passes total; lifecycle and all sizes per run)
         type: string
+      build_number:
+        description: testflight-public only. Build number to give external testers (empty means the newest valid build)
+        type: string
+      dry_run:
+        description: testflight-public only. Read from Apple and list the changes without making them
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -57,7 +65,7 @@ jobs:
             --output "$RUNNER_TEMP/tinypy-release-inputs"
 
   adhoc:
-    if: github.ref == 'refs/heads/tinypy' && inputs.operation != 'check-release-inputs'
+    if: github.ref == 'refs/heads/tinypy' && inputs.operation != 'check-release-inputs' && inputs.operation != 'testflight-public'
     runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || vars.MAC_RUNNER || 'xcode-27' }}
     environment: adhoc
     env:
@@ -132,3 +140,42 @@ jobs:
           path: ${{ runner.temp }}/tinypy-release-${{ github.run_attempt }}/TinyPY-Ad-Hoc.7z
           if-no-files-found: error
           retention-days: 3
+
+  # External TestFlight testing through the App Store Connect API alone: nothing is built, signed or
+  # uploaded, so it needs no Mac and no release-input check.
+  testflight-public:
+    if: github.ref == 'refs/heads/tinypy' && inputs.operation == 'testflight-public'
+    runs-on: ubuntu-24.04
+    environment: adhoc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up external testing and the public link
+        env:
+          BUNDLE_IDENTIFIER: ${{ inputs.bundle_identifier }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          BETA_FEEDBACK_EMAIL: ${{ secrets.BETA_FEEDBACK_EMAIL }}
+          BETA_CONTACT_FIRST_NAME: ${{ secrets.BETA_CONTACT_FIRST_NAME }}
+          BETA_CONTACT_LAST_NAME: ${{ secrets.BETA_CONTACT_LAST_NAME }}
+          BETA_CONTACT_PHONE: ${{ secrets.BETA_CONTACT_PHONE }}
+          BETA_CONTACT_EMAIL: ${{ secrets.BETA_CONTACT_EMAIL }}
+        run: |
+          arguments=()
+          if [[ -n "$BUILD_NUMBER" ]]; then
+            arguments+=(--build-number "$BUILD_NUMBER")
+          fi
+          if [[ "$DRY_RUN" == true ]]; then
+            arguments+=(--dry-run)
+          fi
+          python3 -B tinypy/signing/release.py testflight-public \
+            --output "$RUNNER_TEMP/tinypy-testflight-public" "${arguments[@]}"

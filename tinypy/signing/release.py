@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from asc import AppleAPI, SigningError, parse_devices, relationship, required
+from asc import AppleAPI, AppleError, SigningError, mask, parse_devices, relationship, required
 from identity import create_identity, load_identity, password, run, signing_keychain
 
 
@@ -26,6 +26,42 @@ SIGNED_IPA_NAME = "TinyPY.ipa"
 TESTFLIGHT_IPA_NAME = "TinyPY-TestFlight.ipa"
 TESTFLIGHT_GROUP_NAME = "Owner"
 TESTFLIGHT_FALLBACK_GROUP_NAME = "Owner - All Builds"
+PUBLIC_GROUP_NAME = "TinyPY 公开测试"
+PUBLIC_LINK_LIMIT = 50
+PUBLIC_SUMMARY_NAME = "testflight-public.md"
+BETA_SECRETS = ("BETA_FEEDBACK_EMAIL", "BETA_CONTACT_FIRST_NAME", "BETA_CONTACT_LAST_NAME",
+                "BETA_CONTACT_PHONE", "BETA_CONTACT_EMAIL")
+BETA_CONTACT_FIELDS = {"contactFirstName": "BETA_CONTACT_FIRST_NAME", "contactLastName": "BETA_CONTACT_LAST_NAME",
+                       "contactPhone": "BETA_CONTACT_PHONE", "contactEmail": "BETA_CONTACT_EMAIL"}
+BETA_LOCALES = ("zh-Hans", "en-US")
+BETA_DESCRIPTION = {
+    "zh-Hans": "TinyPY 拼音是基于 RIME 和雾凇拼音的拼音键盘。每个候选词下面有英文释义；长按候选词可以把它删掉；"
+               "删掉的词如果后来又被你逐字打出来两次，会自动恢复。",
+    "en-US": "TinyPY 拼音 is a pinyin keyboard built on RIME and 雾凇拼音 (rime-ice). Each candidate has an English "
+             "gloss under it. Long-press a candidate to delete it; a deleted word comes back automatically after "
+             "you type it out character by character twice.",
+}
+BETA_WHAT_TO_TEST = {
+    "zh-Hans": "1. 输入 pingguo，看候选词下面的英文释义。\n2. 长按一个候选词，把它删掉。\n"
+               "3. 把删掉的词逐字再打出来两次，看它会不会恢复。",
+    "en-US": "1. Type pingguo and look at the English gloss under each candidate.\n"
+             "2. Long-press a candidate to delete it.\n"
+             "3. Type the deleted word again character by character, twice, and check that it comes back.",
+}
+BETA_REVIEW_NOTES = (
+    "TinyPY 拼音 is a custom keyboard extension: a Chinese pinyin input method.\n\n"
+    "To enable it: Settings → General → Keyboard → Keyboards → Add New Keyboard → TinyPY 拼音. "
+    "Then switch to it with the globe key in any text field.\n\n"
+    "To try it: type pingguo to see candidates with an English gloss under each one, long-press a candidate to "
+    "delete it, then type the deleted word character by character twice to bring it back.\n\n"
+    "Full Access is optional. It only lets the keyboard and its app share the user's deleted-word list and "
+    "settings through the App Group. The keyboard works without it.\n\n"
+    "The app and the keyboard make no network requests. There is no account and no sign-in."
+)
+# External states in which the build is already past submission, so nothing is posted again.
+BETA_SUBMITTED_STATES = {"WAITING_FOR_BETA_REVIEW": "WAITING_FOR_REVIEW", "IN_BETA_REVIEW": "IN_REVIEW",
+                         "BETA_APPROVED": "APPROVED", "READY_FOR_BETA_TESTING": "APPROVED",
+                         "IN_BETA_TESTING": "APPROVED", "BETA_REJECTED": "REJECTED"}
 MACH_O = {bytes.fromhex(value) for value in (
     "feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca",
 )}
@@ -600,10 +636,7 @@ def sign_testflight(api, scratch, source, output, app, extension, identifier, ex
 
 def altool_report(raw, *secrets, limit=80):
     """altool's own messages for the log: the last lines, without the key ID or issuer, never the key."""
-    text = raw.decode("utf-8", "replace")
-    for secret in secrets:
-        if secret:
-            text = text.replace(secret, "***")
+    text = mask(raw.decode("utf-8", "replace"), secrets)
     lines = [line.rstrip()[:400] for line in text.splitlines() if line.strip()]
     lines = [line for line in lines if "PRIVATE KEY" not in line]
     return "\n".join(lines[-limit:])
@@ -633,17 +666,334 @@ def upload_testflight(api, scratch, ipa, app_id, identifier, build_number, versi
         raise SigningError(f"altool upload failed (exit {result.returncode}{detail}); its messages are printed above.")
 
 
+class PublicTest:
+    """Collects what the testflight-public operation changes; in a dry run nothing is sent."""
+
+    def __init__(self, api, dry_run):
+        self.api, self.dry_run, self.changes, self.warnings = api, dry_run, [], []
+
+    def change(self, text, action):
+        """Record a change by name (never by value) and carry it out unless this is a dry run."""
+        self.changes.append(text)
+        print(("Dry run, would " if self.dry_run else "Now: ") + text + ".", flush=True)
+        return None if self.dry_run else action()
+
+    def warn(self, text):
+        self.warnings.append(text)
+        print(f"::warning::{text}", flush=True)
+
+
+def beta_contact(dry_run):
+    """The five BETA_* values, or None in a dry run that was not given all of them. Values are never printed."""
+    values = {name: os.environ.get(name, "").strip() for name in BETA_SECRETS}
+    missing = [name for name, value in values.items() if not value]
+    if missing and dry_run:
+        print(f"Dry run without {', '.join(missing)}: contact fields are reported by name only.")
+        return None
+    for name in missing:
+        required(name)
+    for name in ("BETA_FEEDBACK_EMAIL", "BETA_CONTACT_EMAIL"):
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", values[name]):
+            raise SigningError(f"{name} must be one email address.")
+    if not re.fullmatch(r"\+[0-9][0-9 ().-]{5,24}", values["BETA_CONTACT_PHONE"]):
+        raise SigningError("BETA_CONTACT_PHONE must be in international format: a plus sign, the country code, "
+                           "then the number.")
+    return values
+
+
+def public_build(api, app_id, build_number=None):
+    """The newest processed, unexpired build, or the one with the requested build number."""
+    query = {"filter[app]": app_id, "filter[preReleaseVersion.platform]": "IOS", "sort": "-uploadedDate",
+             "limit": "20"}
+    if build_number:
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", build_number):
+            raise SigningError("build_number must be the build's number, for example 4201.")
+        query["filter[version]"] = build_number
+    else:
+        query.update({"filter[processingState]": "VALID", "filter[expired]": "false"})
+    builds = api.request("GET", "/v1/builds", query=query)["data"]
+    usable = lambda build: processing_state(build) == "VALID" and build["attributes"].get("expired") is not True
+    if build_number:
+        builds = [build for build in builds if str(build["attributes"].get("version")) == build_number]
+        if not builds:
+            raise SigningError(f"App Store Connect has no build {build_number} for this app.")
+        if not usable(builds[0]):
+            expired = ", expired" if builds[0]["attributes"].get("expired") else ""
+            raise SigningError(f"Build {build_number} cannot be tested: processing state "
+                               f"{processing_state(builds[0])}{expired}.")
+    else:
+        builds = [build for build in builds if usable(build)]
+        if not builds:
+            raise SigningError("App Store Connect has no processed, unexpired build; run the testflight "
+                               "operation first.")
+    build = builds[0]
+    if build["attributes"].get("buildAudienceType") == "INTERNAL_ONLY":
+        raise SigningError(f"Build {build['attributes'].get('version')} was uploaded as TestFlight Internal Only; "
+                           "it cannot go to external testers.")
+    return build
+
+
+def related(api, path):
+    """One to-one related resource, or None when Apple has none."""
+    try:
+        return api.request("GET", path).get("data")
+    except AppleError as error:
+        if error.status == 404:
+            return None
+        raise
+
+
+def external_state(api, build_id):
+    detail = related(api, f"/v1/builds/{build_id}/buildBetaDetail")
+    return ((detail or {}).get("attributes") or {}).get("externalBuildState") or "UNKNOWN"
+
+
+def same_value(name, current, wanted):
+    """Compare as Apple stores it: emails ignore case, phones ignore punctuation, text ignores line-ending style."""
+    if isinstance(wanted, str) and isinstance(current, str):
+        if "Email" in name:
+            return current.strip().casefold() == wanted.strip().casefold()
+        if "Phone" in name:
+            return re.sub(r"[^0-9+]", "", current) == re.sub(r"[^0-9+]", "", wanted)
+        return current.replace("\r\n", "\n").strip() == wanted.strip()
+    return current == wanted
+
+
+def localized(texts, locale):
+    return texts.get(locale) or texts["zh-Hans" if locale.lower().startswith("zh") else "en-US"]
+
+
+def ensure_localizations(job, kind, parent, texts, field, label, extra=None):
+    """Create or update the zh-Hans and en-US localizations of an app (description) or a build (What to Test).
+
+    Apple wants the text in every localization before beta review, so other locales that already exist
+    are filled in when they are empty; text someone wrote there is left alone. `extra` is the feedback
+    email, an attribute name and a value that is sent but never printed.
+    """
+    parent_kind, parent_id = parent
+    existing = {}
+    for entry in job.api.items(f"/v1/{kind}", {f"filter[{parent_kind[:-1]}]": parent_id, "limit": "200"}):
+        existing.setdefault(entry["attributes"].get("locale"), entry)
+    for locale in BETA_LOCALES + tuple(sorted(key for key in existing if key and key not in BETA_LOCALES)):
+        entry = existing.get(locale)
+        current = entry["attributes"] if entry else {}
+        wanted = {}
+        if locale in BETA_LOCALES or not (current.get(field) or "").strip():
+            wanted[field] = localized(texts, locale)
+        names = [field] if wanted and not same_value(field, current.get(field), wanted[field]) else []
+        if extra:
+            name, value = extra
+            if value is None:  # dry run without the secret: only an empty field is certain to change
+                if not current.get(name):
+                    names.append(name)
+            elif not same_value(name, current.get(name), value) and (locale in BETA_LOCALES or not current.get(name)):
+                wanted[name] = value
+                names.append(name)
+        changed = {name: wanted[name] for name in names if name in wanted}
+        if not names:
+            continue
+        if entry:
+            job.change(f"update {label} {locale} ({', '.join(names)})",
+                       lambda: job.api.update(kind, entry["id"], changed))
+        else:
+            job.change(f"create {label} {locale} ({', '.join(names)})",
+                       lambda: job.api.create(kind, {"locale": locale, **changed},
+                                              {parent_kind[:-1]: relationship(parent_kind, parent_id)}))
+
+
+def ensure_review_detail(job, app_id, contact):
+    details = list(job.api.items("/v1/betaAppReviewDetails", {"filter[app]": app_id}))
+    if len(details) != 1:
+        raise SigningError("App Store Connect did not return exactly one beta app review detail for the app.")
+    current = details[0]["attributes"]
+    wanted = {"demoAccountRequired": False, "notes": BETA_REVIEW_NOTES}
+    if contact:
+        wanted.update({field: contact[secret] for field, secret in BETA_CONTACT_FIELDS.items()})
+    names = [name for name, value in wanted.items() if not same_value(name, current.get(name), value)]
+    changed = {name: wanted[name] for name in names}
+    if not contact:
+        names += [field for field in BETA_CONTACT_FIELDS if not current.get(field)]
+    if names:
+        job.change(f"update Beta App Review details ({', '.join(names)})",
+                   lambda: job.api.update("betaAppReviewDetails", details[0]["id"], changed))
+
+
+def ensure_public_group(job, app_id, name):
+    """The external group with this name; created without a public link first if Apple refuses the link."""
+    groups = [entry for entry in job.api.items("/v1/betaGroups", {"filter[app]": app_id, "filter[name]": name})
+              if entry["attributes"].get("name") == name]
+    if len(groups) > 1:
+        raise SigningError(f"App Store Connect has multiple beta groups named {name!r}.")
+    if groups:
+        if groups[0]["attributes"].get("isInternalGroup") is not False:
+            raise SigningError(f"Beta group {name!r} is an internal group; pick another --group-name.")
+        return groups[0]
+    base = {"name": name, "isInternalGroup": False, "feedbackEnabled": True}
+    link = {"publicLinkEnabled": True, "publicLinkLimitEnabled": True, "publicLinkLimit": PUBLIC_LINK_LIMIT}
+    app = {"app": relationship("apps", app_id)}
+
+    def create():
+        try:
+            return job.api.create("betaGroups", {**base, **link}, app)
+        except AppleError as error:
+            if error.status not in (409, 422):
+                raise
+            print(f"Apple refused the public link at creation ({', '.join(error.codes) or error.status}); "
+                  "creating the group first.")
+            return job.api.create("betaGroups", base, app)
+
+    return job.change(f"create external beta group {name!r} with a public link limited to {PUBLIC_LINK_LIMIT} "
+                      "testers", create)
+
+
+def ensure_group_settings(job, group):
+    """Public link on, limited, feedback on. Returns the group as Apple now has it."""
+    wanted = {"publicLinkEnabled": True, "publicLinkLimitEnabled": True, "publicLinkLimit": PUBLIC_LINK_LIMIT,
+              "feedbackEnabled": True}
+    changed = {name: value for name, value in wanted.items() if group["attributes"].get(name) != value}
+    if not changed:
+        return group
+
+    def update():
+        try:
+            return job.api.update("betaGroups", group["id"], changed)
+        except AppleError as error:
+            if error.status not in (409, 422):
+                raise
+            job.warn(f"Apple did not enable the public link yet ({', '.join(error.codes) or error.status}). "
+                     "Run testflight-public again after Beta App Review approves the build.")
+            return group
+
+    return job.change(f"update beta group settings ({', '.join(changed)})", update) or group
+
+
+def add_build_to_group(job, group, build_id, build_number):
+    path = f"/v1/betaGroups/{group['id']}/relationships/builds"
+    if any(entry["id"] == build_id for entry in job.api.items(path, {"limit": "200"})):
+        return
+    job.change(f"add build {build_number} to beta group {group['attributes']['name']!r}",
+               lambda: job.api.request("POST", path, data=[{"type": "builds", "id": build_id}]))
+
+
+def review_state(api, build_id):
+    """betaReviewState of the build's submission, or None when it was never submitted."""
+    submissions = list(api.items("/v1/betaAppReviewSubmissions", {"filter[build]": build_id}))
+    return submissions[0]["attributes"].get("betaReviewState", "UNKNOWN") if submissions else None
+
+
+def submit_for_beta_review(job, build_id, build_number):
+    """Returns (betaReviewState, externalBuildState); a build already submitted or approved is left as it is."""
+    api = job.api
+    state, external = review_state(api, build_id), external_state(api, build_id)
+    if state or external in BETA_SUBMITTED_STATES:
+        return state or BETA_SUBMITTED_STATES[external], external
+
+    def submit():
+        try:
+            # This resource has no attributes, so the request carries the build relationship alone.
+            api.request("POST", "/v1/betaAppReviewSubmissions", data={
+                "type": "betaAppReviewSubmissions", "relationships": {"build": relationship("builds", build_id)}})
+        except AppleError as error:
+            if error.status not in (409, 422):
+                raise
+            # Apple answers 409 or 422 for a build that is already in review or approved: that is success.
+            if not review_state(api, build_id) and external_state(api, build_id) not in BETA_SUBMITTED_STATES:
+                raise
+
+    job.change(f"submit build {build_number} for Beta App Review", submit)
+    if job.dry_run:
+        return "NOT_SUBMITTED", external
+    external = external_state(api, build_id)
+    return review_state(api, build_id) or BETA_SUBMITTED_STATES.get(external, "WAITING_FOR_REVIEW"), external
+
+
+def write_public_summary(output, step_summary, facts, job, private=()):
+    """Build, group, link, review state and the list of changes. Contact values are never among the inputs."""
+    lines = [f"## TinyPY public TestFlight{' (dry run)' if job.dry_run else ''}", ""]
+    lines += [f"- {label}: {value}" for label, value in facts.items()]
+    heading = "Changes a real run would make" if job.dry_run else "Changes made"
+    lines += ["", f"### {heading}", ""] + ([f"- {change}" for change in job.changes] or ["- None; everything was in place."])
+    if job.warnings:
+        lines += ["", "### Warnings", ""] + [f"- {warning}" for warning in job.warnings]
+    text = mask("\n".join(lines) + "\n", private, shortest=4)
+    output.mkdir(parents=True, exist_ok=True)
+    (output / PUBLIC_SUMMARY_NAME).write_text(text, "utf-8")
+    if step_summary:
+        with Path(step_summary).open("a", encoding="utf-8") as stream:
+            stream.write(text)
+    return text
+
+
+def testflight_public(api, identifier, output, *, build_number=None, group_name=PUBLIC_GROUP_NAME, dry_run=False):
+    """External TestFlight testing through the App Store Connect API alone: no build, no upload, no Mac."""
+    job = PublicTest(api, dry_run)
+    contact = beta_contact(dry_run)
+    api.private = tuple(contact.values()) if contact else ()
+    facts = {"Build": "not found", "Group": f"`{group_name}`", "Public link": "not available",
+             "Beta App Review": "`NOT_SUBMITTED`"}
+    try:
+        app_id = exact_app(api, identifier)["id"]
+        build = public_build(api, app_id, build_number)
+        build_id, number = build["id"], str(build["attributes"].get("version"))
+        version = ((related(api, f"/v1/builds/{build_id}/preReleaseVersion") or {}).get("attributes") or {}).get("version")
+        facts["Build"] = f"`{version} ({number})`" if version else f"`{number}`"
+        if build["attributes"].get("usesNonExemptEncryption") is None:
+            # release.py signs every build with ITSAppUsesNonExemptEncryption=false; this is the same answer
+            # for a build whose Info.plist did not carry it.
+            job.change(f"answer export compliance for build {number} (no non-exempt encryption)",
+                       lambda: api.update("builds", build_id, {"usesNonExemptEncryption": False}))
+
+        ensure_localizations(job, "betaAppLocalizations", ("apps", app_id), BETA_DESCRIPTION, "description",
+                             "beta app localization",
+                             extra=("feedbackEmail", contact["BETA_FEEDBACK_EMAIL"] if contact else None))
+        ensure_review_detail(job, app_id, contact)
+        ensure_localizations(job, "betaBuildLocalizations", ("builds", build_id), BETA_WHAT_TO_TEST, "whatsNew",
+                             "What to Test")
+
+        group = ensure_public_group(job, app_id, group_name)
+        if group:
+            add_build_to_group(job, group, build_id, number)
+            group = ensure_group_settings(job, group)
+        else:  # dry run on an app that has no such group yet
+            job.change(f"add build {number} to beta group {group_name!r}", lambda: None)
+        state, external = submit_for_beta_review(job, build_id, number)
+        facts["Beta App Review"] = f"`{state}` (external build state `{external}`)"
+
+        if group and not dry_run:
+            group = related(api, f"/v1/betaGroups/{group['id']}") or group
+        attributes = (group or {}).get("attributes") or {}
+        if attributes.get("publicLinkEnabled") and attributes.get("publicLink"):
+            facts["Public link"] = attributes["publicLink"] + (
+                "" if state == "APPROVED" else " (testers can join once the review state is APPROVED)")
+        elif dry_run:
+            facts["Public link"] = "created by a real run"
+        if state == "REJECTED":
+            raise SigningError(f"Beta App Review rejected build {number}; read the reason under TestFlight in "
+                               "App Store Connect, then upload a new build.")
+        return facts
+    except SigningError as error:
+        message = mask(str(error), api.private)
+        facts["Result"] = "stopped: " + message
+        raise SigningError(message) from None
+    finally:
+        print(write_public_summary(output, os.environ.get("GITHUB_STEP_SUMMARY"), facts, job, api.private), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=("prepare-identifiers", "bootstrap-certificate", "renew-certificate", "release", "testflight"))
+    parser.add_argument("operation", choices=("prepare-identifiers", "bootstrap-certificate", "renew-certificate", "release",
+                                              "testflight", "testflight-public"))
     parser.add_argument("--app", type=Path, default=Path("build/OS64/src/Fcitx5.app"))
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--build-number", default="", help="testflight-public: build to distribute (default: newest valid)")
+    parser.add_argument("--group-name", default=PUBLIC_GROUP_NAME, help="testflight-public: external beta group")
+    parser.add_argument("--dry-run", action="store_true", help="testflight-public: GET requests only; print the plan")
     args = parser.parse_args()
     identifier, extension, group = bundle_ids(os.environ.get("BUNDLE_IDENTIFIER", "app.tinypy.ios"))
     os.umask(0o077)
     openssl = os.environ.get("OPENSSL_BIN") or shutil.which("openssl")
     if not openssl:
-        raise SigningError("OpenSSL is missing from the xcode-27 runner.")
+        raise SigningError("OpenSSL is missing from this runner.")
     with tempfile.TemporaryDirectory(prefix="tinypy-sign-", dir=os.environ.get("RUNNER_TEMP")) as temp:
         scratch = Path(temp)
         api = AppleAPI(scratch, openssl)
@@ -655,6 +1005,10 @@ def main():
             create_identity(api, scratch, args.output, renew=args.operation == "renew-certificate")
         elif args.operation == "release":
             release(api, scratch, args.app, args.output, identifier, extension, group)
+        elif args.operation == "testflight-public":
+            api.explain, api.read_only = True, args.dry_run
+            testflight_public(api, identifier, args.output, build_number=args.build_number.strip() or None,
+                              group_name=args.group_name.strip() or PUBLIC_GROUP_NAME, dry_run=args.dry_run)
         else:
             testflight(api, scratch, args.app, identifier, extension, group)
 
