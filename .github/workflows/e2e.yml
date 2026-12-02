@@ -206,7 +206,16 @@ jobs:
        (github.event.workflow_run.event == 'push' ||
         github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || vars.MAC_RUNNER || 'xcode-27' }}
-    timeout-minutes: 90
+    # On a free runner the seed takes about 35 minutes and each fault point about 25
+    # (run 46965059468 was cut off at 90 with two of five points done), so the scenario
+    # runs as three parts side by side, each seeding its own fresh simulator. Part c is
+    # the longest: one fault point, then the three forced failures and the back-off.
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # appium/tinypy/migration_faults.py lists the fault points and steps of each part.
+        part: [a, b, c]
     steps:
       - name: Select the CI artifact and its source revision
         id: ci
@@ -269,18 +278,19 @@ jobs:
           appium driver install xcuitest
           python -m pip install -r appium/requirements.txt
 
-      - name: Run migration fault-injection scenario
+      - name: Run one part of the migration fault-injection scenario
         env:
           TINYPY_E2E_DEVICE: iPhone 18 Pro Max
           TINYPY_E2E_RUNS: '1'
           TINYPY_E2E_TEST: test_migration_faults.py
+          TINYPY_MIGRATION_PART: ${{ matrix.part }}
         run: python appium/tinypy/run_ci.py build/e2e/download
 
       - name: Upload migration evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: tinypy-migration
+          name: tinypy-migration-${{ matrix.part }}
           path: artifacts/tinypy/
 
   screens:

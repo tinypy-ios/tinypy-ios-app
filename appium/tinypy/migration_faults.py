@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -28,6 +29,58 @@ FAULT_STATE = {
     "before-marker-removal": ({"ready", "previous"}, {"incoming"}),
     "forced-write-failure": ({"incoming"}, {"ready"}),
 }
+# One job cannot run the whole scenario on a free runner (e2e 46965059468: the seed took
+# 35 minutes, each fault point 25, the job was cut off at 90), so it is split into parts
+# that each seed a fresh simulator and run as their own job.
+PART_VARIABLE = "TINYPY_MIGRATION_PART"
+ALL_PARTS = "all"
+SEED_STEP = "seeded-both-stores"
+RECOVERED_SUFFIX = "-recovered"
+PART_COMPLETE = "part-complete"
+# The steps after the fault points: three write failures in a row, the back-off that
+# holds, the later success. Each needs the failure marker the one before it left, so
+# they always run together and in this order.
+FORCED_FAILURE_ATTEMPTS = 3
+TAIL_STEPS = (
+    *(f"forced-failure-{attempt}" for attempt in range(1, FORCED_FAILURE_ATTEMPTS + 1)),
+    "forced-failure-backoff",
+    "forced-failure-later-success",
+)
+# part: (fault points, whether the forced-failure tail follows them)
+PARTS = {
+    "a": (("after-staging", "after-ready-marker"), False),
+    "b": (("between-swap-and-backup-move", "before-marker-removal"), False),
+    "c": (("forced-write-failure",), True),
+}
+
+
+@dataclass(frozen=True)
+class MigrationPart:
+    name: str
+    fault_points: tuple[str, ...]
+    tail_steps: tuple[str, ...]
+
+    @property
+    def steps(self) -> tuple[str, ...]:
+        """The records this part writes before `part-complete`, in order."""
+        return (
+            SEED_STEP,
+            *(f"{point}{RECOVERED_SUFFIX}" for point in self.fault_points),
+            *self.tail_steps,
+        )
+
+
+def migration_part(value: str | None) -> MigrationPart:
+    """The part named by TINYPY_MIGRATION_PART; unset or `all` is the whole scenario."""
+    if value is None or value == ALL_PARTS:
+        return MigrationPart(ALL_PARTS, FAULT_POINTS, TAIL_STEPS)
+    if value not in PARTS:
+        raise ValueError(
+            f"unknown migration part {value!r}: {PART_VARIABLE} must be one of "
+            f"{', '.join([*PARTS, ALL_PARTS])}"
+        )
+    fault_points, tail = PARTS[value]
+    return MigrationPart(value, fault_points, TAIL_STEPS if tail else ())
 
 
 def fault_marker(root: Path, point: str) -> Path:

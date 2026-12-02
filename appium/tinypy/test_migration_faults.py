@@ -15,6 +15,11 @@ from tinypy.lifecycle_helpers import candidate_index
 from tinypy.migration_faults import (
     BLACKLIST_FILE,
     FAULT_POINTS,
+    FORCED_FAILURE_ATTEMPTS,
+    PART_COMPLETE,
+    PART_VARIABLE,
+    RECOVERED_SUFFIX,
+    SEED_STEP,
     backoff_delay_seconds,
     blacklisted_words,
     check_fault_hit,
@@ -23,6 +28,7 @@ from tinypy.migration_faults import (
     fault_hit,
     fault_marker,
     from_swift_date,
+    migration_part,
     migration_state,
     parse_fault_hit,
     read_failure,
@@ -375,70 +381,22 @@ def recover(
     return modes
 
 
-def test_migration_faults(session, artifacts: Path) -> None:
-    simulator, driver = session
-    records: list[dict] = [
-        {
-            "name": "environment",
-            "simulator_udid": simulator.udid,
-            "runtime": simulator.runtime,
-        }
-    ]
-    save(artifacts, records)
-    typing.enable_keyboard(driver)
-    set_full_access(driver, False)
-    start_keyboard(driver, simulator)
-    words = [*LEARNED, *DELETED.values(), RETRY_DELETED]
-    centers = {
-        letter: typing.center(typing.element(driver, f"{typing.KEY_PREFIX}{letter}"))
-        for letter in {letter for pinyin, _ in words for letter in pinyin}
-    }
-    from tinypy.test_full_access import teach_and_require_rank
+def forced_failure_tail(
+    driver,
+    simulator: Simulator,
+    centers: dict[str, tuple[int, int]],
+    stores: tuple[Path, Path],
+    deleted: list[tuple[str, str]],
+    artifacts: Path,
+    records: list[dict],
+) -> None:
+    """Fail the write three times in a row, see the back-off hold, then succeed.
 
-    teach_and_require_rank(driver, centers, *LEARNED[0])
-    private = private_rime(simulator)
-    set_full_access(driver, True)
-    restart_keyboard(driver, simulator)
-    teach_and_require_rank(driver, centers, *LEARNED[1])
-    group = group_rime(simulator)
-    stores = (private, group)
-    record(
-        artifacts,
-        records,
-        "seeded-both-stores",
-        {"words": LEARNED, "private": str(private), "group": str(group)},
-    )
-
-    deleted: list[tuple[str, str]] = []
-    for point in FAULT_POINTS:
-        set_full_access(driver, False)
-        restart_keyboard(driver, simulator)
-        seeded = delete_phrase(driver, centers, private, group, *DELETED[point])
-        deleted.append(DELETED[point])
-        fault = launch_fault(driver, simulator, private, point)
-        failure = None
-        if point == "forced-write-failure":
-            failure = wait_for_failure(failure_marker(private, "group"), 1)
-            expire_failure(failure_marker(private, "group"), datetime.now(UTC))
-        disarm(private, point)
-        recovered = recover(
-            driver, simulator, centers, stores, fault["hit"]["pid"], deleted
-        )
-        record(
-            artifacts,
-            records,
-            f"{point}-recovered",
-            {
-                "seeded_deletion": seeded,
-                "fault": fault,
-                "failure": failure,
-                "recovered": recovered,
-                "residue": require_clean(private, group),
-            },
-        )
-
+    Records TAIL_STEPS; `deleted` gains the phrase deleted before the first attempt.
+    """
+    private, group = stores
     failure = failure_marker(private, "group")
-    for attempt in range(1, 4):
+    for attempt in range(1, FORCED_FAILURE_ATTEMPTS + 1):
         if attempt > 1:
             expire_failure(failure, datetime.now(UTC))
         set_full_access(driver, False)
@@ -491,4 +449,94 @@ def test_migration_faults(session, artifacts: Path) -> None:
         records,
         "forced-failure-later-success",
         {"recovered": recovered, "residue": require_clean(private, group)},
+    )
+
+
+def test_migration_faults(session, artifacts: Path) -> None:
+    simulator, driver = session
+    part = migration_part(os.environ.get(PART_VARIABLE))
+    records: list[dict] = [
+        {
+            "name": "environment",
+            "simulator_udid": simulator.udid,
+            "runtime": simulator.runtime,
+            "part": part.name,
+        }
+    ]
+    save(artifacts, records)
+    typing.enable_keyboard(driver)
+    set_full_access(driver, False)
+    start_keyboard(driver, simulator)
+    # Only the phrases this part types: every part seeds a fresh simulator itself.
+    words = [*LEARNED, *(DELETED[point] for point in part.fault_points)]
+    if part.tail_steps:
+        words.append(RETRY_DELETED)
+    centers = {
+        letter: typing.center(typing.element(driver, f"{typing.KEY_PREFIX}{letter}"))
+        for letter in {letter for pinyin, _ in words for letter in pinyin}
+    }
+    from tinypy.test_full_access import teach_and_require_rank
+
+    teach_and_require_rank(driver, centers, *LEARNED[0])
+    private = private_rime(simulator)
+    set_full_access(driver, True)
+    restart_keyboard(driver, simulator)
+    teach_and_require_rank(driver, centers, *LEARNED[1])
+    group = group_rime(simulator)
+    stores = (private, group)
+    record(
+        artifacts,
+        records,
+        SEED_STEP,
+        {"words": LEARNED, "private": str(private), "group": str(group)},
+    )
+
+    deleted: list[tuple[str, str]] = []
+    for point in part.fault_points:
+        set_full_access(driver, False)
+        restart_keyboard(driver, simulator)
+        seeded = delete_phrase(driver, centers, private, group, *DELETED[point])
+        deleted.append(DELETED[point])
+        fault = launch_fault(driver, simulator, private, point)
+        failure = None
+        if point == "forced-write-failure":
+            failure = wait_for_failure(failure_marker(private, "group"), 1)
+            expire_failure(failure_marker(private, "group"), datetime.now(UTC))
+        disarm(private, point)
+        recovered = recover(
+            driver, simulator, centers, stores, fault["hit"]["pid"], deleted
+        )
+        record(
+            artifacts,
+            records,
+            f"{point}{RECOVERED_SUFFIX}",
+            {
+                "seeded_deletion": seeded,
+                "fault": fault,
+                "failure": failure,
+                "recovered": recovered,
+                "residue": require_clean(private, group),
+            },
+        )
+
+    if part.tail_steps:
+        forced_failure_tail(
+            driver, simulator, centers, stores, deleted, artifacts, records
+        )
+
+    # Every check above looked only at what this part learned and deleted itself; the
+    # last record shows the part ran to its end and names the steps it recorded.
+    ran = [item["name"] for item in records[1:]]
+    assert ran == list(part.steps), {"ran": ran, "planned": part.steps}
+    record(
+        artifacts,
+        records,
+        PART_COMPLETE,
+        {
+            "part": part.name,
+            "fault_points": list(part.fault_points),
+            "steps": ran,
+            "learned": [word for _, word in LEARNED],
+            "deleted": [word for _, word in deleted],
+        },
     )
