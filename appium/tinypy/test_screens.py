@@ -158,7 +158,35 @@ class ScreenRun:
             typing.element(driver, "BackButton").click()
             typing.settings_cell(driver, "Add New Keyboard", "AddNewKeyboard").click()
         with self.step("steps/apple-simplified-chinese"):
-            typing.settings_cell(driver, "Chinese, Simplified", "zh_Hans").click()
+            # Search instead of scrolling: a swipe through the long language list once
+            # landed as a tap and added Basque, so no Apple reference shots were taken.
+            row = None
+            fields = typing.visible(
+                driver,
+                typing.AppiumBy.IOS_PREDICATE,
+                'type == "XCUIElementTypeSearchField"',
+            )
+            if fields:
+                with suppress(Exception):
+                    fields[0].click()
+                    fields[0].send_keys("Simplified")
+                    row = typing.wait(driver, 15).until(
+                        lambda _: next(
+                            iter(
+                                typing.visible(
+                                    driver,
+                                    typing.AppiumBy.IOS_PREDICATE,
+                                    'type == "XCUIElementTypeCell" AND '
+                                    '(label BEGINSWITH[c] "Chinese, Simplified" '
+                                    'OR name ==[c] "zh_Hans")',
+                                )
+                            ),
+                            None,
+                        )
+                    )
+            if row is None:
+                row = typing.settings_cell(driver, "Chinese, Simplified", "zh_Hans")
+            row.click()
         with self.step("steps/apple-qwerty-selected"):
             typing.settings_cell(
                 driver,
