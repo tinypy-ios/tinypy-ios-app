@@ -185,6 +185,10 @@ public class ViewModel: ObservableObject {
     _ hasPrev: Bool, _ hasNext: Bool, _ endReached: Bool
   ) {
     if !auxUp.isEmpty || !preedit.isEmpty || hasClientPreedit || !candidates.isEmpty {
+      if showPrivateRimeDataNotice {
+        // The notice covers the candidate bar; typing dismisses it.
+        showPrivateRimeDataNotice = false
+      }
       if !isNumberOrSymbolLayer {
         setDisplayMode(.candidates)
       }

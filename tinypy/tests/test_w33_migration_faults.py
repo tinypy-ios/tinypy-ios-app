@@ -221,3 +221,19 @@ def test_blacklisted_words_reads_deleted_phrases_rows() -> None:
         "# yanjiu\t研究\n"
     )
     assert blacklisted_words(text) == {"汉语", "电脑"}
+
+
+def test_private_data_notice_never_stays_over_the_candidates() -> None:
+    """With Full Access off the notice lay over the candidate bar until 知道了 was tapped
+    (migration job of e2e 46933015543: three long-presses reached the notice, not 汉语)."""
+    root = Path(__file__).resolve().parents[2]
+    panel = (root / "uipanel" / "VirtualKeyboard.swift").read_text(encoding="utf-8")
+    keyboard = (root / "keyboard" / "KeyboardViewController.swift").read_text(encoding="utf-8")
+
+    typed = panel[panel.index("func setCandidates(") : panel.index("public func clearInputPanel")]
+    assert "showPrivateRimeDataNotice = false" in typed, "typing must dismiss the notice"
+    shown = keyboard[keyboard.index(".tinypy-private-notice-shown") :]
+    shown = shown[: shown.index("startClipboardMonitoring()")]
+    assert "Task.sleep" in shown, "the notice must go away by itself"
+    assert "createFile(atPath: noticeMarker.path" in shown, "shown once per switch to off"
+    assert "removeItem(at: noticeMarker)" in shown, "Full Access on re-arms the notice"

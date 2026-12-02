@@ -525,9 +525,25 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       updateDisplayModeForInputTraits()
       Fcitx.focusIn(program, currentDocumentIdentifier())
       self.resetInput()  // Avoid old context carried over.
-      if !hasFullAccess && !Self.showedPrivateDataNotice && rimeDataMigration.hasSharedSnapshot {
+      // The notice lies over the candidate bar, so it must never outlive its welcome: shown
+      // once after each switch to off (the marker survives a new keyboard process), gone
+      // after a few seconds, and gone at the first key (ViewModel.setCandidates).
+      let noticeMarker = documents.appendingPathComponent(".tinypy-private-notice-shown")
+      let noticeShown = FileManager.default.fileExists(atPath: noticeMarker.path)
+      let sharedBefore = rimeDataMigration.hasSharedSnapshot
+      if hasFullAccess {
+        if noticeShown {
+          try? FileManager.default.removeItem(at: noticeMarker)
+        }
+        Self.showedPrivateDataNotice = false
+      } else if !Self.showedPrivateDataNotice && !noticeShown && sharedBefore {
         Self.showedPrivateDataNotice = true
+        FileManager.default.createFile(atPath: noticeMarker.path, contents: nil)
         vm.showPrivateRimeDataNotice = true
+        Task { @MainActor in
+          try? await Task.sleep(nanoseconds: 6_000_000_000)
+          vm.showPrivateRimeDataNotice = false
+        }
       }
       startClipboardMonitoring()
     }

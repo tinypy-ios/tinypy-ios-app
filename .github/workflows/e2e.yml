@@ -29,12 +29,14 @@ jobs:
        (github.event.workflow_run.event == 'push' ||
         github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || vars.MAC_RUNNER || 'xcode-27' }}
-    timeout-minutes: 90
+    # One attempt takes 70-80 minutes on a free runner; a slow one was cut off at 90
+    # with only the last step left (run 46933015543).
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        # Three fresh simulators, each on its own runner: one attempt takes about
-        # 45 minutes, so they run side by side instead of one after another.
+        # Three fresh simulators, each on its own runner, so they run side by side
+        # instead of one after another.
         attempt: [1, 2, 3]
     steps:
       - name: Select the CI artifact and its source revision
