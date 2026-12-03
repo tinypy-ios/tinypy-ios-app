@@ -6,9 +6,9 @@ English
 
 TinyPY is a standalone Simplified Chinese Pinyin keyboard. It brings TinyPY’s English glosses and candidate deletion and recovery to iPhone.
 
-**Install:** Open the private TinyPY installation link in Safari on an iPhone registered for the Ad Hoc build. Add **TinyPY 拼音** in Settings → General → Keyboard → Keyboards. Full Access lets the keyboard share its dictionary, deletion records, and settings with the app; typing works without it.
+**Install (beta):** Install Apple’s TestFlight from the App Store, then open the [TinyPY public test link](https://testflight.apple.com/join/Js2aVv2V) on the iPhone and tap Accept, then Install. No device registration or Developer Mode is needed. Add **TinyPY 拼音** in Settings → General → Keyboard → Keyboards. Full Access lets the keyboard share its dictionary, deletion records, and settings with the app; typing works without it.
 
-For iOS issues, tell the person who sent the build what happened and include the commit shown in **关于 TinyPY**.
+This beta has only been run on iOS simulators so far. For iOS issues, tell the person who sent the link what happened and include the version and commit shown in **关于 TinyPY**.
 
 ## Build for simulator
 This project is NOT managed by Xcode, but Xcode 27.1 is needed for iOS SDK.
