@@ -97,8 +97,16 @@ jobs:
 
       - name: Install Appium and the XCUITest driver
         run: |
-          npm install --global appium
-          appium driver install xcuitest
+          # The npm registry stalls now and then (EIDLETIMEOUT): three attempts, 20 s apart.
+          for attempt in 1 2 3; do
+            npm install --global appium && appium driver install xcuitest && break
+            if [ "$attempt" -eq 3 ]; then
+              echo "Appium was not installed after 3 attempts"
+              exit 1
+            fi
+            echo "RETRY {\"what\": \"install Appium\", \"attempt\": $attempt, \"max_attempts\": 3, \"reason\": \"npm or appium exited with an error\"}"
+            sleep 20
+          done
           python -m pip install -r appium/requirements.txt
 
       - name: Run the typing scenario on a fresh simulator
@@ -188,8 +196,16 @@ jobs:
 
       - name: Install Appium and the XCUITest driver
         run: |
-          npm install --global appium
-          appium driver install xcuitest
+          # The npm registry stalls now and then (EIDLETIMEOUT): three attempts, 20 s apart.
+          for attempt in 1 2 3; do
+            npm install --global appium && appium driver install xcuitest && break
+            if [ "$attempt" -eq 3 ]; then
+              echo "Appium was not installed after 3 attempts"
+              exit 1
+            fi
+            echo "RETRY {\"what\": \"install Appium\", \"attempt\": $attempt, \"max_attempts\": 3, \"reason\": \"npm or appium exited with an error\"}"
+            sleep 20
+          done
           python -m pip install -r appium/requirements.txt
 
       - name: Run the Full Access lifecycle scenario
@@ -290,8 +306,16 @@ jobs:
 
       - name: Install Appium and the XCUITest driver
         run: |
-          npm install --global appium
-          appium driver install xcuitest
+          # The npm registry stalls now and then (EIDLETIMEOUT): three attempts, 20 s apart.
+          for attempt in 1 2 3; do
+            npm install --global appium && appium driver install xcuitest && break
+            if [ "$attempt" -eq 3 ]; then
+              echo "Appium was not installed after 3 attempts"
+              exit 1
+            fi
+            echo "RETRY {\"what\": \"install Appium\", \"attempt\": $attempt, \"max_attempts\": 3, \"reason\": \"npm or appium exited with an error\"}"
+            sleep 20
+          done
           python -m pip install -r appium/requirements.txt
 
       - name: Run one part of the migration fault-injection scenario
@@ -388,8 +412,16 @@ jobs:
 
       - name: Install Appium and the XCUITest driver
         run: |
-          npm install --global appium
-          appium driver install xcuitest
+          # The npm registry stalls now and then (EIDLETIMEOUT): three attempts, 20 s apart.
+          for attempt in 1 2 3; do
+            npm install --global appium && appium driver install xcuitest && break
+            if [ "$attempt" -eq 3 ]; then
+              echo "Appium was not installed after 3 attempts"
+              exit 1
+            fi
+            echo "RETRY {\"what\": \"install Appium\", \"attempt\": $attempt, \"max_attempts\": 3, \"reason\": \"npm or appium exited with an error\"}"
+            sleep 20
+          done
           python -m pip install -r appium/requirements.txt
 
       - name: Run the screen comparison scenario
