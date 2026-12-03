@@ -112,6 +112,10 @@ jobs:
       - name: Run the typing scenario on a fresh simulator
         env:
           TINYPY_E2E_RUNS: '1'
+          # The fast-typing record (fast-typing.json) is taken in the attempts named in the
+          # repository variable TINYPY_FAST_TYPING, e.g. "3" or "123"; unset: in none. It is
+          # a record, not a check, so a re-run can leave it out without a new commit.
+          TINYPY_FAST_TYPING: ${{ contains(vars.TINYPY_FAST_TYPING || '', format('{0}', matrix.attempt)) && '1' || '0' }}
         run: python appium/tinypy/run_ci.py build/e2e/download
 
       - name: Collect TinyPY crash reports

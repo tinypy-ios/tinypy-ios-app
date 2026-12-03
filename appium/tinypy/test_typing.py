@@ -79,6 +79,9 @@ WORKLOAD = ("nihao", "zhongguo", "shijian", "diannao", "wenti", "yanjiu", "fazha
 # Ten words of 5 to 8 letters for the fast-typing measurement.
 FAST_WORDS = (*WORKLOAD, APPLE_PINYIN, *WORKLOAD[:2])
 MIN_HAN = 300
+# How far back the keyboard trace is read. The typing scenario has taken 82 minutes on a
+# slow runner; a 90-minute window began to cut off its first records.
+LOG_WINDOW = "150m"
 FOOTPRINT_BUDGET = 60 * 1024**2
 RECOVERY_WINDOW_SEC = 8
 
@@ -513,7 +516,7 @@ def save_trace_if_missing(simulator: Simulator, artifacts: Path) -> None:
             "--predicate",
             LOG_PREDICATE,
             "--last",
-            "90m",
+            LOG_WINDOW,
             timeout=120,
         )
         (artifacts / "latency.ndjson").write_text(ndjson + "\n", encoding="utf-8")
@@ -522,7 +525,7 @@ def save_trace_if_missing(simulator: Simulator, artifacts: Path) -> None:
             json.dumps(
                 {
                     "predicate": LOG_PREDICATE,
-                    "window": "90m",
+                    "window": LOG_WINDOW,
                     "saved": "at the end of the session; record counts are not checked",
                     **summary,
                 },
@@ -554,7 +557,7 @@ def collect_latency(
             "--predicate",
             LOG_PREDICATE,
             "--last",
-            "90m",
+            LOG_WINDOW,
             timeout=120,
         )
     except (RuntimeError, subprocess.TimeoutExpired) as error:
@@ -565,7 +568,7 @@ def collect_latency(
         json.dumps(
             {
                 "predicate": LOG_PREDICATE,
-                "window": "90m",
+                "window": LOG_WINDOW,
                 "typing_profile": profile,
                 **summary,
             },
@@ -1405,7 +1408,10 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     # opens new editors, so nothing checked later sees what the measurement typed, and
     # the last memory sample comes from a process that never ran it. The editor shows
     # what was composed (Messages does not), and the trace collected below covers it.
-    measure_fast_typing(driver, simulator, artifacts, key_centers)
+    # Only where the workflow asks for it (TINYPY_FAST_TYPING, see e2e.yml).
+    fast_typing_wanted = os.environ.get("TINYPY_FAST_TYPING") == "1"
+    if fast_typing_wanted:
+        measure_fast_typing(driver, simulator, artifacts, key_centers)
 
     cold_presentation_samples(driver, simulator)
     try:
@@ -1454,7 +1460,8 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
 
     collect_latency(simulator, artifacts)
     # Touches the trace shows for each fast-typed word; recorded, never failing.
-    fast_typing.record_touches(artifacts)
+    if fast_typing_wanted:
+        fast_typing.record_touches(artifacts)
     # A sample the runner could not take twice is noted in memory.json and tolerated; one
     # of the two taken after 300 hanzi must exist, and every sample taken must fit.
     try:
