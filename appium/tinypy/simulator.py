@@ -6,17 +6,17 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 try:
-    from .retries import retry_call
+    from .retries import describe, record_retry, retry_call
 except ImportError:
     # screen_device.py runs as a script and imports this file as a top-level module.
-    from retries import retry_call
+    from retries import describe, record_retry, retry_call
 
 DEVICE_NAME = os.environ.get("TINYPY_E2E_DEVICE", "iPhone 17")
 APPIUM_URL = "http://127.0.0.1:4723"
@@ -52,6 +52,124 @@ def wait_for_boot(udid: str, pause: float = 10) -> None:
         "simctl bootstatus",
         errors=(RuntimeError,),
         between=lambda: time.sleep(pause),
+    )
+
+
+def set_appearance(udid: str, wanted: str, reads: int = 5, pause: float = 2) -> str:
+    """Switch the simulator to `wanted` (light or dark) and confirm it by reading it back.
+
+    `simctl ui <udid> appearance` printed nothing once right after the switch, so the
+    value is read up to `reads` times, `pause` seconds apart. If none of them shows
+    `wanted`, the appearance is set once more and read the same number of times. A first
+    read that is empty or wrong is recorded as a retry. Returns what simctl printed.
+    """
+
+    def switch() -> None:
+        for _ in range(4):
+            # simctl hangs now and then on the CI runner.
+            with suppress(RuntimeError, subprocess.TimeoutExpired):
+                simctl("ui", udid, "appearance", wanted, timeout=30)
+                return
+            time.sleep(5)
+
+    actual = ""
+    for setting in (1, 2):
+        switch()
+        for read in range(1, reads + 1):
+            actual = ""
+            with suppress(RuntimeError, subprocess.TimeoutExpired):
+                actual = simctl("ui", udid, "appearance", timeout=30)
+            if actual.casefold().rstrip(".").split()[-1:] == [wanted]:
+                return actual
+            if setting == read == 1:
+                record_retry(
+                    f"simctl ui appearance {wanted}",
+                    1,
+                    2 * reads,
+                    f"read {actual!r}, not {wanted!r}",
+                )
+            time.sleep(pause)
+    raise AssertionError(f"Simulator did not enter {wanted} appearance: {actual!r}")
+
+
+def has_sample(sample: object) -> bool:
+    """Whether `sample` is a memory sample with a process and a footprint."""
+    return (
+        isinstance(sample, dict)
+        and sample.get("pid") is not None
+        and sample.get("physical_footprint_bytes") is not None
+    )
+
+
+def memory_sample(take: Callable[[], dict], phase: str, pause: float = 2) -> dict:
+    """Take one memory sample; a failed one is taken once more after `pause` seconds.
+
+    `take()` returns the sample or raises. A sample that still has no pid or footprint
+    the second time is returned as `{"error": "..."}`: the scenario goes on, and the
+    checks below note the comparison they could not make.
+    """
+    reason = ""
+    for attempt in (1, 2):
+        try:
+            sample = take()
+        except (AssertionError, OSError, subprocess.SubprocessError) as error:
+            reason = describe(error)
+        else:
+            if has_sample(sample):
+                return sample
+            reason = f"sample without pid or footprint: {sample!r}"
+        if attempt == 1:
+            record_retry(f"memory sample {phase}", 1, 2, reason)
+            time.sleep(pause)
+    return {"error": reason}
+
+
+def note_skipped(memory: dict, check: str, phase: str) -> None:
+    note = f"{check}, {phase}: no sample"
+    skipped = memory.setdefault("skipped", [])
+    if note not in skipped:
+        skipped.append(note)
+
+
+def expect_one_process(memory: dict, phases: tuple[str, ...]) -> None:
+    """Fail if the samples of `phases` came from different keyboard processes.
+
+    A phase without a sample is left out and noted in `memory["skipped"]`.
+    """
+    pids = {}
+    for phase in phases:
+        sample = memory.get(phase)
+        if has_sample(sample):
+            pids[phase] = sample["pid"]
+        else:
+            note_skipped(memory, "restart check", phase)
+    assert len(set(pids.values())) <= 1, f"Keyboard extension restarted: {pids}"
+
+
+def expect_within_budget(
+    memory: dict, phases: tuple[str, ...], budget: int, required: tuple[str, ...]
+) -> None:
+    """Fail if a sample of `phases` is over `budget` bytes.
+
+    A phase whose sample failed (`{"error": ...}`) is noted in `memory["skipped"]` and
+    tolerated. A phase that was never sampled is not, and neither is a run in which
+    none of the `required` phases has a sample: then nothing shows the budget held.
+    """
+    over = []
+    for phase in phases:
+        sample = memory.get(phase)
+        assert isinstance(sample, dict), f"{phase}: memory was never sampled"
+        if not has_sample(sample):
+            note_skipped(memory, "budget check", phase)
+        elif sample["physical_footprint_bytes"] > budget:
+            over.append(
+                f"{phase}: {sample.get('physical_footprint_mib')} MiB exceeds the "
+                f"{budget // 1024**2} MiB budget"
+            )
+    assert not over, "; ".join(over)
+    errors = {phase: (memory.get(phase) or {}).get("error") for phase in required}
+    assert any(has_sample(memory.get(phase)) for phase in required), (
+        f"No memory sample for any of {required}: {errors}"
     )
 
 

@@ -29,7 +29,7 @@ from tinypy.screen_geometry import (
     shown,
     tiny_key_frames,
 )
-from tinypy.simulator import DEVICE_NAME, Simulator, simctl
+from tinypy.simulator import DEVICE_NAME, Simulator, set_appearance, simctl
 
 artifacts = typing.artifacts
 session = typing.session
@@ -710,17 +710,7 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
     for appearance in ("light", "dark"):
         run.destination = artifacts / DEVICE_NAME / appearance
         with run.step("tinypy-app"):
-            actual = ""
-            for _ in range(4):
-                # simctl hangs now and then on the CI runner.
-                with suppress(RuntimeError, subprocess.TimeoutExpired):
-                    simctl("ui", simulator.udid, "appearance", appearance, timeout=30)
-                    actual = simctl("ui", simulator.udid, "appearance", timeout=30)
-                    break
-                time.sleep(5)
-            assert actual.casefold().rstrip(".").split()[-1:] == [appearance], (
-                f"Simulator did not enter {appearance} appearance: {actual!r}"
-            )
+            set_appearance(simulator.udid, appearance)
             run.home()
         if not ready:
             with run.step("steps/typing-calibration-editor"):
