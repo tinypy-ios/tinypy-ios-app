@@ -154,9 +154,7 @@ def test_the_helper_is_a_library_linked_into_the_keyboard_target() -> None:
 
     # The extension target stays Swift only; the Objective-C++ file is a C++ library of its own.
     target = cmake[cmake.index("add_executable(${extension} MACOSX_BUNDLE") :]
-    sources = re.sub(r"#[^
-]*", "", target[: target.index("
-    )")])
+    sources = re.sub(r"#[^\n]*", "", target[: target.index("\n    )")])
     listed = re.findall(r'"\$\{PROJECT_SOURCE_DIR\}/keyboard/([\w.]+)"', sources)
     assert "KeyboardViewController.swift" in listed
     assert all(name.endswith(".swift") for name in listed), listed
@@ -164,16 +162,13 @@ def test_the_helper_is_a_library_linked_into_the_keyboard_target() -> None:
         assert (KEYBOARD / name).is_file(), name
 
     library = cmake[cmake.index("add_library(TinyPYSafeTraits STATIC") :]
-    assert "keyboard/SafeInputTraits.mm" in library[: library.index("
-        )")]
+    assert "keyboard/SafeInputTraits.mm" in library[: library.index("\n        )")]
     assert "if (NOT TARGET TinyPYSafeTraits)" in cmake
     link = cmake[cmake.index("target_link_libraries(${extension}") :]
-    assert "TinyPYSafeTraits" in link[: link.index("
-    )")]
+    assert "TinyPYSafeTraits" in link[: link.index("\n    )")]
     # The module map is found through the include directory the target already has.
     includes = cmake[cmake.index("target_include_directories(${extension} PRIVATE") :]
-    assert '"${PROJECT_SOURCE_DIR}/keyboard"' in includes[: includes.index("
-    )")]
+    assert '"${PROJECT_SOURCE_DIR}/keyboard"' in includes[: includes.index("\n    )")]
 
 
 # Where the traits are read
