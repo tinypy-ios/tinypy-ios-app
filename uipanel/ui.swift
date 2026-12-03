@@ -7,6 +7,9 @@ let columnGap: CGFloat = 5
 let modernPhoneKeySideInset: CGFloat = 3.5
 let modernPhoneKeyColumnGap: CGFloat = 6
 let modernPhoneKeyRowGap: CGFloat = 11
+// Apple's landscape keycaps start 4.33 pt inside the keyboard view on iPhone 17e, 17 and
+// 18 Pro Max; half a `columnGap` of that is the key's own margin.
+let phoneLandscapeKeySideInset: CGFloat = 1.83
 @MainActor
 func modernPhoneCornerRadius() -> CGFloat { usesWidePhoneLayout ? 8.5 : 7.75 }
 

@@ -118,10 +118,14 @@ struct CandidateBarView: View {
     let modernStyle = usesModernPhoneKeycapStyle
     let dividerColor = modernStyle ? modernCandidateDividerColor(colorScheme) : expandDividerColor
     let hasAuxPreedit = !auxUp.isEmpty || !preedit.isEmpty
-    let compactPreedit = modern && !expanded
+    // Apple's landscape strip has the portrait chevron, divider and button width (16, 34 and
+    // 45 pt measured on iPhone 17e, 17 and 18 Pro Max), so these follow the keycap style and
+    // not the portrait-only layout.
+    let compactPreedit = modernStyle && !expanded
     let preeditHeight: CGFloat = compactPreedit ? 11 : barHeight * auxPreeditRatio
-    let expandWidth = modern && !expanded ? modernExpandButtonWidth : barHeight * expandButtonRatio
-    let iconWidth = modern && !expanded ? modernExpandIconWidth : barHeight * expandIconRatio
+    let expandWidth =
+      modernStyle && !expanded ? modernExpandButtonWidth : barHeight * expandButtonRatio
+    let iconWidth = modernStyle && !expanded ? modernExpandIconWidth : barHeight * expandIconRatio
     let barHeightExcludePreedit = hasAuxPreedit ? barHeight - preeditHeight : barHeight
     let marginTop = max((5 * barHeightExcludePreedit - keyboardHeight) / 11, 0)
     let paddingBottom = max((keyboardHeight - 5 * barHeightExcludePreedit) / 6, 0)
@@ -382,7 +386,7 @@ struct CandidateBarView: View {
             Rectangle()
               .frame(
                 width: dividerWidth,
-                height: modern ? modernExpandDividerHeight : barHeight * expandDividerRatio
+                height: modernStyle ? modernExpandDividerHeight : barHeight * expandDividerRatio
               )
               .foregroundStyle(dividerColor)
               .accessibilityHidden(true)

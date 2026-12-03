@@ -19,21 +19,23 @@ ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
 
 
 def landscape_source(*, extra: str = "", window: tuple[int, int] = (844, 390)) -> str:
+    # iPhone 17e on its side: the 204 pt keyboard view sits 20 pt above the screen's lower
+    # edge (y 166) in a 224 pt system container; letter rows are 40 pt apart.
     keys = []
     for row, letters in enumerate(ROWS):
         for column, letter in enumerate(letters):
             keys.append(
                 f'<XCUIElementTypeStaticText name="TinyPYKey-{letter}" visible="true" '
-                f'x="{30 + column * 84}" y="{45 + row * 40}" width="15" height="26"/>'
+                f'x="{30 + column * 84}" y="{53 + row * 40}" width="15" height="26"/>'
             )
     width, height = window
     return f"""<AppiumAUT>
   <XCUIElementTypeApplication name="TinyPY" visible="true" x="0" y="0"
       width="{width}" height="{height}">
     <XCUIElementTypeWindow visible="true" x="0" y="0" width="{width}" height="{height}">
-      <XCUIElementTypeOther visible="true" x="0" y="160" width="{width}" height="230">
-        <XCUIElementTypeOther visible="true" x="0" y="181" width="{width}" height="198">
-          <XCUIElementTypeOther visible="true" x="0" y="0" width="{width}" height="198">
+      <XCUIElementTypeOther visible="true" x="0" y="166" width="{width}" height="224">
+        <XCUIElementTypeOther visible="true" x="0" y="166" width="{width}" height="204">
+          <XCUIElementTypeOther visible="true" x="0" y="0" width="{width}" height="204">
             {"".join(keys)}{extra}
           </XCUIElementTypeOther>
         </XCUIElementTypeOther>
@@ -55,9 +57,9 @@ def test_window_size_and_orientation() -> None:
 def test_tiny_key_frames_are_in_screen_points() -> None:
     frames = tiny_key_frames(ElementTree.fromstring(landscape_source()))
     assert set(frames) == {f"TinyPYKey-{letter}" for letter in ascii_lowercase}
-    # Local extension frames plus the first positioned ancestor (0, 181).
-    assert frames["TinyPYKey-q"] == (30, 226, 15, 26)
-    assert frames["TinyPYKey-m"] == (30 + 6 * 84, 306, 15, 26)
+    # Local extension frames plus the first positioned ancestor (0, 166).
+    assert frames["TinyPYKey-q"] == (30, 219, 15, 26)
+    assert frames["TinyPYKey-m"] == (30 + 6 * 84, 299, 15, 26)
     assert layout_problems(frames, 844, 390) == []
 
 
@@ -72,7 +74,7 @@ def test_layout_problems_name_off_screen_and_overlapping_keys() -> None:
     problems = layout_problems(frames, 844, 390)
     assert len(problems) == 2
     assert problems[0].startswith(
-        "TinyPYKey-Return at 835,346 30x20 leaves the 844x390"
+        "TinyPYKey-Return at 835,331 30x20 leaves the 844x390"
     )
     assert (
         problems[1].startswith("TinyPYKey-Lang")

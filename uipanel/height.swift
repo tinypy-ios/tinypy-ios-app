@@ -20,8 +20,13 @@ enum KeyboardState {
 @MainActor
 private var isFloating = false
 
+/// Width of the keyboard view at its last layout; 0 before the first one.
+@MainActor
+private var keyboardWidth: CGFloat = 0
+
 @MainActor
 func setFloating(_ width: CGFloat) {
+  keyboardWidth = width
   isFloating =
     (UIScreen.main.bounds.width >= 1000 || UIScreen.main.bounds.height > 1000)
     && width < UIScreen.main.bounds.width && width < UIScreen.main.bounds.height
@@ -32,13 +37,32 @@ func getKeyboardState() -> KeyboardState {
   if isFloating {
     return .floating
   }
-  if UIScreen.main.bounds.width < UIScreen.main.bounds.height {
+  let screen = UIScreen.main.bounds
+  // On the iOS 27 simulators the keyboard extension's screen bounds stayed portrait after the
+  // phone turned: the landscape keyboard was drawn with the portrait bar and rows (247 pt on
+  // iPhone 17 and 17e, 256 pt on 18 Pro Max, beside Apple's 204 pt). The keyboard view's own
+  // width did follow the turn (694 to 724 pt wide, against a 390 to 440 pt portrait screen),
+  // so a phone is on its side when the keyboard is wider than the screen's short side.
+  if UIDevice.current.userInterfaceIdiom == .phone && keyboardWidth > 0 {
+    return keyboardWidth > min(screen.width, screen.height) + 1 ? .landscape : .portrait
+  }
+  if screen.width < screen.height {
     return .portrait
   }
   return .landscape
 }
 
 private let modernPhoneBarHeight: CGFloat = 36
+
+// Apple's iOS 27 Simplified Pinyin keyboard on a phone on its side, measured on iPhone 17e, 17
+// and 18 Pro Max (the same on all three): the keyboard view is 204 pt tall, the keycaps are
+// 32 pt tall and 40 pt apart, the first cap starts 50 pt below the top and the last one ends
+// 2 pt above the bottom. With the 8 pt `rowGap` that is a 46 pt strip, four 40 pt rows and
+// 2 pt of the last row's lower margin left outside the view. A candidate with its gloss line
+// is laid out for a 36 pt strip, so the strip needs nothing beyond Apple's 46 pt.
+private let phoneLandscapeBarHeight: CGFloat = 46
+private let phoneLandscapeRowHeight: CGFloat = 40
+private let phoneLandscapeBottomTrim: CGFloat = 2
 
 @MainActor
 var usesModernPhoneLayout: Bool {
@@ -52,6 +76,13 @@ var usesModernPhoneLayout: Bool {
 @MainActor
 var usesModernPhoneKeycapStyle: Bool {
   usesModernKeyColors && UIDevice.current.userInterfaceIdiom == .phone
+}
+
+/// A phone on its side with the iOS 26 keyboard: Apple's landscape strip and row heights with
+/// the gaps of the older layout (`rowGap`, `columnGap`), which are close to Apple's there.
+@MainActor
+var usesModernPhoneLandscapeLayout: Bool {
+  usesModernPhoneKeycapStyle && getKeyboardState() == .landscape
 }
 
 /// Classified by the portrait width so a phone keeps its size class when it turns sideways.
@@ -85,6 +116,9 @@ func getDefaultTotalHeight() -> CGFloat {
     }
     return 325
   case .landscape:
+    if usesModernPhoneKeycapStyle {
+      return phoneLandscapeBarHeight + 4 * phoneLandscapeRowHeight - phoneLandscapeBottomTrim
+    }
     let height = UIScreen.main.bounds.width
     if height < 1000 {
       return 198
@@ -130,10 +164,19 @@ func getKeyRowHeight(_ totalHeight: CGFloat, rowCount: Int) -> CGFloat {
   if usesModernPhoneLayout && rowCount == 4 {
     return modernPhoneRowHeight
   }
+  if usesModernPhoneLandscapeLayout && rowCount == 4 {
+    return phoneLandscapeRowHeight
+  }
   return getKeyboardHeight(totalHeight) / CGFloat(rowCount)
 }
 
 @MainActor
 func getBarHeight(_ totalHeight: CGFloat) -> CGFloat {
-  return usesModernPhoneLayout ? modernPhoneBarHeight : totalHeight * 0.2
+  if usesModernPhoneLayout {
+    return modernPhoneBarHeight
+  }
+  if usesModernPhoneLandscapeLayout {
+    return phoneLandscapeBarHeight
+  }
+  return totalHeight * 0.2
 }
