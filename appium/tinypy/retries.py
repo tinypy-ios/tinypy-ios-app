@@ -59,6 +59,11 @@ def say(line: str) -> None:
         print(line.encode("ascii", "backslashreplace").decode("ascii"), flush=True)
 
 
+def announce(line: str) -> None:
+    """Print one line where the CI log shows it, as `record_retry` does."""
+    (_state["emit"] or say)(line)
+
+
 def describe(error: BaseException) -> str:
     return f"{type(error).__name__}: {' '.join(str(error).split())}"[:600]
 

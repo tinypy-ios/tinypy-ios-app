@@ -27,7 +27,7 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from appium import webdriver
-from tinypy import retries
+from tinypy import fast_typing, retries
 from tinypy.latency import (
     LOG_PREDICATE,
     format_resets,
@@ -76,6 +76,8 @@ TYPING_FEATURE_EXPECTED = {
     "pingguo": {"candidate": APPLE, "comment_contains": "apple"},
 }
 WORKLOAD = ("nihao", "zhongguo", "shijian", "diannao", "wenti", "yanjiu", "fazhan")
+# Ten words of 5 to 8 letters for the fast-typing measurement.
+FAST_WORDS = (*WORKLOAD, APPLE_PINYIN, *WORKLOAD[:2])
 MIN_HAN = 300
 FOOTPRINT_BUDGET = 60 * 1024**2
 RECOVERY_WINDOW_SEC = 8
@@ -709,6 +711,37 @@ def tap_points(
             actions.pointer_action.pause(gap)
     if not single:
         actions.perform()
+
+
+# Several taps in one request that each arrive as one touch: fast_typing.tap_points_fingers
+# gives every tap a touch source of its own. The chained profiles above put all taps on
+# one source, and WebDriverAgent then sends the keyboard two touches per tap.
+tap_points_fingers = fast_typing.tap_points_fingers
+
+
+def measure_fast_typing(
+    driver: WebDriver,
+    simulator: Simulator,
+    artifacts: Path,
+    key_centers: dict[str, tuple[int, int]],
+) -> None:
+    """Record in fast-typing.json how TinyPY composes words typed at fast-typing speeds.
+
+    A record, not a check: fast_typing.measure catches every error and stops after about
+    four minutes. It types in a new, empty editor, where a backspace too many deletes
+    nothing, and leaves that editor empty.
+    """
+    fast_typing.measure(
+        driver,
+        artifacts,
+        FAST_WORDS,
+        key_centers,
+        backspace=lambda: center(element(driver, BACKSPACE)),
+        read=lambda: editor_value(driver),
+        prepare=lambda: open_editor(driver, simulator),
+        composing=lambda: is_composing(driver),
+        keyboard_pid=simulator.keyboard_pid,
+    )
 
 
 # Screen position of the keyboard extension's view. The simulator reports every
@@ -1367,6 +1400,13 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     finally:
         save_memory()
 
+    # Fast typing is measured here. The editor's memory samples and the restart check are
+    # done, and the 300 hanzi are counted. The next step ends this keyboard process and
+    # opens new editors, so nothing checked later sees what the measurement typed, and
+    # the last memory sample comes from a process that never ran it. The editor shows
+    # what was composed (Messages does not), and the trace collected below covers it.
+    measure_fast_typing(driver, simulator, artifacts, key_centers)
+
     cold_presentation_samples(driver, simulator)
     try:
         ordinary_host, _, selection_reason = ordinary_text_host(driver)
@@ -1413,6 +1453,8 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
         measure("ordinary_end")
 
     collect_latency(simulator, artifacts)
+    # Touches the trace shows for each fast-typed word; recorded, never failing.
+    fast_typing.record_touches(artifacts)
     # A sample the runner could not take twice is noted in memory.json and tolerated; one
     # of the two taken after 300 hanzi must exist, and every sample taken must fit.
     try:
