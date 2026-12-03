@@ -1,0 +1,3 @@
+module TinyPYSafeTraits {
+  header "SafeInputTraits.h"
+}

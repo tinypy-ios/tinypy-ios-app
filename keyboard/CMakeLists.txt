@@ -24,6 +24,10 @@ function(add_keyboard_extension keyboard language targets)
         "${PROJECT_SOURCE_DIR}/keyboard/UndoRedo.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/util.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/SyncConfig.swift"
+        # Objective-C++, for @try. OBJCXX is not an enabled language, so the C++ compiler takes
+        # the file and picks the language from its extension. Swift imports the header through
+        # keyboard/module.modulemap (module TinyPYSafeTraits).
+        "${PROJECT_SOURCE_DIR}/keyboard/SafeInputTraits.mm"
     )
 
     configure_file(

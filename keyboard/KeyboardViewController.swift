@@ -5,6 +5,7 @@ import KeyboardUI
 import SwiftFrontend
 import SwiftUI
 import SwiftUtil
+import TinyPYSafeTraits
 import UIKit
 import os
 
@@ -48,6 +49,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private struct InputTraitsState: Equatable {
     let documentIdentifier: String
     let keyboardType: UIKeyboardType?
+    // False when UIKit failed to give the traits; keyboardType is then nil.
+    let wasRead: Bool
   }
 
   private struct SurroundingText {
@@ -77,6 +80,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private var acceptsFcitxCommands = false
   private var documentState: UndoRedoDocumentState?
   private var inputTraitsState: InputTraitsState?
+  // True from a failed read of the input traits until a read succeeds.
+  private var inputTraitsReadFailed = false
   private var documentPollingTimer: Timer?
   private var pasteboardPollingTimer: Timer?
   private let undoRedoManager = UndoRedoManager()
@@ -95,6 +100,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   static private var firstLoad = true
   static private var lastMigrationMode: Bool?
   static private var showedPrivateDataNotice = false
+  static private var returnKeyTypeShown = false
 
   private var program: String {
     uuid
@@ -331,7 +337,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
           self.documentState = currentDocumentState
           self.updateUndoRedoAvailability()
           vm.clearInputPanel()
-          self.updateDisplayModeForInputTraits()
+          self.updateDisplayModeForInputTraits(self.readInputTraits())
           Fcitx.focusIn(self.program, currentDocumentState.identifier)
           self.updateTextIsEmpty()
           return
@@ -385,13 +391,66 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     vm.setTextIsEmpty(text.isEmpty)
   }
 
-  private func updateDisplayModeForInputTraits() {
+  // The only place that reads the proxy's return key and keyboard type. UIKit can throw an
+  // Objective-C exception while it builds the traits (crash reports of 2026-12-03, iOS 27
+  // simulator) and Swift traps on one, so the read is behind @try in SafeInputTraits.mm.
+  // nil: the read failed. Callers keep what they have; viewDidAppear and textDidChange read again.
+  private func readInputTraits() -> TinyPYInputTraits? {
+    let traits = TinyPYSafeInputTraits(textDocumentProxy)
+    if traits.ok {
+      inputTraitsReadFailed = false
+      return traits
+    }
+    if !inputTraitsReadFailed {
+      inputTraitsReadFailed = true
+      let failure = String(cString: TinyPYInputTraitsFailure())
+      FCITX_INFO("Input traits unreadable \(self.uuid): \(failure)")
+    }
+    return nil
+  }
+
+  private func knownKeyboardType(_ traits: TinyPYInputTraits?) -> UIKeyboardType? {
+    guard let traits, traits.hasKeyboardType else { return nil }
+    return traits.keyboardType
+  }
+
+  private func applyReturnKeyType(_ traits: TinyPYInputTraits?) {
+    guard let traits else {
+      // A failed read keeps the return key already shown. A new process shows none yet (the
+      // label starts empty), so it gets the default one.
+      if !Self.returnKeyTypeShown {
+        Self.returnKeyTypeShown = true
+        vm.setReturnKeyType(UIReturnKeyType.default)
+      }
+      return
+    }
+    Self.returnKeyTypeShown = true
+    vm.setReturnKeyType(traits.hasReturnKeyType ? traits.returnKeyType : nil)
+  }
+
+  private func refreshInputTraits() {
+    let traits = readInputTraits()
+    applyReturnKeyType(traits)
+    updateDisplayModeForInputTraits(traits)
+  }
+
+  private func updateDisplayModeForInputTraits(_ traits: TinyPYInputTraits?) {
     guard acceptsFcitxCommands else { return }
+    let documentIdentifier = currentDocumentIdentifier()
+    let previous = inputTraitsState
+    let sameDocument = previous?.documentIdentifier == documentIdentifier
+    // A failed read keeps what is known about this document. For a new document it counts as
+    // no keyboard type (not numbers) until a later read corrects it.
+    if traits == nil && sameDocument { return }
     let state = InputTraitsState(
-      documentIdentifier: currentDocumentIdentifier(),
-      keyboardType: textDocumentProxy.keyboardType)
-    guard state != inputTraitsState else { return }
+      documentIdentifier: documentIdentifier,
+      keyboardType: knownKeyboardType(traits),
+      wasRead: traits != nil)
+    guard state != previous else { return }
     inputTraitsState = state
+    // The correction of a failed read must not reset a mode the user has chosen meanwhile.
+    let correctsFailedRead = sameDocument && previous?.wasRead == false
+    if correctsFailedRead && state.keyboardType != .numbersAndPunctuation { return }
     // System forces builtin numpad for .numberPad, .decimalPad, .asciiCapableNumberPad.
     vm.setDisplayMode(
       state.keyboardType == .numbersAndPunctuation ? .numpad : .initial, resetReturnMode: true)
@@ -499,9 +558,13 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
     noteStorageModeChange()
 
-    vm.setReturnKeyType(textDocumentProxy.returnKeyType)
     Task { await vm.refreshClipboard() }
     super.viewWillAppear(animated)
+    // Read the traits after super, not before it: in three crash reports of 2026-12-03 (iOS 27
+    // simulator) this read threw twice and once touched freed memory inside UIKit. @try stops
+    // the exception. It cannot catch freed memory: reading later should make that rarer, no more.
+    let inputTraits = readInputTraits()
+    applyReturnKeyType(inputTraits)
     if appGroupAvailable {
       if removeFile(appGroupTmp.appendingPathComponent("\(Self.keyboard).reload")) {
         FCITX_INFO("Reload accepted")
@@ -527,7 +590,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     } else {
       acceptsFcitxCommands = true
       vm.clearInputPanel()
-      updateDisplayModeForInputTraits()
+      updateDisplayModeForInputTraits(inputTraits)
       Fcitx.focusIn(program, currentDocumentIdentifier())
       self.resetInput()  // Avoid old context carried over.
       // The notice lies over the candidate bar, so it must never outlive its welcome: shown
@@ -559,6 +622,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     logLatency("view_did_appear")
+    // Read again once the keyboard is on screen: this corrects a read that failed or was stale
+    // in viewWillAppear.
+    refreshInputTraits()
   }
 
   override func viewWillDisappear(_ animated: Bool) {
@@ -568,6 +634,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     vm.showPrivateRimeDataNotice = false
     if hasFullAccess { mirrorRimeBlacklist(force: true) }
     inputTraitsState = nil
+    inputTraitsReadFailed = false
     Fcitx.focusOut(program, currentDocumentIdentifier())
     stopDocumentPolling()
     stopClipboardMonitoring()
@@ -597,6 +664,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       answerFullAccessProbe(textDocumentProxy.documentContextBeforeInput)
     {
       return
+    }
+    // Input traits that could not be read are read again here, while the keyboard is shown.
+    if hostingController != nil, inputTraitsReadFailed || inputTraitsState?.wasRead == false {
+      refreshInputTraits()
     }
     // The app has just changed the document's contents, the document context has been updated.
     updateTextIsEmpty()
@@ -745,7 +816,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       memoryFootprint: currentMemoryFootprint(),
       availableMemory: UInt64(os_proc_available_memory()),
       currentDocumentIdentifier: documentIdentifier.isEmpty ? nil : documentIdentifier,
-      keyboardType: keyboardTypeDescription(textDocumentProxy.keyboardType),
+      keyboardType: keyboardTypeDescription(knownKeyboardType(readInputTraits())),
       documentContextBeforeInput: textDocumentProxy.documentContextBeforeInput,
       selectedText: textDocumentProxy.selectedText,
       documentContextAfterInput: textDocumentProxy.documentContextAfterInput)
