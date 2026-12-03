@@ -14,6 +14,16 @@ function(add_keyboard_extension keyboard language targets)
     # NSExtensionPrincipalClass is extension.KeyboardViewController for Ninja generator,
     # and keyboard.KeyboardViewController for Xcode generator.
     set(extension "${keyboard}Extension")
+    # Objective-C++ (for @try) lives in a C++ library of its own, so the extension target stays
+    # Swift only like every other Swift target here. OBJCXX is not an enabled language: the
+    # C++ compiler takes the .mm file and picks the language from its extension. Swift imports
+    # the header through keyboard/module.modulemap (module TinyPYSafeTraits).
+    if (NOT TARGET TinyPYSafeTraits)
+        add_library(TinyPYSafeTraits STATIC
+            "${PROJECT_SOURCE_DIR}/keyboard/SafeInputTraits.mm"
+        )
+        target_include_directories(TinyPYSafeTraits PUBLIC "${PROJECT_SOURCE_DIR}/keyboard")
+    endif()
     set(keyboard_display_name "${keyboard}")
     if (ARGC GREATER 3)
         set(keyboard_display_name "${ARGV3}")
@@ -24,10 +34,6 @@ function(add_keyboard_extension keyboard language targets)
         "${PROJECT_SOURCE_DIR}/keyboard/UndoRedo.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/util.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/SyncConfig.swift"
-        # Objective-C++, for @try. OBJCXX is not an enabled language, so the C++ compiler takes
-        # the file and picks the language from its extension. Swift imports the header through
-        # keyboard/module.modulemap (module TinyPYSafeTraits).
-        "${PROJECT_SOURCE_DIR}/keyboard/SafeInputTraits.mm"
     )
 
     configure_file(
@@ -62,6 +68,7 @@ function(add_keyboard_extension keyboard language targets)
         "-Xlinker -e -Xlinker _NSExtensionMain -application-extension"
         "-Xlinker -rpath -Xlinker @executable_path/../../Frameworks"
         FcitxRuntime
+        TinyPYSafeTraits
     )
 
     add_dependencies(${extension} "${keyboard}Profile")
