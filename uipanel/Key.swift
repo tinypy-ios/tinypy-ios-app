@@ -13,6 +13,17 @@ private func logKeyTouch() {
   )
 }
 
+// One record per finished touch, for the question "was the finger slow, or the main thread?".
+// eventMs is the time between the touch-down and release events, processingMs the time between
+// handling them. It names no key and carries no text.
+func logKeyTouchFinished(eventMs: Int, processingMs: Int, timerFired: Bool, outcome: String) {
+  let now = DispatchTime.now().uptimeNanoseconds
+  var message = "event=key_touch_finished t_ns=\(now)"
+  message += " event_ms=\(eventMs) processing_ms=\(processingMs)"
+  message += " timer=\(timerFired ? 1 : 0) outcome=\(outcome)"
+  latencyLogger.notice("\(message, privacy: .public)")
+}
+
 func getNormalBackground(_ colorScheme: ColorScheme) -> Color {
   return colorScheme == .dark ? darkNormalBackground : lightNormalBackground
 }
@@ -120,11 +131,15 @@ struct KeyView: View {
               }
             }
           },
-          onLongPress: { highlight in
-            if highlight >= 0, highlight < longPressCells.count {
-              longPressCells[highlight].perform()
+          // No cells (most keys of the number and symbol layers): nil, so a held key still
+          // types. A closure that finds no cell would cancel the key and do nothing.
+          onLongPress: !longPressCells.isEmpty
+            ? { (highlight: Int) in
+              if highlight >= 0, highlight < longPressCells.count {
+                longPressCells[highlight].perform()
+              }
             }
-          },
+            : nil,
           onSwipe: { direction in
             if direction == .up, let swipeUp = swipeUp,
               let actions = swipeUp["actions"] as? [[String: String]]
@@ -463,11 +478,12 @@ struct SymbolsKeyView: View {
             logKeyTouch()
             vm.setDisplayMode(.symbols)
           },
-          onLongPress: { _ in
-            if longPressShowsBrowser {
+          // Without the browser a held key is still a tap.
+          onLongPress: longPressShowsBrowser
+            ? { _ in
               vm.setDisplayMode(.symbol)
             }
-          }
+            : nil
         ),
         bubbleBackground: getKeyBackground(colorScheme))
   }
@@ -497,11 +513,13 @@ struct NumpadKeyView: View {
             logKeyTouch()
             vm.setDisplayMode(.numbers)
           },
-          onLongPress: { _ in
-            if longPressShowsBrowser {
+          // Without the browser a held key is still a tap.
+          onLongPress: longPressShowsBrowser
+            ? { _ in
               vm.setDisplayMode(.symbol)
             }
-          }))
+            : nil
+        ))
   }
 }
 

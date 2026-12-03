@@ -33,6 +33,14 @@ private func clearBubble() {
   vm.setBubble(0, 0, 0, 0, .clear, .light, .clear, nil, [], 0, 0, nil)
 }
 
+private func getMilliseconds(_ seconds: Double) -> Int {
+  if !seconds.isFinite {
+    return 0
+  }
+  let limit = 3_600_000.0
+  return Int(max(-limit, min(limit, (seconds * 1000).rounded())))
+}
+
 struct KeyModifier: ViewModifier {
   @Environment(\.colorScheme) var colorScheme
   @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
@@ -41,6 +49,8 @@ struct KeyModifier: ViewModifier {
   let threshold: CGFloat = 30
   let stepSize: CGFloat = 15
   let moveSize: CGFloat = 30
+  // Seconds a key is held before it counts as a long press.
+  let longPressDelay = 0.3
 
   @State private var touchId = 0
   @State private var keyId = UUID()
@@ -54,6 +64,11 @@ struct KeyModifier: ViewModifier {
   @State private var slideActivated = false
   @State private var bubbleHighlight = 0
   @State private var orderedKeyPressId: Int?
+  // Times the touch events carry (when the finger moved), not when they were handled.
+  @State private var touchDownEventTime: Date?
+  @State private var lastTouchEventTime: Date?
+  @State private var touchStartUptime: UInt64 = 0
+  @State private var timerFiredDuringTouch = false
 
   let x: CGFloat
   let y: CGFloat
@@ -108,6 +123,9 @@ struct KeyModifier: ViewModifier {
       // Called from a previous touch.
       return
     }
+    if isPressed {
+      timerFiredDuringTouch = true
+    }
     if processedByAnotherKeyPress() {
       return
     }
@@ -134,11 +152,15 @@ struct KeyModifier: ViewModifier {
     }
   }
 
-  private func onTouchStart(_ location: CGPoint) {
+  private func onTouchStart(_ location: CGPoint, _ eventTime: Date) {
     if isTouchStarted {
       return
     }
     isTouchStarted = true
+    touchDownEventTime = eventTime
+    lastTouchEventTime = eventTime
+    touchStartUptime = DispatchTime.now().uptimeNanoseconds
+    timerFiredDuringTouch = false
     if disable {
       isTouchAccepted = false
       return
@@ -170,7 +192,7 @@ struct KeyModifier: ViewModifier {
     }
 
     // Schedule long press that can be interrupted by move.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + longPressDelay) {
       onTimer(currentTouchId)
     }
   }
@@ -237,7 +259,52 @@ struct KeyModifier: ViewModifier {
     }
   }
 
-  private func onTouchEnd(_ location: CGPoint) {
+  // A short tap can reach this code late: the main thread was busy, the long-press timer ran
+  // before the release was handled, cancelled the letter and showed the cells, and the release
+  // then typed the default cell instead (a tap on o typed 9, which leaves the pinyin without
+  // its o). The events' own times tell a late tap from a real hold.
+  private func isLateTap(_ dx: CGFloat, _ dy: CGFloat, _ releaseEventTime: Date) -> Bool {
+    guard let downEventTime = touchDownEventTime, let lastEventTime = lastTouchEventTime else {
+      return false
+    }
+    // Only keys that show cells and act on release. A long-press action that ran inside the
+    // timer (backspace repeat, a menu) has already happened.
+    if longPressIndex < 0 || longPressIndex >= longPressItems.count {
+      return false
+    }
+    if didMoveFarEnough || slideActivated || bubbleHighlight != longPressIndex {
+      return false
+    }
+    if abs(dx) > threshold || abs(dy) > threshold {
+      return false
+    }
+    // The release must carry a time of its own. If it repeated the time of the last event
+    // before it, every hold would look short; such a touch stays a long press.
+    if releaseEventTime <= lastEventTime {
+      return false
+    }
+    let eventSeconds = releaseEventTime.timeIntervalSince(downEventTime)
+    return eventSeconds >= 0 && eventSeconds < longPressDelay
+  }
+
+  private func onTouchEnd(_ location: CGPoint, _ eventTime: Date) {
+    let endUptime = DispatchTime.now().uptimeNanoseconds
+    let startUptime = touchStartUptime
+    let downEventTime = touchDownEventTime
+    let timerFired = timerFiredDuringTouch
+    let outcome = finishTouch(location, eventTime)
+    if let downEventTime = downEventTime {
+      let processingNanoseconds = endUptime >= startUptime ? endUptime - startUptime : 0
+      logKeyTouchFinished(
+        eventMs: getMilliseconds(eventTime.timeIntervalSince(downEventTime)),
+        processingMs: getMilliseconds(Double(processingNanoseconds) / 1_000_000_000),
+        timerFired: timerFired, outcome: outcome)
+    }
+  }
+
+  // Performs the release and returns how the touch was read: tap, hold, slide, swipe, late-tap
+  // or none.
+  private func finishTouch(_ location: CGPoint, _ eventTime: Date) -> String {
     clearBubble()
     defer {
       cancelOrderedKeyPress()
@@ -253,14 +320,18 @@ struct KeyModifier: ViewModifier {
       didMoveFarEnough = false
       slideActivated = false
       bubbleHighlight = 0
+      touchDownEventTime = nil
+      lastTouchEventTime = nil
+      timerFiredDuringTouch = false
     }
 
     if !isTouchAccepted {
-      return
+      return "none"
     }
 
     if processedByAnotherKeyPress() {
-      return
+      // Another key's touch start already sent this key's press.
+      return "tap"
     }
 
     let dx = location.x - (startLocation?.x ?? 0)
@@ -269,30 +340,46 @@ struct KeyModifier: ViewModifier {
     if slideActivated {
       if let onSlide = action.onSlide {
         onSlide(0)
-        return
+        return "slide"
       }
     }
 
     if didTriggerLongPress && bubbleHighlight >= 0
       && bubbleHighlight < longPressItems.count
     {
+      if isLateTap(dx, dy, eventTime) {
+        // The timer cancelled the ordered key press, so send the ordinary press now. Presses
+        // other keys queued since then stay queued behind it: this touch began first.
+        if let onOrderedKeyPress = action.onOrderedKeyPress {
+          let press = onOrderedKeyPress()
+          press()
+        } else {
+          action.onTap?()
+        }
+        return "late-tap"
+      }
       action.onLongPress?(bubbleHighlight)
-      return
+      return "hold"
     }
 
     if didMoveFarEnough {
       if !didTriggerLongPress {
         action.onSwipe?(getSwipeDirection(dx, dy))
+        return action.onSwipe != nil ? "swipe" : "none"
       }
     } else {
       if !didTriggerLongPress {
         if let id = orderedKeyPressId {
           vm.releaseOrderedKeyPress(id)
-          return
+          return "tap"
         }
         action.onTap?()
+        // Shift acts on press and release.
+        return action.onTap != nil || action.onPress != nil ? "tap" : "none"
       }
     }
+    // The long-press action ran when the timer fired; a held space bar that never slid has none.
+    return action.onLongPress != nil ? "hold" : "none"
   }
 
   func body(content: Content) -> some View {
@@ -327,13 +414,14 @@ struct KeyModifier: ViewModifier {
         DragGesture(minimumDistance: 0)
           .onChanged { value in
             if !isPressed {
-              onTouchStart(value.startLocation)
+              onTouchStart(value.startLocation, value.time)
             } else {
+              lastTouchEventTime = value.time
               onTouchMove(value.location)
             }
           }
           .onEnded { value in
-            onTouchEnd(value.location)
+            onTouchEnd(value.location, value.time)
           }
       ).position(x: x + width / 2, y: y + height / 2)
   }

@@ -11,6 +11,14 @@ CATEGORY = "latency"
 LOG_PREDICATE = f'subsystem == "{SUBSYSTEM}" AND category == "{CATEGORY}"'
 EVENT_RE = re.compile(r"\bevent=([a-z_]+)\b")
 TIMESTAMP_RE = re.compile(r"\bt_ns=(\d+)\b")
+# One record per finished touch (logKeyTouchFinished in uipanel/Key.swift): event_ms is the
+# time between the touch-down and release events, processing_ms the time between handling
+# them. It names no key and carries no text.
+TOUCH_EVENT = "key_touch_finished"
+TOUCH_RE = re.compile(
+    r"\bevent_ms=(-?\d+) processing_ms=(-?\d+) timer=([01]) outcome=([a-z-]+)"
+)
+TOUCH_OUTCOMES = ("tap", "hold", "slide", "swipe", "late-tap", "none")
 
 
 # A candidate update more than this long after a key press is not that key's answer.
@@ -18,10 +26,31 @@ MAX_KEY_TO_CANDIDATES_NS = 1_000_000_000
 
 
 @dataclass(frozen=True)
+class Touch:
+    event_ms: int
+    processing_ms: int
+    timer_fired: bool
+    outcome: str
+
+
+@dataclass(frozen=True)
 class Event:
     kind: str
     timestamp_ns: int
     pid: int = 0
+    touch: Touch | None = None
+
+
+def _touch(message: str) -> Touch | None:
+    fields = TOUCH_RE.search(message)
+    if fields is None:
+        return None
+    return Touch(
+        int(fields.group(1)),
+        int(fields.group(2)),
+        fields.group(3) == "1",
+        fields.group(4),
+    )
 
 
 def parse_ndjson(lines: str) -> list[Event]:
@@ -38,7 +67,9 @@ def parse_ndjson(lines: str) -> list[Event]:
         timestamp = TIMESTAMP_RE.search(message)
         if event and timestamp:
             pid = record.get("processID") or 0
-            events.append(Event(event.group(1), int(timestamp.group(1)), int(pid)))
+            kind = event.group(1)
+            touch = _touch(message) if kind == TOUCH_EVENT else None
+            events.append(Event(kind, int(timestamp.group(1)), int(pid), touch))
     return sorted(events, key=lambda item: item.timestamp_ns)
 
 
@@ -59,6 +90,34 @@ def _summary(values: list[float], include_max: bool = True) -> dict:
     if include_max:
         result["max_ms"] = round(max(values), 3) if values else None
     return result
+
+
+def summarize_touches(events: list[Event]) -> dict:
+    """Count finished touches by outcome and measure how late they were handled.
+
+    `late-tap` is a short tap the long-press timer overtook, which the keyboard typed as a
+    tap all the same. `handling_delay_ms` is processing time minus event time per touch: how
+    much longer the keyboard took to handle the release than the finger took to lift.
+    A log from a build without these records gives zero counts.
+    """
+    records = [event for event in events if event.kind == TOUCH_EVENT]
+    touches = [event.touch for event in records if event.touch is not None]
+    outcomes = dict.fromkeys(TOUCH_OUTCOMES, 0)
+    for touch in touches:
+        outcomes[touch.outcome] = outcomes.get(touch.outcome, 0) + 1
+    delays = [float(touch.processing_ms - touch.event_ms) for touch in touches]
+    return {
+        "count": len(touches),
+        "unreadable": len(records) - len(touches),
+        "outcomes": outcomes,
+        "late_taps": outcomes["late-tap"],
+        "timer_fired": sum(touch.timer_fired for touch in touches),
+        "handling_delay_ms": {
+            "count": len(delays),
+            "p95_ms": _percentile(delays, 0.95) if delays else None,
+            "max_ms": round(max(delays), 3) if delays else None,
+        },
+    }
 
 
 def summarize(events: list[Event]) -> dict:
@@ -125,12 +184,25 @@ def summarize(events: list[Event]) -> dict:
         "cold_presentation_ms": _summary(cold_latencies, include_max=False),
         "first_frame_ms": _summary(first_frame_latencies, include_max=False),
         "warm_presentation_ms": _summary(warm_latencies, include_max=False),
+        "touches": summarize_touches(events),
         "method": (
             "per keyboard process; key = latest key press to the next candidate update within "
             "1 s; cold = last viewDidLoad to first viewDidAppear of a new process; warm = "
             "later viewWillAppear to viewDidAppear"
         ),
     }
+
+
+def format_touches(summary: dict) -> str:
+    touches = summary["touches"]
+    delay = touches["handling_delay_ms"]
+    counts = " ".join(
+        f"{outcome}={count}" for outcome, count in touches["outcomes"].items()
+    )
+    return (
+        f"TOUCHES count={touches['count']} {counts} timer_fired={touches['timer_fired']} "
+        f"handling_delay p95={delay['p95_ms']}ms max={delay['max_ms']}ms"
+    )
 
 
 def format_summary(summary: dict) -> str:

@@ -28,7 +28,13 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 from appium import webdriver
 from tinypy import retries
-from tinypy.latency import LOG_PREDICATE, format_summary, parse_ndjson, summarize
+from tinypy.latency import (
+    LOG_PREDICATE,
+    format_summary,
+    format_touches,
+    parse_ndjson,
+    summarize,
+)
 from tinypy.lifecycle_helpers import candidate_snapshot
 from tinypy.simulator import (
     DEVICE_NAME,
@@ -520,6 +526,7 @@ def collect_latency(
     if summary["cold_presentation_ms"]["count"] < 5:
         pytest.fail("Latency logs missing cold-presentation records")
     print(f"{format_summary(summary)} profile={profile}")
+    print(format_touches(summary))
 
 
 def cold_presentation_samples(
@@ -837,6 +844,60 @@ def retype_after_missed_hold(
     return found
 
 
+def type_checked(
+    driver: WebDriver,
+    pinyin: str,
+    committed: str,
+    type_pinyin: Callable[[str], object],
+) -> None:
+    """Type `pinyin` in TinyPY's editor and type it once more if letters went missing.
+
+    The field holds `committed` before the call and shows the preedit after it, so a tap
+    that typed nothing (or a digit that left the preedit as it was) shows within seconds:
+    the field does not end with the typed letters. That is recorded as a retry, the
+    composition is deleted, the field must hold exactly `committed` again, and the pinyin
+    is typed a second time. Committed text is never deleted. Only for the editor host:
+    Messages has no such field.
+    """
+
+    def shown_instead() -> str | None:
+        # RIME separates syllables in the preedit with a space or an apostrophe.
+        try:
+            wait(driver, 5).until(
+                lambda _: (
+                    editor_value(driver)
+                    .replace("'", "")
+                    .replace(" ", "")
+                    .endswith(pinyin)
+                )
+            )
+        except TimeoutException:
+            return editor_value(driver)
+        return None
+
+    type_pinyin(pinyin)
+    shown = shown_instead()
+    if shown is None:
+        return
+    retries.record_retry(f"type {pinyin}", 1, 2, reason=f"field shows {shown!r}")
+    for _ in range(30):
+        if not is_composing(driver):
+            break
+        tap(element(driver, BACKSPACE))
+    try:
+        expect_commit(driver, committed)
+    except TimeoutException as error:
+        raise AssertionError(
+            f"type {pinyin}: after deleting the composition the field shows "
+            f"{editor_value(driver)!r}, not the {committed!r} it held before typing"
+        ) from error
+    type_pinyin(pinyin)
+    shown = shown_instead()
+    assert shown is None, (
+        f"type {pinyin}: typed twice and the field still shows {shown!r}"
+    )
+
+
 def open_delete_menu(
     driver: WebDriver,
     locate: Callable[[], WebElement],
@@ -986,6 +1047,10 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     def type_pinyin(pinyin: str) -> None:
         tap_points(driver, [key_centers[letter] for letter in pinyin], **typing)
 
+    def type_in_editor(pinyin: str, committed: str) -> None:
+        # TinyPY's own editor only: checks the field and retypes once (type_checked).
+        type_checked(driver, pinyin, committed, type_pinyin)
+
     def raw_input() -> str:
         # RIME separates syllables in the preedit with a space or an apostrophe.
         return editor_value(driver).replace("'", "").replace(" ", "")
@@ -1084,7 +1149,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     measure("cold")
     calibrate_typing()
 
-    type_pinyin(APPLE_PINYIN)
+    type_in_editor(APPLE_PINYIN, "")
     apple = wait(driver, 60).until(
         lambda _: candidate(driver, APPLE), message="Missing 苹果 for pingguo"
     )
@@ -1100,25 +1165,25 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     expect_commit(driver, APPLE)
     screenshot(simulator, artifacts, "02-commit")
 
-    type_pinyin("sheshipin")
+    type_in_editor("sheshipin", APPLE)
     expect_214_feature("sheshipin", "sheshipin")
     clear_composition(driver, APPLE, "sheshipin")
 
-    type_pinyin("hello")
+    type_in_editor("hello", APPLE)
     expect_214_feature("hello", "hello")
     clear_composition(driver, APPLE, "hello")
 
-    type_pinyin(APPLE_PINYIN)
+    type_in_editor(APPLE_PINYIN, APPLE)
     expect_214_feature("pingguo", APPLE_PINYIN)
     clear_composition(driver, APPLE)
 
-    type_pinyin(APPLE_PINYIN)
+    type_in_editor(APPLE_PINYIN, APPLE)
     # The field holds the 苹果 committed above; a press read as a tap adds a second.
     delete_word = open_delete_menu(
         driver,
         lambda: wait(driver).until(lambda _: candidate(driver, APPLE)),
         lambda: retype_after_missed_hold(
-            driver, APPLE, lambda: type_pinyin(APPLE_PINYIN)
+            driver, APPLE, lambda: type_in_editor(APPLE_PINYIN, APPLE)
         ),
         APPLE,
     )
@@ -1127,7 +1192,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     expect_hidden_apple(driver)
     screenshot(simulator, artifacts, "03b-deleted")
     clear_composition(driver, APPLE)
-    type_pinyin(APPLE_PINYIN)
+    type_in_editor(APPLE_PINYIN, APPLE)
     expect_hidden_apple(driver, all_pages=True)
     screenshot(simulator, artifacts, "03c-retyped-still-hidden")
     clear_composition(driver, APPLE)
@@ -1138,7 +1203,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     committed = APPLE
     first_page: dict[str, bool] = {}
     for pinyin, character in (("ping", "苹"), ("guo", "果")):
-        type_pinyin(pinyin)
+        type_in_editor(pinyin, committed)
         first_candidate(driver)
         first_page[character] = labelled_candidate(driver, character) is not None
         clear_composition(driver, committed)
@@ -1148,7 +1213,12 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
         stamps = []
         modes = []
         for pinyin, character in (("ping", "苹"), ("guo", "果")):
-            type_pinyin(pinyin)
+            if stamps:
+                # Inside RECOVERY_WINDOW_SEC, which starts at the first commit: the
+                # check's extra requests would use the window up.
+                type_pinyin(pinyin)
+            else:
+                type_in_editor(pinyin, committed)
             match = None
             if first_page[character]:
                 with suppress(TimeoutException):
@@ -1181,7 +1251,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
         (artifacts / "recovery.json").write_text(
             json.dumps(pairs, indent=2) + "\n", encoding="utf-8"
         )
-        type_pinyin(APPLE_PINYIN)
+        type_in_editor(APPLE_PINYIN, committed)
         if pair == 1:
             expect_hidden_apple(driver, all_pages=True)
         else:
@@ -1205,7 +1275,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     han_count = pinyin_count = commits = 0
     while han_count < MIN_HAN:
         pinyin = WORKLOAD[commits % len(WORKLOAD)]
-        type_pinyin(pinyin)
+        type_in_editor(pinyin, committed + workload)
         top = first_candidate(driver)
         text = top.get_attribute("label") or ""
         added = len(HAN.findall(text))
