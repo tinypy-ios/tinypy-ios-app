@@ -19,6 +19,18 @@ TOUCH_RE = re.compile(
     r"\bevent_ms=(-?\d+) processing_ms=(-?\d+) timer=([01]) outcome=([a-z-]+)"
 )
 TOUCH_OUTCOMES = ("tap", "hold", "slide", "swipe", "late-tap", "none")
+# How the keyboard answered a document state that differed from the one it remembered
+# (resetForChangedDocument and the polling timer in keyboard/KeyboardViewController.swift).
+# The *_skipped and *_deferred events are resets that would have emptied the engine while a
+# word was being typed; each record is a name and a time, no text.
+RESET_EVENTS = (
+    "key_reset",
+    "key_reset_skipped",
+    "composition_reset",
+    "composition_reset_skipped",
+    "poll_reset",
+    "poll_reset_deferred",
+)
 
 
 # A candidate update more than this long after a key press is not that key's answer.
@@ -120,6 +132,18 @@ def summarize_touches(events: list[Event]) -> dict:
     }
 
 
+def summarize_resets(events: list[Event]) -> dict:
+    """Count the keyboard's answers to a changed document state, by event name.
+
+    A log from a build without these records gives zero counts.
+    """
+    counts = dict.fromkeys(RESET_EVENTS, 0)
+    for event in events:
+        if event.kind in counts:
+            counts[event.kind] += 1
+    return counts
+
+
 def summarize(events: list[Event]) -> dict:
     """Pair events within one keyboard process only.
 
@@ -185,6 +209,7 @@ def summarize(events: list[Event]) -> dict:
         "first_frame_ms": _summary(first_frame_latencies, include_max=False),
         "warm_presentation_ms": _summary(warm_latencies, include_max=False),
         "touches": summarize_touches(events),
+        "document_resets": summarize_resets(events),
         "method": (
             "per keyboard process; key = latest key press to the next candidate update within "
             "1 s; cold = last viewDidLoad to first viewDidAppear of a new process; warm = "
@@ -203,6 +228,13 @@ def format_touches(summary: dict) -> str:
         f"TOUCHES count={touches['count']} {counts} timer_fired={touches['timer_fired']} "
         f"handling_delay p95={delay['p95_ms']}ms max={delay['max_ms']}ms"
     )
+
+
+def format_resets(summary: dict) -> str:
+    counts = " ".join(
+        f"{name}={count}" for name, count in summary["document_resets"].items()
+    )
+    return f"RESETS {counts}"
 
 
 def format_summary(summary: dict) -> str:

@@ -92,6 +92,17 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private var isChangingLines = false
   private var isSlidingBackspace = false
   private var hasMarkedText = false
+  // The preedit setPreedit last put in the document, and its caret. Read only while
+  // hasMarkedText is true.
+  private var markedText = ""
+  private var markedCaret = 0
+  // When the last key press was handed to the engine, which answers on another thread.
+  private var lastKeyPressUptime: UInt64 = 0
+  // The document state the polling timer last left alone because a key press was settling.
+  private var deferredPollState: UndoRedoDocumentState?
+  // How long a key press may take to come back as a preedit or a commit, with a wide margin: a
+  // loaded phone takes tens of milliseconds, a starved simulator several hundred.
+  private static let keyPressSettleNanoseconds: UInt64 = 1_000_000_000
   private var answeredFullAccessProbe = false
   private var fullAccessProbeAnsweredAt = Date.distantPast
   private var lastBlacklistMirror = Date.distantPast
@@ -251,10 +262,67 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     updateUndoRedoAvailability()
   }
 
+  // True while the engine may still be answering a key press.
+  private func keyPressIsSettling() -> Bool {
+    let now = DispatchTime.now().uptimeNanoseconds
+    return lastKeyPressUptime != 0 && now >= lastKeyPressUptime
+      && now - lastKeyPressUptime < Self.keyPressSettleNanoseconds
+  }
+
+  // True when the text in front of the caret still ends with the preedit this keyboard set and
+  // nothing is selected: the composition is where the keyboard left it.
+  private func compositionIsBeforeCaret(_ state: UndoRedoDocumentState) -> Bool {
+    guard hasMarkedText, !markedText.isEmpty, (state.selectedText ?? "").isEmpty else {
+      return false
+    }
+    let before = state.contextBeforeInput ?? ""
+    if before.hasSuffix(markedText) {
+      return true
+    }
+    // A caret inside the preedit: the text in front of it ends with the part before the caret.
+    let units = Array(markedText.utf16)
+    guard markedCaret > 0, markedCaret < units.count else { return false }
+    return before.hasSuffix(String(decoding: units[..<markedCaret], as: UTF16.self))
+  }
+
+  // A reset sent with a key press empties the engine before the key is processed. The document
+  // state the keyboard remembers is read right after its own edit, and the host's confirmed
+  // state can arrive later and differ from it. A reset for that difference threw away the
+  // letters typed so far: the first letter of a word went missing (nihao arrived as ihao in
+  // typing job 1 of e2e 47093205311, 2026-12-03). Two cases keep their letters:
+  // - a composition that still stands in front of the caret is not reset;
+  // - without marked text, a difference seen while the previous key press is still being
+  //   answered is not reset either: the engine holds nothing but that key.
+  // A new document always resets. Each decision is traced by name only.
+  private func resetForChangedDocument(
+    _ state: UndoRedoDocumentState, changed: Bool, newDocument: Bool
+  ) -> Bool {
+    guard changed else { return false }
+    if newDocument {
+      return true
+    }
+    if hasMarkedText {
+      if compositionIsBeforeCaret(state) {
+        logLatency("composition_reset_skipped")
+        return false
+      }
+      logLatency("composition_reset")
+      return true
+    }
+    if keyPressIsSettling() {
+      logLatency("key_reset_skipped")
+      return false
+    }
+    logLatency("key_reset")
+    return true
+  }
+
   private func surroundingTextForInputEvent() -> (SurroundingText, String, Bool) {
     let currentDocumentState = currentDocumentState()
-    let shouldReset = currentDocumentState != documentState
     let documentChanged = currentDocumentState.identifier != documentState?.identifier
+    let stateChanged = currentDocumentState != documentState
+    let shouldReset = resetForChangedDocument(
+      currentDocumentState, changed: stateChanged, newDocument: documentChanged)
     if documentChanged {
       cancelVerticalMovements()
       hasMarkedText = false
@@ -271,7 +339,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     } else if shouldReset {
       FCITX_INFO("Document state changed \(self.uuid)")
     }
-    if shouldReset {
+    if stateChanged {
       updateTextIsEmpty()
     }
 
@@ -362,6 +430,20 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
         // Known issue: if 2 rows are identical, changing between with caret at the same position
         // won't call reset.
         guard currentDocumentState != self.documentState else { return }
+        // A reset from here runs in the engine after any key press already handed to it. If
+        // that key began a word, the reset would take its first letter (see
+        // resetForChangedDocument). The change is left alone while a key press is settling:
+        // a later tick resets, unless that key marked text in the meantime.
+        if self.keyPressIsSettling() {
+          if self.deferredPollState != currentDocumentState {
+            self.deferredPollState = currentDocumentState
+            logLatency("poll_reset_deferred")
+          }
+          self.updateTextIsEmpty()
+          return
+        }
+        self.deferredPollState = nil
+        logLatency("poll_reset")
         FCITX_INFO("Document state changed \(self.uuid)")
         self.resetInput()
         self.updateTextIsEmpty()
@@ -675,6 +757,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   public func keyPressed(_ key: String, _ code: String, _ modifiers: UInt32 = 0) {
     let (surroundingText, documentIdentifier, shouldReset) = surroundingTextForInputEvent()
+    // After the comparison above, which asks about the key press before this one.
+    lastKeyPressUptime = DispatchTime.now().uptimeNanoseconds
     Fcitx.processKey(
       program, documentIdentifier, key, code, modifiers, surroundingText.text,
       surroundingText.cursor,
@@ -947,6 +1031,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       observeCurrentDocumentState()
       hasMarkedText = true
     }
+    markedText = preedit
+    markedCaret = caret
     textDocumentProxy.setMarkedText(preedit, selectedRange: NSRange(location: caret, length: 0))
     documentState = currentDocumentState()
     if preedit.isEmpty {

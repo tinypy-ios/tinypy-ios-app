@@ -30,6 +30,7 @@ from appium import webdriver
 from tinypy import retries
 from tinypy.latency import (
     LOG_PREDICATE,
+    format_resets,
     format_summary,
     format_touches,
     parse_ndjson,
@@ -489,6 +490,53 @@ def kill_keyboard(simulator: Simulator) -> None:
     time.sleep(0.5)
 
 
+def save_trace_if_missing(simulator: Simulator, artifacts: Path) -> None:
+    """Save the keyboard's trace at the end of a session that has not saved one.
+
+    A failed job used to leave no trace, so a lost letter could not be followed into the
+    keyboard; the jobs that never call collect_latency left none either. Nothing here may
+    fail: the test's own error must stay the one reported.
+    """
+    if (artifacts / "latency.ndjson").exists():
+        return
+    try:
+        ndjson = simctl(
+            "spawn",
+            simulator.udid,
+            "log",
+            "show",
+            "--info",
+            "--style",
+            "ndjson",
+            "--predicate",
+            LOG_PREDICATE,
+            "--last",
+            "90m",
+            timeout=120,
+        )
+        (artifacts / "latency.ndjson").write_text(ndjson + "\n", encoding="utf-8")
+        summary = summarize(parse_ndjson(ndjson))
+        (artifacts / "latency.json").write_text(
+            json.dumps(
+                {
+                    "predicate": LOG_PREDICATE,
+                    "window": "90m",
+                    "saved": "at the end of the session; record counts are not checked",
+                    **summary,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        print(format_touches(summary))
+        print(format_resets(summary))
+    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+        (artifacts / "latency-error.txt").write_text(
+            f"{type(error).__name__}: {error}"[:2000], encoding="utf-8"
+        )
+
+
 def collect_latency(
     simulator: Simulator, artifacts: Path, profile: str = "single-80-200"
 ) -> None:
@@ -530,6 +578,7 @@ def collect_latency(
         pytest.fail("Latency logs missing cold-presentation records")
     print(f"{format_summary(summary)} profile={profile}")
     print(format_touches(summary))
+    print(format_resets(summary))
 
 
 def cold_presentation_samples(
@@ -1031,6 +1080,8 @@ def session(
         finally:
             with suppress(Exception):
                 screenshot(simulator, artifacts, "last-screen")
+            with suppress(Exception):
+                save_trace_if_missing(simulator, artifacts)
             if driver is not None:
                 with suppress(Exception):
                     (artifacts / "last-source.xml").write_text(
