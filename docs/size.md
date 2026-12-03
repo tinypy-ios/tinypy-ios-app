@@ -52,6 +52,10 @@ The iPhone 12/13 mini render a 375 × 812 pt UIKit canvas into a 1080 × 2340 px
 
 The 414 × 896 pt iPhone 11 / 11 Pro Max class now uses a 270 pt portrait content height, matching the larger phone keyboard rather than the former 260 pt bucket. The 834 × 1194 pt 11-inch iPad Pro class now uses 260 / 348 pt for portrait / landscape, matching the other 11-inch Pro class rather than the former 255 / 342 pt Air bucket. The 834 × 1112 pt iPad Air (3rd generation) uses the compact 342 pt landscape height instead of 348 pt. Other historical default content heights are retained.
 
+On iOS 26 and later a phone on its side no longer uses the 198 pt bucket. Apple's Simplified Chinese Pinyin keyboard was measured in landscape on the iOS 27.0 simulators of iPhone 17e, 17 and 18 Pro Max and was identical on all three: a 204 pt content height (224 pt of grey background with the system's 20 pt below the content), 32 pt keycaps 40 pt apart, the first cap 50 pt below the top and the last one ending 2 pt above the bottom. The project uses a 46 pt strip, four 40 pt rows with the 8 pt `rowGap`, and trims 2 pt of the last row's lower margin (46 + 4 × 40 − 2 = 204). Other phone sizes use the same numbers without having been measured. A candidate with its gloss line is laid out for a 36 pt strip, so it adds nothing to this height.
+
+On those simulators the extension's `UIScreen.main.bounds` stayed portrait after the phone turned while the keyboard was showing, and the project drew its portrait layout in landscape (247 pt on iPhone 17 and 17e, 256 pt on 18 Pro Max). `getKeyboardState()` therefore takes a phone's orientation from the keyboard view's own width: wider than the screen's short side means landscape (694, 724 and 722 pt against 390, 402 and 440 pt). iPads and the first layout, before any width is known, still use the screen bounds.
+
 ### Key-label calibration
 
 Measurements use lowercase system Simplified Chinese Pinyin in a plain text field, with light appearance. iPad captures use a full-screen scene and actual device rotation. Portrait and landscape were captured for every measured screen class; every iPad class also has a floating capture.

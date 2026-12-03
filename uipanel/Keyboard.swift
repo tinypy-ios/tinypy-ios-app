@@ -101,7 +101,9 @@ struct KeyboardView: View {
   private func renderRow(
     _ row: [String: Any], _ rowIndex: Int, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat
   ) -> some View {
-    let sideInset = usesModernPhoneLayout ? modernPhoneKeySideInset : 0
+    let landscapePhone = usesModernPhoneLandscapeLayout
+    let landscapeInset = landscapePhone ? phoneLandscapeKeySideInset : 0
+    let sideInset = usesModernPhoneLayout ? modernPhoneKeySideInset : landscapeInset
     let rowWidth = width - 2 * sideInset
     guard rowWidth > 0, var keys = row["keys"] as? [[String: Any]], !keys.isEmpty else {
       return AnyView(EmptyView())
@@ -126,7 +128,9 @@ struct KeyboardView: View {
     }
     let flexSums = flexes.partialSums()
     let unit = rowWidth / flexes.reduce(0, +)
-    let hasNarrowEndKeys = usesModernPhoneLayout && (layer == "default" || layer == "shift")
+    // Apple's shift and delete keys are 1.3 letter keys wide on a phone in both orientations.
+    let letterLayer = layer == "default" || layer == "shift"
+    let hasNarrowEndKeys = (usesModernPhoneLayout || landscapePhone) && letterLayer
     return AnyView(
       ForEach(Array(keys.enumerated()), id: \.offset) { index, key in
         if let type = key["type"] as? String {
