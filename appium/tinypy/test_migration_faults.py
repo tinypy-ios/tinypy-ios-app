@@ -4,12 +4,14 @@ import json
 import os
 import plistlib
 import signal
+import subprocess
 import time
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
+from tinypy import retries
 from tinypy import test_typing as typing
 from tinypy.lifecycle_helpers import candidate_index
 from tinypy.migration_faults import (
@@ -65,7 +67,15 @@ def record(folder: Path, records: list[dict], name: str, detail: dict) -> None:
 
 
 def container_for(simulator: Simulator, identifier: str) -> Path:
-    home = Path(simctl("getenv", simulator.udid, "HOME"))
+    # `simctl getenv` once hung for its whole 60 s on a free runner (run 46996377928).
+    home = Path(
+        retries.retry_call(
+            lambda: simctl("getenv", simulator.udid, "HOME", timeout=30),
+            "simctl getenv HOME",
+            errors=(RuntimeError, subprocess.TimeoutExpired),
+            between=lambda: time.sleep(5),
+        )
+    )
     for container_root in (
         home / "Containers/Shared/AppGroup",
         home / "Containers/Data/PluginKitPlugin",

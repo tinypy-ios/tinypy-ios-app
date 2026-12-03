@@ -568,7 +568,12 @@ def open_text_host(driver: WebDriver, name: str, bundle_id: str) -> WebElement:
         message=f"{name} has no visible text field",
     )
     field.click()
-    wait(driver, 30).until(lambda _: by_id(driver, f"{KEY_PREFIX}p"))
+    # 30 s was not enough once on a free runner right after the cold-start samples: the
+    # final screenshot showed TinyPY in Messages (run 46996377928, typing 1).
+    wait(driver, 75).until(
+        lambda _: by_id(driver, f"{KEY_PREFIX}p"),
+        message=f"TinyPY did not come up in {name}",
+    )
     return field
 
 

@@ -209,6 +209,7 @@ def load_scenario(
             expect_hidden=expect_hidden,
         ),
         "simulator": SimpleNamespace(Simulator=object, simctl=None),
+        "retries": SimpleNamespace(retry_call=lambda action, *_, **__: action()),
         "lifecycle_helpers": lifecycle_helpers,
         "migration_faults": migration_faults,
     }

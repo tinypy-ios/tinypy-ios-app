@@ -106,12 +106,20 @@ jobs:
           TINYPY_E2E_RUNS: '1'
         run: python appium/tinypy/run_ci.py build/e2e/download
 
+      - name: Collect TinyPY crash reports
+        if: always()
+        run: python3 appium/tinypy/crash_reports.py collect artifacts/tinypy
+
       - name: Upload simulator evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: tinypy-e2e-${{ matrix.attempt }}
           path: artifacts/tinypy/
+
+      - name: Fail on a TinyPY crash report
+        if: always()
+        run: python3 appium/tinypy/crash_reports.py check artifacts/tinypy
 
   lifecycle:
     if: >-
@@ -191,12 +199,20 @@ jobs:
           TINYPY_E2E_TEST: test_full_access.py
         run: python appium/tinypy/run_ci.py build/e2e/download
 
+      - name: Collect TinyPY crash reports
+        if: always()
+        run: python3 appium/tinypy/crash_reports.py collect artifacts/tinypy
+
       - name: Upload lifecycle evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: tinypy-lifecycle
           path: artifacts/tinypy/
+
+      - name: Fail on a TinyPY crash report
+        if: always()
+        run: python3 appium/tinypy/crash_reports.py check artifacts/tinypy
 
   migration:
     if: >-
@@ -286,12 +302,20 @@ jobs:
           TINYPY_MIGRATION_PART: ${{ matrix.part }}
         run: python appium/tinypy/run_ci.py build/e2e/download
 
+      - name: Collect TinyPY crash reports
+        if: always()
+        run: python3 appium/tinypy/crash_reports.py collect artifacts/tinypy
+
       - name: Upload migration evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: tinypy-migration-${{ matrix.part }}
           path: artifacts/tinypy/
+
+      - name: Fail on a TinyPY crash report
+        if: always()
+        run: python3 appium/tinypy/crash_reports.py check artifacts/tinypy
 
   screens:
     if: >-
@@ -379,12 +403,20 @@ jobs:
         if: always()
         run: python appium/tinypy/compose_sheets.py --root artifacts/tinypy --output artifacts/tinypy/sheets
 
+      - name: Collect TinyPY crash reports
+        if: always()
+        run: python3 appium/tinypy/crash_reports.py collect artifacts/tinypy
+
       - name: Upload screen evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: tinypy-screens-${{ matrix.role }}
           path: artifacts/tinypy/
+
+      - name: Fail on a TinyPY crash report
+        if: always()
+        run: python3 appium/tinypy/crash_reports.py check artifacts/tinypy
 
   screens-overview:
     needs: screens

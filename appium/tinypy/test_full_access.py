@@ -200,7 +200,19 @@ def home_access_state(
     with suppress(TimeoutException):
         return {"path": "already-known", **typing.wait(driver, 4).until(read_state)}
     typing.element(driver, CHECK_ACCESS_ID, seconds=15).click()
-    typing.element(driver, CANCEL_CHECK_ID, seconds=15)
+    # On a slow runner the click itself took 16 s to return (run 46996377928): the sheet
+    # had opened, TinyPY had answered and the sheet had closed again, with the home
+    # screen already showing the right state. That is the result this check is after.
+    opened = typing.wait(driver, 15).until(
+        lambda _: (
+            "sheet"
+            if typing.by_id(driver, CANCEL_CHECK_ID)
+            else ("answered" if read_state(None) else False)
+        ),
+        message="The Full Access check sheet did not open and the state stayed unknown",
+    )
+    if opened == "answered":
+        return {"path": "check-sheet-closed-during-click", **read_state(None)}
     typing.dump_step(driver, f"lifecycle-check-{expected}")
     sheet_closed = lambda: not typing.by_id(driver, CANCEL_CHECK_ID)
     if not typing.select_tinypy(driver, done=sheet_closed):

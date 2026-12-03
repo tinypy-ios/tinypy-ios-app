@@ -123,6 +123,11 @@ class ScreenRun:
     def tap(self, identifier: str) -> None:
         typing.tap(typing.element(self.driver, identifier))
 
+    def keyboard_process(self) -> int | None:
+        with suppress(AssertionError, OSError, subprocess.SubprocessError):
+            return self.simulator.keyboard_pid()
+        return None
+
     def tap_language(self) -> None:
         hold, gap, _ = self.profile
         point = typing.center(typing.element(self.driver, LANG))
@@ -522,7 +527,25 @@ class ScreenRun:
             self.legends("中", "拼")
             self.tap_language()
             self.legends("英", "EN")
+            before = self.keyboard_process()
             self.open_tiny()
+            after = self.keyboard_process()
+            if after != before:
+                # English mode lives in the keyboard process. When the editor was
+                # reopened, iOS once showed its own keyboard first and TinyPY came back
+                # as a new process, in Chinese (run 46996377928, smallest). That is a
+                # fresh start, not a lost mode: record it and switch again. A crash
+                # would show in crashes.json, which fails the job.
+                retries.record_retry(
+                    "keep English mode over a reopened editor",
+                    1,
+                    2,
+                    "the keyboard process was replaced",
+                    before=before,
+                    after=after,
+                )
+                self.legends("中", "拼")
+                self.tap_language()
             self.legends("英", "EN")
             self.type_pinyin("ping")
             typing.expect_commit(driver, "ping")
