@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
 SUBSYSTEM = "app.tinypy.ios.Rime"
 CATEGORY = "latency"
@@ -51,6 +52,19 @@ class Event:
     timestamp_ns: int
     pid: int = 0
     touch: Touch | None = None
+    # When the record was logged, in seconds since the epoch; None if the log gave no time.
+    logged_at: float | None = None
+
+
+def _logged_at(record: dict) -> float | None:
+    # `log show --style ndjson` writes "2026-12-03 11:56:38.151744+0000".
+    try:
+        stamp = datetime.strptime(
+            str(record.get("timestamp")), "%Y-%m-%d %H:%M:%S.%f%z"
+        )
+    except ValueError:
+        return None
+    return stamp.timestamp()
 
 
 def _touch(message: str) -> Touch | None:
@@ -81,7 +95,11 @@ def parse_ndjson(lines: str) -> list[Event]:
             pid = record.get("processID") or 0
             kind = event.group(1)
             touch = _touch(message) if kind == TOUCH_EVENT else None
-            events.append(Event(kind, int(timestamp.group(1)), int(pid), touch))
+            events.append(
+                Event(
+                    kind, int(timestamp.group(1)), int(pid), touch, _logged_at(record)
+                )
+            )
     return sorted(events, key=lambda item: item.timestamp_ns)
 
 
@@ -129,6 +147,30 @@ def summarize_touches(events: list[Event]) -> dict:
             "p95_ms": _percentile(delays, 0.95) if delays else None,
             "max_ms": round(max(delays), 3) if delays else None,
         },
+    }
+
+
+def touches_between(events: list[Event], start: float, end: float) -> dict:
+    """The finished touches logged from `start` to `end` (seconds since the epoch).
+
+    For one typing request: how many touches the keyboard saw for the taps asked for, and
+    how long each lasted. Records without a log time are left out.
+    """
+    touches = [
+        event.touch
+        for event in events
+        if event.kind == TOUCH_EVENT
+        and event.touch is not None
+        and event.logged_at is not None
+        and start <= event.logged_at <= end
+    ]
+    outcomes: dict[str, int] = {}
+    for touch in touches:
+        outcomes[touch.outcome] = outcomes.get(touch.outcome, 0) + 1
+    return {
+        "count": len(touches),
+        "event_ms": [touch.event_ms for touch in touches],
+        "outcomes": outcomes,
     }
 
 
