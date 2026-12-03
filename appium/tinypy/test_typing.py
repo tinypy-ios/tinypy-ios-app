@@ -730,7 +730,8 @@ def advance_candidate_page(driver: WebDriver) -> bool:
     assert availability == "more", f"Unknown candidate page state: {availability!r}"
     previous = [item.get_attribute("label") for item in candidates(driver)]
     tap(next_page)
-    wait(driver, 5).until(
+    # Reading the labels once can take 20 s on a slow runner, so 5 s allowed a single look.
+    wait(driver, 30).until(
         lambda _: (
             [item.get_attribute("label") for item in candidates(driver)] != previous
         ),

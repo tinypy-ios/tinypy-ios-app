@@ -50,6 +50,13 @@ private func candidatePageRows(
   return (first, up, down)
 }
 
+// Rows and candidates live in one scroll view, and every candidate carries the revision
+// number as its id. A bare row number equals that revision now and then (an Int and a UInt64
+// of the same value are the same id), and the scroll then has two targets.
+private func candidateRowID(_ row: Int) -> String {
+  "row-\(row)"
+}
+
 private func preeditWithCaret(_ preedit: String, _ caret: Int) -> String {
   if preedit.isEmpty {
     return ""
@@ -177,7 +184,7 @@ struct CandidateBarView: View {
                       }
                     }
                     .padding(.bottom, paddingBottom)
-                    .id(row)
+                    .id(candidateRowID(row))
                     .onAppear {
                       if isBulk && !scrollEnd && row == max(rowItemCount.count - 5, 0) {
                         loadMoreCandidates(candidates.count, candidateCountInScreen)
@@ -196,7 +203,7 @@ struct CandidateBarView: View {
                 .coordinateSpace(name: CandidateCoordinateSpace.grid)
                 .scrollIndicators(.hidden)  // Hide scroll bar as native keyboard.
                 .onChange(of: batch) { _ in
-                  proxy.scrollTo(0, anchor: .top)
+                  proxy.scrollTo(candidateRowID(0), anchor: .top)
                 }
                 .onPreferenceChange(CandidateViewport.self) { frames in
                   gridContent = frames.content ?? .zero
@@ -319,7 +326,7 @@ struct CandidateBarView: View {
                   onTap: {
                     if isBulk {
                       if let row = pageRows.up {
-                        withAnimation { proxy.scrollTo(row, anchor: .top) }
+                        withAnimation { proxy.scrollTo(candidateRowID(row), anchor: .top) }
                       }
                     } else {
                       page(inputContext, false)
@@ -344,7 +351,7 @@ struct CandidateBarView: View {
                   onTap: {
                     if isBulk {
                       if let row = pageRows.down {
-                        withAnimation { proxy.scrollTo(row, anchor: .top) }
+                        withAnimation { proxy.scrollTo(candidateRowID(row), anchor: .top) }
                       } else if !scrollEnd {
                         loadMoreCandidates(candidates.count, candidateCountInScreen)
                       }

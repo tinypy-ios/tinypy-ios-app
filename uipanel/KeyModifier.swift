@@ -111,6 +111,13 @@ struct KeyModifier: ViewModifier {
     if processedByAnotherKeyPress() {
       return
     }
+    // A key with nothing to do on a long press keeps its tap: a slow press of the candidate
+    // page arrows did nothing at all, and so did a short tap whenever the main thread was busy
+    // for 0.3 s (lifecycle job of e2e 47019766083, twice). The space bar stays as it was: a
+    // held space that never slides types nothing.
+    if longPressItems.isEmpty && action.onLongPress == nil && action.onSlide == nil {
+      return
+    }
     if isPressed && !didTriggerLongPress && !didMoveFarEnough && !slideActivated {
       cancelOrderedKeyPress()
       didTriggerLongPress = true
