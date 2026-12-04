@@ -8,7 +8,12 @@ TinyPY is a standalone Simplified Chinese Pinyin keyboard. It brings TinyPY’s 
 
 **Install (beta):** Install Apple’s TestFlight from the App Store, then open the [TinyPY public test link](https://testflight.apple.com/join/Js2aVv2V) on the iPhone and tap Accept, then Install. No device registration or Developer Mode is needed. Add **TinyPY 拼音** in Settings → General → Keyboard → Keyboards. Full Access lets the keyboard share its dictionary, deletion records, and settings with the app; typing works without it.
 
-This beta has only been run on iOS simulators so far. For iOS issues, tell the person who sent the link what happened and include the version and commit shown in **关于 TinyPY**.
+This beta, 2.1.4 (3006), has only been run on iOS 27 simulators; nobody has used it on a real iPhone yet. **关于 TinyPY** shows commit `563353f`.
+
+- Changed since build 2601: letters lost or swapped in fast typing. On the iOS 27 simulator the keys of 2601 received a touch about 0.09 s after the system did. On iOS 18 and later the keys now take their touch from a UIKit recognizer, and the key preview bubble no longer takes the next tap. The same scripted fast taps (14–15 a second) now type 20 of 20 words in each of two runs. iOS 16.3–17 keeps the old gesture and was not tested.
+- Still open: the keyboard can crash as it appears (tap the text field again, or hold the globe key and pick TinyPY); in one test run a tap on 删除 closed the menu without deleting the word (long-press again); VoiceOver, iPad, and updating from 1801 or 2601 are untried.
+
+For iOS issues, tell the person who sent the link what happened and include the device, the iOS version, and the version and commit shown in **关于 TinyPY**. The full notes are in [中文](README.zh-CN.md).
 
 ## Build for simulator
 This project is NOT managed by Xcode, but Xcode 27.1 is needed for iOS SDK.
