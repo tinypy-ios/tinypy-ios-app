@@ -176,7 +176,13 @@ def test_a_late_tap_types_the_key_instead_of_the_long_press_cell() -> None:
 def test_the_touch_state_is_reset_for_the_next_touch() -> None:
     modifier = MODIFIER.read_text(encoding="utf-8")
     finish = swift_function(modifier, "  private func finishTouch(")
-    reset = finish[finish.index("defer {") : finish.index("if !isTouchAccepted {")]
+    # Round 15: the reset is a function of its own, shared with a cancelled touch. A release
+    # still runs it on every way out, after the outcome was read.
+    assert (
+        "defer {\n      resetTouch()\n    }\n"
+        in (finish[: finish.index("if !isTouchAccepted {")])
+    )
+    reset = swift_function(modifier, "  private func resetTouch(")
 
     for name in ("touchDownEventTime", "lastTouchEventTime", "timerFiredDuringTouch"):
         assert f"@State private var {name}" in modifier, name

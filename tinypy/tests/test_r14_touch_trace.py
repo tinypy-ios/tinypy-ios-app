@@ -325,7 +325,11 @@ def test_a_start_a_restart_and_an_orphan_release_are_traced() -> None:
     restart = swift_function(modifier, "  private func traceRestartWhilePressed(")
     finish = swift_function(modifier, "  private func finishTouch(")
 
-    assert set(re.findall(r'"(key_touch_\w+)"', modifier)) == set(NEW_KINDS[1:])
+    # Round 15 adds the record of a touch the system cancelled.
+    assert set(re.findall(r'"(key_touch_\w+)"', modifier)) == {
+        *NEW_KINDS[1:],
+        "key_touch_cancelled",
+    }
     # Only a start that is accepted as one, and before a disabled key refuses the touch.
     assert (
         start.index("if isTouchStarted {\n      return\n    }")
@@ -353,8 +357,10 @@ def test_a_start_a_restart_and_an_orphan_release_are_traced() -> None:
         "              onTouchMove(value.location)\n"
     ) in modifier
     assert "@State private var didLogTouchRestart = false" in modifier
-    assert (
-        "didLogTouchRestart = false\n" in finish[: finish.index("if !isTouchAccepted")]
+    # Round 15: the reset every release runs is a function of its own.
+    assert "resetTouch()\n" in finish[: finish.index("if !isTouchAccepted")]
+    assert "didLogTouchRestart = false\n" in swift_function(
+        modifier, "  private func resetTouch("
     )
 
 

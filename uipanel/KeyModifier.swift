@@ -344,23 +344,7 @@ struct KeyModifier: ViewModifier {
   private func finishTouch(_ location: CGPoint, _ eventTime: Date) -> String {
     clearBubble()
     defer {
-      cancelOrderedKeyPress()
-      if isTouchAccepted {
-        action.onRelease?()
-      }
-      isTouchAccepted = false
-      isTouchStarted = false
-      isPressed = false
-      startLocation = nil
-      lastLocation = nil
-      didTriggerLongPress = false
-      didMoveFarEnough = false
-      slideActivated = false
-      bubbleHighlight = 0
-      touchDownEventTime = nil
-      lastTouchEventTime = nil
-      timerFiredDuringTouch = false
-      didLogTouchRestart = false
+      resetTouch()
     }
 
     if !isTouchAccepted {
@@ -420,11 +404,91 @@ struct KeyModifier: ViewModifier {
     return action.onLongPress != nil ? "hold" : "none"
   }
 
+  // Leaves the key ready for its next touch: nothing of this one stays queued or pressed.
+  private func resetTouch() {
+    cancelOrderedKeyPress()
+    if isTouchAccepted {
+      action.onRelease?()
+    }
+    isTouchAccepted = false
+    isTouchStarted = false
+    isPressed = false
+    startLocation = nil
+    lastLocation = nil
+    didTriggerLongPress = false
+    didMoveFarEnough = false
+    slideActivated = false
+    bubbleHighlight = 0
+    touchDownEventTime = nil
+    lastTouchEventTime = nil
+    timerFiredDuringTouch = false
+    didLogTouchRestart = false
+  }
+
+  // The system took the touch away (a system gesture, the keyboard going away). The key goes
+  // back to rest and types nothing. onRelease still runs for an accepted touch: it stops a
+  // repeating backspace and ends Shift's press.
+  private func onTouchCancel(_ eventTime: Date) {
+    traceTouch("key_touch_cancelled", DispatchTime.now().uptimeNanoseconds, eventTime)
+    clearBubble()
+    resetTouch()
+  }
+
+  // On iOS 18 and later the key takes its touch from UIKit: DragGesture reports the touch-down
+  // late on iOS 27 (93 ms at the median of our trace), which swapped or dropped fast taps.
+  // Earlier systems cannot host a gesture recognizer here and keep DragGesture.
+  @ViewBuilder
+  private func touchGesture<Target: View>(on target: Target) -> some View {
+    if #available(iOS 18.0, *) {
+      target.gesture(
+        KeyTouchGesture(
+          onStart: { location, eventTime in
+            if isTouchStarted {
+              // The key's last touch never ended here. onTouchStart refuses the new one.
+              let now = DispatchTime.now().uptimeNanoseconds
+              traceTouch("key_touch_restart_while_pressed", now, eventTime)
+            }
+            onTouchStart(location, eventTime)
+          },
+          onMove: { location, eventTime in
+            // As with DragGesture: a key that refused the touch is not moved.
+            if isPressed {
+              lastTouchEventTime = eventTime
+              onTouchMove(location)
+            }
+          },
+          onEnd: { location, eventTime in
+            onTouchEnd(location, eventTime)
+          },
+          onCancel: { eventTime in
+            onTouchCancel(eventTime)
+          }
+        )
+      )
+    } else {
+      target.gesture(
+        DragGesture(minimumDistance: 0)
+          .onChanged { value in
+            if !isPressed {
+              onTouchStart(value.startLocation, value.time)
+            } else {
+              traceRestartWhilePressed(value)
+              lastTouchEventTime = value.time
+              onTouchMove(value.location)
+            }
+          }
+          .onEnded { value in
+            onTouchEnd(value.location, value.time)
+          }
+      )
+    }
+  }
+
   func body(content: Content) -> some View {
     // Landscape phones keep the portrait keycap style: iOS 26 keys have no drop shadow.
     let flatKeycaps = modernPhoneKeycaps || modernPhoneKeycapStyle
     let cornerRadius = radius ?? (flatKeycaps ? modernPhoneCornerRadius() : keyCornerRadius)
-    return VStack {
+    let key = VStack {
       if isPressed, let pressedView = pressedView {
         AnyView(pressedView)
       } else {
@@ -448,21 +512,7 @@ struct KeyModifier: ViewModifier {
         )
       }
       .frame(width: width, height: height)
-      .gesture(
-        DragGesture(minimumDistance: 0)
-          .onChanged { value in
-            if !isPressed {
-              onTouchStart(value.startLocation, value.time)
-            } else {
-              traceRestartWhilePressed(value)
-              lastTouchEventTime = value.time
-              onTouchMove(value.location)
-            }
-          }
-          .onEnded { value in
-            onTouchEnd(value.location, value.time)
-          }
-      ).position(x: x + width / 2, y: y + height / 2)
+    return touchGesture(on: key).position(x: x + width / 2, y: y + height / 2)
   }
 }
 
