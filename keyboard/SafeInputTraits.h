@@ -26,8 +26,22 @@ typedef struct TinyPYInputTraits {
 // Main thread only, like every use of the proxy.
 TinyPYInputTraits TinyPYSafeInputTraits(id<UITextDocumentProxy> proxy);
 
-// What the last failed TinyPYSafeInputTraits caught, for the log.
+// What the last failed read in this file caught, for the log.
 const char *TinyPYInputTraitsFailure(void);
+
+// The host's document identifier (a UUID string) and the text around the
+// caret, read the same way. nil: UIKit threw, or it had nothing to give
+// (documentIdentifier can be nil while the host switches fields, whatever the
+// header promises). In the crash report of 2026-12-04 (iOS 27 simulator)
+// documentIdentifier threw in viewWillAppear of a keyboard process 18 seconds
+// old.
+NSString *_Nullable TinyPYSafeDocumentIdentifier(id<UITextDocumentProxy> proxy);
+NSString *_Nullable TinyPYSafeTextBefore(id<UITextDocumentProxy> proxy);
+NSString *_Nullable TinyPYSafeTextSelected(id<UITextDocumentProxy> proxy);
+NSString *_Nullable TinyPYSafeTextAfter(id<UITextDocumentProxy> proxy);
+
+// How many of those four reads have thrown since the process started.
+unsigned long TinyPYProxyReadFailures(void);
 
 #ifdef __cplusplus
 }

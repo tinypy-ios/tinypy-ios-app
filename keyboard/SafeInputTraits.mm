@@ -47,3 +47,57 @@ TinyPYInputTraits TinyPYSafeInputTraits(id<UITextDocumentProxy> proxy) {
 }
 
 const char *TinyPYInputTraitsFailure(void) { return lastFailure; }
+
+static unsigned long proxyReadFailures = 0;
+
+// Runs one read of the proxy and turns an exception into nil. The limits
+// written above TinyPYSafeInputTraits hold here too.
+static NSString *guardedRead(const char *what, NSString * (^read)(void)) {
+    @try {
+        return read();
+    } @catch (NSException *exception) {
+        snprintf(lastFailure, sizeof(lastFailure), "%s: %s: %s", what,
+                 utf8(exception.name), utf8(exception.reason));
+    } @catch (...) {
+        snprintf(lastFailure, sizeof(lastFailure),
+                 "%s: an exception that is not an NSException", what);
+    }
+    proxyReadFailures += 1;
+    return nil;
+}
+
+NSString *TinyPYSafeDocumentIdentifier(id<UITextDocumentProxy> proxy) {
+    return guardedRead("documentIdentifier", ^NSString * {
+      if (![proxy respondsToSelector:@selector(documentIdentifier)]) {
+          return nil;
+      }
+      NSUUID *identifier = [proxy documentIdentifier];
+      if (![identifier isKindOfClass:[NSUUID class]]) {
+          return nil;
+      }
+      return [identifier UUIDString];
+    });
+}
+
+NSString *TinyPYSafeTextBefore(id<UITextDocumentProxy> proxy) {
+    return guardedRead("documentContextBeforeInput", ^NSString * {
+      return [proxy documentContextBeforeInput];
+    });
+}
+
+NSString *TinyPYSafeTextSelected(id<UITextDocumentProxy> proxy) {
+    return guardedRead("selectedText", ^NSString * {
+      if (![proxy respondsToSelector:@selector(selectedText)]) {
+          return nil;
+      }
+      return [proxy selectedText];
+    });
+}
+
+NSString *TinyPYSafeTextAfter(id<UITextDocumentProxy> proxy) {
+    return guardedRead("documentContextAfterInput", ^NSString * {
+      return [proxy documentContextAfterInput];
+    });
+}
+
+unsigned long TinyPYProxyReadFailures(void) { return proxyReadFailures; }

@@ -225,7 +225,7 @@ def test_the_rest_of_view_will_appear_keeps_its_order() -> None:
         "vm.showPrivateRimeDataNotice = true",
         "startClipboardMonitoring()",
         "startDocumentPolling()",
-        "answerFullAccessProbe(textDocumentProxy.documentContextBeforeInput)",
+        "answerFullAccessProbe(hostTextBefore())",
     ]
     positions = [code.index(step) for step in steps]
     assert positions == sorted(positions)

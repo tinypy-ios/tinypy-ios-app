@@ -82,6 +82,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private var inputTraitsState: InputTraitsState?
   // True from a failed read of the input traits until a read succeeds.
   private var inputTraitsReadFailed = false
+  private static var proxyReadFailuresLogged: UInt = 0
   private var documentPollingTimer: Timer?
   private var pasteboardPollingTimer: Timer?
   private let undoRedoManager = UndoRedoManager()
@@ -187,23 +188,43 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     acceptsFcitxCommands && self.program == program
   }
 
-  // UIKit may temporarily return nil while switching between text inputs, even though Swift
-  // imports documentIdentifier as a non-optional UUID. Read it through Objective-C to avoid a
-  // trap in UUID._unconditionallyBridgeFromObjectiveC during that transition.
-  private func currentDocumentIdentifier() -> String {
-    let selector = NSSelectorFromString("documentIdentifier")
-    guard
-      let proxy = textDocumentProxy as? NSObject,
-      proxy.responds(to: selector),
-      let identifier = proxy.perform(selector)?.takeUnretainedValue() as? NSUUID
-    else {
-      return ""
+  // Every read of the host's field goes through SafeInputTraits.mm, behind @try. UIKit can
+  // throw an Objective-C exception from one while a keyboard process is young, and Swift traps
+  // on it: in the crash report of 2026-12-04 (iOS 27 simulator) documentIdentifier threw in
+  // viewWillAppear. A read that threw gives nil, like a host with nothing to give.
+  private func hostRead(_ value: String?) -> String? {
+    let failures = TinyPYProxyReadFailures()
+    if failures != Self.proxyReadFailuresLogged {
+      Self.proxyReadFailuresLogged = failures
+      if failures <= 3 || failures % 100 == 0 {
+        let failure = String(cString: TinyPYInputTraitsFailure())
+        FCITX_INFO("Host field unreadable \(self.uuid) (\(failures)): \(failure)")
+        logLatency("host_read_failed")
+      }
     }
-    return identifier.uuidString
+    return value
+  }
+
+  private func hostTextBefore() -> String? {
+    hostRead(TinyPYSafeTextBefore(textDocumentProxy))
+  }
+
+  private func hostTextSelected() -> String? {
+    hostRead(TinyPYSafeTextSelected(textDocumentProxy))
+  }
+
+  private func hostTextAfter() -> String? {
+    hostRead(TinyPYSafeTextAfter(textDocumentProxy))
+  }
+
+  // UIKit may also return nil here while the host switches between text inputs, even though
+  // Swift imports documentIdentifier as a non-optional UUID. "" stands for both.
+  private func currentDocumentIdentifier() -> String {
+    hostRead(TinyPYSafeDocumentIdentifier(textDocumentProxy)) ?? ""
   }
 
   private func isStartOfNonFirstLine() -> Bool {
-    textDocumentProxy.documentContextBeforeInput?.last?.isNewline ?? false
+    hostTextBefore()?.last?.isNewline ?? false
   }
 
   private func cancelVerticalMovements() {
@@ -236,9 +257,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private func currentDocumentState() -> UndoRedoDocumentState {
     UndoRedoDocumentState(
       identifier: currentDocumentIdentifier(),
-      contextBeforeInput: textDocumentProxy.documentContextBeforeInput,
-      selectedText: textDocumentProxy.selectedText,
-      contextAfterInput: textDocumentProxy.documentContextAfterInput)
+      contextBeforeInput: hostTextBefore(),
+      selectedText: hostTextSelected(),
+      contextAfterInput: hostTextAfter())
   }
 
   private func updateUndoRedoAvailability() {
@@ -467,9 +488,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   private func updateTextIsEmpty() {
     let text =
-      (textDocumentProxy.documentContextBeforeInput ?? "")
-      + (textDocumentProxy.selectedText ?? "")
-      + (textDocumentProxy.documentContextAfterInput ?? "")
+      (hostTextBefore() ?? "")
+      + (hostTextSelected() ?? "")
+      + (hostTextAfter() ?? "")
     vm.setTextIsEmpty(text.isEmpty)
   }
 
@@ -655,7 +676,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       }
     }
     if !appGroupAvailable,
-      let textBefore = textDocumentProxy.documentContextBeforeInput,
+      let textBefore = hostTextBefore(),
       textBefore.hasPrefix(syncConfigMagicText)
     {
       // In sync config context.
@@ -699,7 +720,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       startClipboardMonitoring()
     }
     startDocumentPolling()
-    answerFullAccessProbe(textDocumentProxy.documentContextBeforeInput)
+    answerFullAccessProbe(hostTextBefore())
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -744,7 +765,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   override func textDidChange(_ textInput: UITextInput?) {
     if hostingController != nil,
-      answerFullAccessProbe(textDocumentProxy.documentContextBeforeInput)
+      answerFullAccessProbe(hostTextBefore())
     {
       return
     }
@@ -782,8 +803,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       isArrowDownMovementInProgress = true
       arrowDownGeneration &+= 1
       let generation = arrowDownGeneration
-      let contextAfterInput = textDocumentProxy.documentContextAfterInput ?? ""
-      let offset = lastLine(textDocumentProxy.documentContextBeforeInput ?? "").count
+      let contextAfterInput = hostTextAfter() ?? ""
+      let offset = lastLine(hostTextBefore() ?? "").count
       let step = firstLine(contextAfterInput).utf16.count
       textDocumentProxy.adjustTextPosition(byCharacterOffset: step)
       // No delay is needed for subsequent adjustTextPosition.
@@ -800,7 +821,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
             self.isArrowDownMovementInProgress = false
             return
           }
-          let textAfter = self.textDocumentProxy.documentContextAfterInput ?? ""
+          let textAfter = self.hostTextAfter() ?? ""
           let column = min(offset, firstLine(textAfter).count)
           self.textDocumentProxy.adjustTextPosition(
             byCharacterOffset: textAfter.prefix(column).utf16.count)
@@ -810,7 +831,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
         }
       }
     case "ArrowLeft":
-      let textBefore = textDocumentProxy.documentContextBeforeInput ?? ""
+      let textBefore = hostTextBefore() ?? ""
       let changesLine = isStartOfNonFirstLine()
       textDocumentProxy.adjustTextPosition(
         byCharacterOffset: -max(1, textBefore.suffix(1).utf16.count))
@@ -818,7 +839,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
         resetUndoRedoForCurrentDocument()
       }
     case "ArrowRight":
-      let textAfter = textDocumentProxy.documentContextAfterInput ?? ""
+      let textAfter = hostTextAfter() ?? ""
       textDocumentProxy.adjustTextPosition(
         byCharacterOffset: max(1, textAfter.prefix(1).utf16.count))
       scheduleForCurrentDocument(after: 0.1) {
@@ -834,7 +855,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       isArrowUpMovementInProgress = true
       arrowUpGeneration &+= 1
       let generation = arrowUpGeneration
-      let contextBeforeInput = textDocumentProxy.documentContextBeforeInput ?? ""
+      let contextBeforeInput = hostTextBefore() ?? ""
       let textBefore = lastLine(contextBeforeInput)
       let offset = textBefore.count
       textDocumentProxy.adjustTextPosition(byCharacterOffset: -textBefore.utf16.count)
@@ -850,7 +871,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
         // Must have a delay, otherwise previousLineLength may always be 0.
         self.scheduleForCurrentDocument(after: 0.1) {
           guard self.arrowUpGeneration == generation else { return }
-          let textBefore = lastLine(self.textDocumentProxy.documentContextBeforeInput ?? "")
+          let textBefore = lastLine(self.hostTextBefore() ?? "")
           if textBefore.count > offset {
             self.textDocumentProxy.adjustTextPosition(
               byCharacterOffset:
@@ -867,12 +888,12 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       observeCurrentDocumentState()
       updateTextIsEmpty()
     case "End":
-      let textAfter = textDocumentProxy.documentContextAfterInput ?? ""
+      let textAfter = hostTextAfter() ?? ""
       textDocumentProxy.adjustTextPosition(byCharacterOffset: firstLine(textAfter).utf16.count)
     case "Enter":
       commitString("\n")  // \r doesn't work in Safari address bar.
     case "Home":
-      let textBefore = textDocumentProxy.documentContextBeforeInput ?? ""
+      let textBefore = hostTextBefore() ?? ""
       textDocumentProxy.adjustTextPosition(byCharacterOffset: -lastLine(textBefore).utf16.count)
     default:
       if !key.isEmpty {
@@ -903,9 +924,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       availableMemory: UInt64(os_proc_available_memory()),
       currentDocumentIdentifier: documentIdentifier.isEmpty ? nil : documentIdentifier,
       keyboardType: keyboardTypeDescription(knownKeyboardType(readInputTraits())),
-      documentContextBeforeInput: textDocumentProxy.documentContextBeforeInput,
-      selectedText: textDocumentProxy.selectedText,
-      documentContextAfterInput: textDocumentProxy.documentContextAfterInput)
+      documentContextBeforeInput: hostTextBefore(),
+      selectedText: hostTextSelected(),
+      documentContextAfterInput: hostTextAfter())
   }
 
   private func currentMemoryFootprint() -> UInt64? {
@@ -1088,7 +1109,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func cut() {
-    if let text = textDocumentProxy.selectedText {
+    if let text = hostTextSelected() {
       observeCurrentDocumentState()
       writeToClipboard(text)
       textDocumentProxy.deleteBackward()
@@ -1098,7 +1119,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func copy() {
-    if let text = textDocumentProxy.selectedText {
+    if let text = hostTextSelected() {
       writeToClipboard(text)
     }
   }
@@ -1218,7 +1239,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
         observeCurrentDocumentState()
         isSlidingBackspace = true
       }
-      let textBefore = textDocumentProxy.documentContextBeforeInput ?? ""
+      let textBefore = hostTextBefore() ?? ""
       let newRemoval = String(textBefore.suffix(-step))
       removedBySlide = newRemoval + removedBySlide
       for _ in 0..<newRemoval.count {
