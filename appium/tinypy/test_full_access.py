@@ -19,7 +19,7 @@ from tinypy.lifecycle_helpers import (
     candidate_index,
     candidate_snapshot,
 )
-from tinypy.simulator import Simulator
+from tinypy.simulator import Simulator, simctl
 
 artifacts = typing.artifacts
 session = typing.session
@@ -53,12 +53,21 @@ GLOSS_TEXT_ID = "TinyPYUserGloss-Gloss"
 GLOSS_SAVE_ID = "TinyPYUserGloss-Save"
 GLOSS_DELETE_ID = "TinyPYUserGloss-Delete"
 GLOSS_ROW_PREFIX = "TinyPYUserGloss-Row-"
+GLOSS_IMPORT_INBOX_ID = "TinyPYGlossImportInbox"
+GLOSS_IMPORT_FILE_ID = "TinyPYGlossImportFile"
+GLOSS_IMPORT_RESULT_ID = "TinyPYGlossImportResult"
+GLOSS_READING_ID = "TinyPYGlossReading"
 LANG_KEY = f"{typing.KEY_PREFIX}Lang"
 SPACE_KEY = f"{typing.KEY_PREFIX}Space"
 ASCII_MODE_LABEL = chr(0x82F1)
 CHINESE_MODE_LABEL = chr(0x4E2D)
 MY_APPLE = "my apple"
 BUILTIN_APPLE_GLOSS = "n. apple"
+IMPORT_GLOSSES = (
+    (typing.APPLE, "*", "farm apple"),
+    ("重庆", "CHONG QING", "river city"),
+    ("hello", None, "问候"),
+)
 
 
 def save_lifecycle(folder: Path, records: list[dict]) -> None:
@@ -605,6 +614,75 @@ def delete_user_gloss(driver: WebDriver, simulator: Simulator, folder: Path) -> 
     return {"word": typing.APPLE, "deleted": True}
 
 
+def import_inbox_glosses(driver: WebDriver, simulator: Simulator, folder: Path) -> dict:
+    # simctl resolves the app's data container directly. The migration helper has to
+    # scan metadata for the App Group and extension, which simctl cannot resolve.
+    app_data = Path(
+        simctl("get_app_container", simulator.udid, simulator.bundle_id, "data")
+    )
+    documents = app_data / "Documents"
+    documents.mkdir(exist_ok=True)
+    inbox = documents / "user_english_gloss.tsv"
+    archive = documents / "user_english_gloss.imported.tsv"
+    lines = [
+        f"{word}\t{reading}\t{gloss}" if reading else f"en\t{word}\t{gloss}"
+        for word, reading, gloss in IMPORT_GLOSSES
+    ]
+    data = ("\n".join(lines) + "\n").encode("utf-8")
+    inbox.write_bytes(data)
+
+    open_user_gloss(driver)
+    assert typing.element(driver, GLOSS_IMPORT_FILE_ID).is_enabled(), (
+        "File import is disabled"
+    )
+    inbox_row = typing.element(driver, GLOSS_IMPORT_INBOX_ID)
+    assert "发现 user_english_gloss.tsv（3 条）" in (
+        inbox_row.get_attribute("label") or ""
+    ), "The inbox row did not show 3 glosses"
+    inbox_row.click()
+    result = typing.element(driver, GLOSS_IMPORT_RESULT_ID).get_attribute("label")
+    assert result == "导入 3 条，替换 0 条，跳过 0 行", (
+        "The import result counts were wrong"
+    )
+    assert not inbox.exists() and archive.is_file(), (
+        "The imported inbox file was not renamed"
+    )
+    assert archive.read_bytes() == data, "The archived TSV differs from the inbox file"
+    typing.wait(driver).until(
+        lambda _: not typing.by_id(driver, GLOSS_IMPORT_INBOX_ID),
+        message="The imported file was offered again",
+    )
+    archive.unlink()
+    for word, _, gloss in IMPORT_GLOSSES:
+        row = typing.element(driver, f"{GLOSS_ROW_PREFIX}{word}")
+        assert gloss in (row.get_attribute("label") or ""), (
+            f"Missing imported gloss for {word}"
+        )
+    typing.screenshot(simulator, folder, "11a-user-gloss-import")
+    return {"result": result, "words": [word for word, _, _ in IMPORT_GLOSSES]}
+
+
+def delete_imported_glosses(driver: WebDriver, simulator: Simulator) -> dict:
+    home_screen(driver, simulator)
+    open_user_gloss(driver)
+    for word, reading, _ in IMPORT_GLOSSES:
+        row_id = f"{GLOSS_ROW_PREFIX}{word}"
+        typing.element(driver, row_id).click()
+        if reading and reading != "*":
+            assert field_value(driver, GLOSS_READING_ID) == reading.lower(), (
+                f"The editor did not show the imported reading for {word}"
+            )
+        typing.element(driver, GLOSS_DELETE_ID).click()
+        typing.wait(driver).until(
+            lambda _, row_id=row_id: (
+                bool(typing.by_id(driver, GLOSS_ADD_ID))
+                and not typing.by_id(driver, row_id)
+            ),
+            message=f"{word} is still in the gloss list",
+        )
+    return {"deleted": [word for word, _, _ in IMPORT_GLOSSES]}
+
+
 def restart_keyboard(driver: WebDriver, simulator: Simulator) -> dict:
     """Kill the keyboard process, then let iOS start it again for a fresh editor."""
     killed = None
@@ -703,6 +781,7 @@ def test_full_access_lifecycle(
         lambda: typing.expect_hidden_apple(driver, all_pages=True),
     )
     typing.clear_composition(driver, "")
+
     on_recovery = assertion(
         folder,
         records,
@@ -1040,3 +1119,38 @@ def test_full_access_lifecycle(
         ),
     )
     typing.clear_composition(driver, "")
+
+    home_screen(driver, simulator)
+    assertion(
+        folder,
+        records,
+        "11-gloss-inbox-imported-in-app",
+        lambda: import_inbox_glosses(driver, simulator, folder),
+    )
+    assertion(
+        folder,
+        records,
+        "11-keyboard-restarted-after-import",
+        lambda: restart_keyboard(driver, simulator),
+    )
+
+    def expect_imported_gloss() -> dict:
+        try:
+            return expect_apple_gloss(
+                driver,
+                simulator,
+                folder,
+                IMPORT_GLOSSES[0][2],
+                "11b-imported-gloss-candidates",
+            )
+        except AssertionError:
+            raise AssertionError("苹果 did not show the imported gloss") from None
+
+    assertion(folder, records, "11-pingguo-shows-imported-gloss", expect_imported_gloss)
+    typing.clear_composition(driver, "")
+    assertion(
+        folder,
+        records,
+        "11-imported-glosses-deleted",
+        lambda: delete_imported_glosses(driver, simulator),
+    )

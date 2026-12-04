@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <fcitx/action.h>
 #include <fcitx/inputcontextmanager.h>
 #include <fcitx/inputmethodentry.h>
@@ -66,11 +67,18 @@ void toggleRimeAsciiMode(InputContext *ic, Action *action) {
 
 } // namespace
 
+static constexpr int initialBulkCandidateCount = 72;
+
+static std::string displayCandidateText(Instance *instance, InputContext *ic,
+                                        const CandidateWord &word) {
+    return instance->outputFilter(ic, word.text()).toString();
+}
+
 static KeyboardUI::CandidateEntry convertCandidate(Instance *instance,
                                                    InputContext *inputContext,
                                                    const CandidateWord &word) {
     return KeyboardUI::CandidateEntry::init(
-        instance->outputFilter(inputContext, word.text()).toString(),
+        displayCandidateText(instance, inputContext, word),
         word.comment().toString());
 }
 
@@ -200,8 +208,8 @@ void UIPanel::expand(InputContext &ic, const std::string &auxUp,
                      bool hasClientPreedit,
                      std::shared_ptr<CandidateList> list) {
     bool endReached = false;
-    auto candidates = getBulkCandidates(instance_, ic, *list, 0, 72,
-                                        endReached); // Vertically 2 screens.
+    auto candidates = getBulkCandidates(instance_, ic, *list, 0,
+                                        initialBulkCandidateCount, endReached);
     auto tabActions = serializeTabActions(list->toTabbed());
     KeyboardUI::setCandidatesAsync(
         ic.program(), inputContextToken(ic), auxUp, preedit, caret, candidates,
@@ -336,27 +344,100 @@ std::string getCandidateActions(const char *inputContext, uint64_t revision,
     });
 }
 
-void activateCandidateAction(const char *inputContext, uint64_t revision,
-                             int index, int id) {
-    std::string token = inputContext;
-    dispatcher->schedule([=] {
-        auto *ic = fcitx::findInputContext(instance.get(), token);
-        auto list = fcitx::ui->candidateListForRevision(ic, revision);
-        if (!list)
-            return;
-        auto *actionableList = list->toActionable();
-        if (!actionableList)
-            return;
-        const auto &bulk = list->toBulk();
-        try {
-            const auto &candidate =
-                bulk ? bulk->candidateFromAll(index) : list->candidate(index);
-            if (actionableList->hasAction(candidate)) {
-                actionableList->triggerAction(candidate, id);
-            }
-        } catch (const std::invalid_argument &e) {
-            FCITX_ERROR() << "action candidate index out of range";
+struct CandidateActionOutcome {
+    const char *result;
+    const char *reason = "";
+};
+
+static bool offersCandidateAction(const fcitx::ActionableCandidateList &list,
+                                  const fcitx::CandidateWord &word, int id) {
+    if (!list.hasAction(word)) {
+        return false;
+    }
+    const auto actions = list.candidateActions(word);
+    return std::any_of(actions.begin(), actions.end(),
+                       [id](const auto &action) { return action.id() == id; });
+}
+
+static CandidateActionOutcome performCandidateAction(const std::string &token,
+                                                     uint64_t revision,
+                                                     int index, int id,
+                                                     const std::string &text) {
+    auto *ic = fcitx::findInputContext(instance.get(), token);
+    if (!ic || !ic->hasFocus()) {
+        return {"failed", "no_focus"};
+    }
+    auto list = fcitx::ui->candidateListForRevision(ic, revision);
+    const bool matchByText = !list;
+    if (matchByText) {
+        list = ic->inputPanel().candidateList();
+    }
+    if (!list) {
+        return {"failed", "stale_list_no_match"};
+    }
+    auto *actionableList = list->toActionable();
+    if (!actionableList) {
+        return {"failed", "not_actionable"};
+    }
+    const auto *bulk = list->toBulk();
+    if (!matchByText) {
+        const auto &candidate =
+            bulk ? bulk->candidateFromAll(index) : list->candidate(index);
+        if (fcitx::displayCandidateText(instance.get(), ic, candidate) !=
+            text) {
+            return {"failed", "stale_list_no_match"};
         }
+        if (!offersCandidateAction(*actionableList, candidate, id)) {
+            return {"failed", "no_action"};
+        }
+        actionableList->triggerAction(candidate, id);
+        return {"applied"};
+    }
+
+    const int size = bulk ? bulk->totalSize() : list->size();
+    const int end = size < 0 ? fcitx::initialBulkCandidateCount
+                             : std::min(size, fcitx::initialBulkCandidateCount);
+    bool foundText = false;
+    for (int i = 0; i < end; ++i) {
+        const fcitx::CandidateWord *candidate;
+        try {
+            candidate = bulk ? &bulk->candidateFromAll(i) : &list->candidate(i);
+        } catch (const std::invalid_argument &) {
+            if (bulk && size < 0) {
+                // Bulk lists with an unknown size signal their end this way.
+                break;
+            }
+            throw;
+        }
+        if (fcitx::displayCandidateText(instance.get(), ic, *candidate) !=
+            text) {
+            continue;
+        }
+        foundText = true;
+        if (offersCandidateAction(*actionableList, *candidate, id)) {
+            actionableList->triggerAction(*candidate, id);
+            return {"applied_by_text"};
+        }
+    }
+    return {"failed", foundText ? "no_action" : "stale_list_no_match"};
+}
+
+void activateCandidateAction(const char *inputContext, uint64_t revision,
+                             int index, int id, const char *candidateText,
+                             std::size_t candidateTextSize,
+                             uint64_t noticeGeneration) {
+    dispatcher->schedule([token = std::string(inputContext),
+                          text = std::string(candidateText, candidateTextSize),
+                          revision, index, id, noticeGeneration] {
+        CandidateActionOutcome outcome;
+        try {
+            outcome = performCandidateAction(token, revision, index, id, text);
+        } catch (...) {
+            outcome = {"failed", "exception"};
+        }
+        KeyboardUI::reportCandidateAction(noticeGeneration,
+                                          std::string(outcome.result),
+                                          std::string(outcome.reason));
     });
 }
 

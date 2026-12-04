@@ -757,6 +757,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func keyPressed(_ key: String, _ code: String, _ modifiers: UInt32 = 0) {
+    vm.dismissCandidateActionNotice()
     let (surroundingText, documentIdentifier, shouldReset) = surroundingTextForInputEvent()
     // After the comparison above, which asks about the key press before this one.
     lastKeyPressUptime = DispatchTime.now().uptimeNanoseconds

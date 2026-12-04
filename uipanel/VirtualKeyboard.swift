@@ -8,9 +8,12 @@ import os
 
 private let latencyLogger = Logger(subsystem: "app.tinypy.ios.Rime", category: "latency")
 
-private func logLatency(_ event: String) {
-  let nanoseconds = DispatchTime.now().uptimeNanoseconds
-  latencyLogger.notice("event=\(event, privacy: .public) t_ns=\(nanoseconds, privacy: .public)")
+func logLatency(_ event: String, fields: String = "") {
+  let time = DispatchTime.now().uptimeNanoseconds
+  let suffix = fields.isEmpty ? "" : " \(fields)"
+  latencyLogger.notice(
+    "event=\(event, privacy: .public) t_ns=\(time, privacy: .public)\(suffix, privacy: .public)"
+  )
 }
 
 public enum DisplayMode {
@@ -119,6 +122,8 @@ public class ViewModel: ObservableObject {
   @Published var showMenu = false
   @Published var showOpenURLFullAccessDialog = false
   @Published public var showPrivateRimeDataNotice = false
+  @Published private(set) var showsCandidateActionFailure = false
+  private var candidateActionNoticeGeneration: UInt64 = 0
 
   @Published var bubbleX: CGFloat = 0
   @Published var bubbleY: CGFloat = 0
@@ -176,6 +181,28 @@ public class ViewModel: ObservableObject {
 
   func returnToPinyin() {
     setDisplayMode(hasPreedit ? .candidates : .initial, resetReturnMode: true)
+  }
+
+  func beginCandidateAction() -> UInt64 {
+    dismissCandidateActionNotice()
+    return candidateActionNoticeGeneration
+  }
+
+  public func dismissCandidateActionNotice() {
+    candidateActionNoticeGeneration &+= 1
+    if showsCandidateActionFailure {
+      showsCandidateActionFailure = false
+    }
+  }
+
+  func showCandidateActionFailure(for generation: UInt64) {
+    // No focus can be the failure, so invalidate by key press and view disappearance.
+    guard generation == candidateActionNoticeGeneration else { return }
+    showsCandidateActionFailure = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+      guard let self, generation == self.candidateActionNoticeGeneration else { return }
+      self.showsCandidateActionFailure = false
+    }
   }
 
   func setCandidates(
@@ -664,6 +691,7 @@ public struct VirtualKeyboardView: View {
         // Otherwise switch to another IM and switch back, it's still there.
         viewModel.showMenu = false
         viewModel.showOpenURLFullAccessDialog = false
+        viewModel.dismissCandidateActionNotice()
       }.onAppear {
         if !loggedFirstFrame {
           loggedFirstFrame = true
@@ -682,6 +710,10 @@ public struct VirtualKeyboardView: View {
             message: NSLocalizedString(
               "Full access is required to open the main app.", comment: ""),
             onDismiss: { viewModel.showOpenURLFullAccessDialog = false })
+        } else if viewModel.showsCandidateActionFailure {
+          ToastView(message: "没删掉，请再长按一次", actionTitle: nil, action: {})
+            .frame(maxHeight: .infinity, alignment: .top)
+            .allowsHitTesting(false)
         } else if viewModel.showPrivateRimeDataNotice {
           ToastView(message: "完全访问已关闭，使用本地词库和删词记录。", actionTitle: "知道了") {
             viewModel.showPrivateRimeDataNotice = false

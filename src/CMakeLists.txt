@@ -15,6 +15,7 @@ add_executable(${BUNDLE_NAME} MACOSX_BUNDLE
     AboutView.swift
     TinyPYHomeView.swift
     UserGlossView.swift
+    UserGlossImport.swift
     ContentView.swift
     InputMethodsView.swift
     AddonConfigView.swift

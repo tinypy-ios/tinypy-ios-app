@@ -62,6 +62,7 @@ struct ContextMenuOverlay: View {
       Color.black.opacity(0.2)
         .ignoresSafeArea()
         .onTapGesture {
+          logLatency("menu_dismissed", fields: "reason=backdrop")
           hasScroll = false
           onDismiss()
         }
@@ -70,6 +71,7 @@ struct ContextMenuOverlay: View {
       let menu = VStack {
         ForEach(items) { item in
           Button {
+            logLatency("menu_dismissed", fields: "reason=action")
             item.action()
             onDismiss()
           } label: {

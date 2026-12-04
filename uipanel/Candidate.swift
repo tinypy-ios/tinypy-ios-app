@@ -4,6 +4,17 @@ import SwiftUtil
 import UIKit
 import UIPanel
 
+public func reportCandidateAction(_ noticeGeneration: UInt64, _ result: String, _ reason: String) {
+  if result == "failed" {
+    logLatency("candidate_action", fields: "result=failed reason=\(reason)")
+    DispatchQueue.main.async {
+      vm.showCandidateActionFailure(for: noticeGeneration)
+    }
+  } else {
+    logLatency("candidate_action", fields: "result=\(result)")
+  }
+}
+
 let candidateCommentFontSize: CGFloat = 11
 
 // A glossed candidate stacks hanzi over gloss in the 36 pt phone strip (Apple's bar is 45 pt,
@@ -150,7 +161,12 @@ struct CandidateView: View {
               text: deletesWord ? "删除“\(candidate.text)”" : action.text,
               accessibilityIdentifier: deletesWord ? "TinyPYDeleteWord" : nil,
               anchorInGlobalSpace: true,
-              action: { activateCandidateAction(inputContext, revision, Int32(index), action.id) })
+              action: {
+                let noticeGeneration = vm.beginCandidateAction()
+                activateCandidateAction(
+                  inputContext, revision, Int32(index), action.id, candidate.text,
+                  candidate.text.utf8.count, noticeGeneration)
+              })
           }
         })
   }

@@ -1,175 +1,244 @@
+import Darwin
 import SwiftUI
 import SwiftUtil
 import UIKit
-
-// TinyPY 2.1.4's personal gloss table. english_hints.lua reads it from the RIME user
-// directory before the built-in glosses, on Windows and Android as here:
-//   word<TAB>reading or *<TAB>gloss         Chinese word, English gloss
-//   en<TAB>English word<TAB>Chinese gloss   English word, Chinese gloss
-// A gloss of "-", "NONE" or nothing hides the word's gloss. With Full Access the keyboard
-// reads this App Group file itself; RimeDataMigration keeps a private copy for when it is off.
-private let userGlossFile = "user_english_gloss.tsv"
-
-struct UserGlossEntry: Identifiable, Equatable {
-  var word: String
-  var reading: String
-  var gloss: String
-  var english: Bool
-
-  var id: String { english ? "en\t\(word)" : "\(word)\t\(reading)" }
-  var hidesGloss: Bool { gloss.isEmpty || gloss == "-" || gloss == "NONE" }
-  var line: String { english ? "en\t\(word)\t\(gloss)" : "\(word)\t\(reading)\t\(gloss)" }
-
-  // english_hints.lua only glosses melt_eng candidates of this shape.
-  static func isEnglishWord(_ word: String) -> Bool {
-    word.range(of: "^[A-Za-z][A-Za-z0-9._+-]*$", options: .regularExpression) != nil
-  }
-
-  // A field may not hold a tab or a line break, and Lua trims the rest.
-  static func clean(_ text: String) -> String {
-    text.components(separatedBy: CharacterSet(charactersIn: "\t\r\n"))
-      .joined(separator: " ")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-}
-
-// Parses the file the way english_hints.lua does: three tab-separated columns, trimmed;
-// blank lines, "#" comments and other lines are kept verbatim but are not entries; a later
-// line for the same word replaces an earlier one.
-private struct UserGlossTable {
-  var entries: [UserGlossEntry] = []
-  var otherLines: [String] = []
-
-  private static let blanks = CharacterSet(charactersIn: " \t\r\n\u{0B}\u{0C}")
-
-  init(_ text: String) {
-    for bytes in text.utf8.split(separator: UInt8(ascii: "\n")) {
-      var line = String(decoding: bytes, as: UTF8.self)
-      if line.utf8.last == UInt8(ascii: "\r") { line.removeLast() }
-      if line.isEmpty || line.hasPrefix("#") {
-        if !line.isEmpty { otherLines.append(line) }
-        continue
-      }
-      guard let entry = Self.entry(line) else {
-        if !line.trimmingCharacters(in: Self.blanks).isEmpty { otherLines.append(line) }
-        continue
-      }
-      entries.removeAll { $0.id == entry.id }
-      entries.append(entry)
-    }
-  }
-
-  private static func entry(_ line: String) -> UserGlossEntry? {
-    let parts = line.utf8.split(separator: UInt8(ascii: "\t"), omittingEmptySubsequences: false)
-    let fields = parts.map { String(decoding: $0, as: UTF8.self) }
-    guard fields.count == 3, !fields[0].isEmpty, !fields[1].isEmpty else { return nil }
-    let first = fields[0].trimmingCharacters(in: blanks)
-    let second = fields[1].trimmingCharacters(in: blanks)
-    let gloss = fields[2].trimmingCharacters(in: blanks)
-    guard !first.isEmpty, !second.isEmpty else { return nil }
-    if first.lowercased() == "en" {
-      return UserGlossEntry(word: second, reading: "*", gloss: gloss, english: true)
-    }
-    return UserGlossEntry(word: first, reading: readingKey(second), gloss: gloss, english: false)
-  }
-
-  // Lua lower-cases A-Z only and joins syllables with "_" ("PING GUO" -> "ping_guo").
-  private static func readingKey(_ reading: String) -> String {
-    guard reading != "*" else { return reading }
-    var lowered = ""
-    for scalar in reading.unicodeScalars {
-      if (65...90).contains(scalar.value) {
-        lowered.unicodeScalars.append(Unicode.Scalar(UInt8(scalar.value + 32)))
-      } else {
-        lowered.unicodeScalars.append(scalar)
-      }
-    }
-    return lowered.components(separatedBy: blanks).filter { !$0.isEmpty }.joined(separator: "_")
-  }
-}
-
-@MainActor
-private final class UserGlossModel: ObservableObject {
-  @Published private(set) var entries: [UserGlossEntry] = []
-  @Published var showingWriteError = false
-  private var otherLines: [String] = []
-  private var readFailed = false
-  private let file = appGroupData.appendingPathComponent("rime", isDirectory: true)
-    .appendingPathComponent(userGlossFile)
-
-  func refresh() {
-    guard appGroupAvailable else { return }
-    // Only a missing file is an empty table. Any other read error keeps the list as shown
-    // and blocks saving, so the next edit cannot replace a table that could not be read.
-    var data = Data()
-    if FileManager.default.fileExists(atPath: file.path) {
-      do {
-        data = try Data(contentsOf: file)
-      } catch {
-        FCITX_ERROR("Failed to read TinyPY personal glosses: \(error)")
-        readFailed = true
-        return
-      }
-    }
-    readFailed = false
-    // Decode leniently: a table copied from elsewhere must not be wiped by the next save.
-    let table = UserGlossTable(String(decoding: data, as: UTF8.self))
-    if entries != table.entries { entries = table.entries }
-    otherLines = table.otherLines
-  }
-
-  func save(_ entry: UserGlossEntry, replacing original: UserGlossEntry?, allowed: Bool) -> Bool {
-    refresh()
-    var updated: [UserGlossEntry] = []
-    var placed = false
-    for current in entries {
-      if let original, current.id == original.id {
-        updated.append(entry)
-        placed = true
-      } else if current.id != entry.id {
-        updated.append(current)
-      }
-    }
-    if !placed { updated.insert(entry, at: 0) }
-    return write(updated, allowed: allowed)
-  }
-
-  func delete(_ removed: [UserGlossEntry], allowed: Bool) {
-    refresh()
-    let ids = Set(removed.map(\.id))
-    write(entries.filter { !ids.contains($0.id) }, allowed: allowed)
-  }
-
-  @discardableResult
-  private func write(_ updated: [UserGlossEntry], allowed: Bool) -> Bool {
-    guard allowed, appGroupAvailable else { return false }
-    guard !readFailed else {
-      showingWriteError = true
-      return false
-    }
-    let lines = otherLines + updated.map(\.line)
-    do {
-      if lines.isEmpty {
-        if FileManager.default.fileExists(atPath: file.path) {
-          try FileManager.default.removeItem(at: file)
-        }
-      } else {
-        try FileManager.default.createDirectory(
-          at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: file, options: .atomic)
-      }
-      entries = updated
-      return true
-    } catch {
-      FCITX_ERROR("Failed to save TinyPY personal glosses: \(error)")
-      showingWriteError = true
-      return false
-    }
-  }
-}
+import UniformTypeIdentifiers
 
 // Shared by the home screen and the gloss list: why a control that writes the App Group
 // is disabled.
+
+@MainActor
+private final class UserGlossModel: ObservableObject {
+  enum StoreError: Error, Equatable {
+    case readFailed
+    case writeFailed
+    case importLimit
+
+    var message: String {
+      switch self {
+      case .readFailed: "读不到释义表，稍后再试"
+      case .writeFailed: "没存好，再试一次"
+      case .importLimit: "导入后不能超过 20,000 条或 1 MiB"
+      }
+    }
+  }
+
+  @Published private(set) var entries: [UserGlossEntry] = []
+  @Published private(set) var storeError: StoreError?
+  @Published private(set) var importMessage: String?
+  @Published private(set) var inboxCount: Int?
+  @Published private(set) var inboxRenameFailed = false
+  private let inbox = documents.appendingPathComponent(userGlossFile)
+
+  func refresh() {
+    refreshInbox()
+    guard appGroupAvailable else { return }
+    do {
+      let table = try Self.coordinated(appGroup, writing: false) { root in
+        try self.readTable(at: self.tableURL(in: root))
+      }
+      if entries != table.entries { entries = table.entries }
+      storeError = nil
+    } catch {
+      FCITX_ERROR("Failed to read TinyPY personal glosses: \(error)")
+      storeError = .readFailed
+    }
+  }
+
+  func save(_ entry: UserGlossEntry, replacing original: UserGlossEntry?, allowed: Bool) -> Bool {
+    guard allowed, appGroupAvailable else { return false }
+    return update { table in
+      let originalID = original?.id
+      let newID = entry.id
+      var updated: [UserGlossEntry] = []
+      var placed = false
+      for current in table.entries {
+        if current.id == originalID {
+          updated.append(entry)
+          placed = true
+        } else if current.id != newID {
+          updated.append(current)
+        }
+      }
+      if !placed { updated.insert(entry, at: 0) }
+      table.entries = updated
+      return true
+    } ?? false
+  }
+
+  @discardableResult
+  func delete(_ removed: [UserGlossEntry], allowed: Bool) -> Bool {
+    guard allowed, appGroupAvailable else { return false }
+    let ids = Set(removed.map(\.id))
+    return update { table in
+      table.entries.removeAll { ids.contains($0.id) }
+      return true
+    } ?? false
+  }
+
+  func importFile(_ result: Result<URL, Error>, allowed: Bool) async {
+    guard allowed, appGroupAvailable, !Task.isCancelled else { return }
+    do {
+      let url = try result.get()
+      if url.standardizedFileURL == inbox.standardizedFileURL {
+        importInbox(allowed: allowed)
+        return
+      }
+      clearImportMessage()
+      // An iCloud or other File Provider read can wait for a download.
+      let source = try await Task.detached(priority: .userInitiated) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try Self.coordinated(url, writing: false) { try Self.readImport(at: $0) }
+      }.value
+      guard !Task.isCancelled else { return }
+      merge(source)
+    } catch let error as CocoaError where error.code == .userCancelled {
+      return
+    } catch {
+      if !Task.isCancelled { importReadFailed(error) }
+    }
+  }
+
+  func importInbox(allowed: Bool) {
+    guard allowed, appGroupAvailable else { return }
+    clearImportMessage()
+    let coordinator = NSFileCoordinator(filePresenter: nil)
+    do {
+      try Self.coordinated(inbox, writing: true, coordinator: coordinator) { url in
+        guard self.merge(try Self.readImport(at: url)) else { return }
+        let archive = url.deletingLastPathComponent()
+          .appendingPathComponent("user_english_gloss.imported.tsv")
+        // Replace an earlier archive atomically. The inbox stays put if renaming fails.
+        coordinator.item(at: url, willMoveTo: archive)
+        if Darwin.rename(url.path, archive.path) != 0 {
+          FCITX_ERROR("Failed to rename TinyPY gloss import: errno \(errno)")
+          self.inboxRenameFailed = true
+        } else {
+          coordinator.item(at: url, didMoveTo: archive)
+        }
+      }
+    } catch {
+      importReadFailed(error)
+    }
+    refreshInbox()
+  }
+
+  private func refreshInbox() {
+    do {
+      inboxCount = try Self.readImport(at: inbox).entries.count
+    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+      inboxCount = nil
+    } catch {
+      inboxCount = nil
+      importReadFailed(error)
+    }
+  }
+
+  private func clearImportMessage() {
+    importMessage = nil
+    inboxRenameFailed = false
+  }
+
+  private func importReadFailed(_ error: Error) {
+    FCITX_ERROR("Failed to open TinyPY gloss import: \(error)")
+    importMessage = "读不到导入文件，稍后再试"
+  }
+
+  nonisolated private static func readImport(at url: URL) throws -> UserGlossTable {
+    let data = try Data(contentsOf: url, options: .mappedIfSafe)
+    return UserGlossTable(data, preservingOtherLines: false)
+  }
+
+  @discardableResult
+  private func merge(_ source: UserGlossTable) -> Bool {
+    let result: UserGlossImportResult
+    if source.entries.isEmpty {
+      result = UserGlossImportResult(imported: 0, replaced: 0, skipped: source.skipped)
+    } else {
+      guard let merged = update(importing: true, { $0.merge(source) }) else { return false }
+      result = merged
+    }
+    importMessage = "导入 \(result.imported) 条，替换 \(result.replaced) 条，跳过 \(result.skipped) 行"
+    return true
+  }
+
+  private func tableURL(in root: URL) -> URL {
+    root.appendingPathComponent("data/rime", isDirectory: true)
+      .appendingPathComponent(userGlossFile)
+  }
+
+  private func readTable(at file: URL) throws -> UserGlossTable {
+    do {
+      return try UserGlossTable.readStored(at: file)
+    } catch {
+      FCITX_ERROR("Failed to read TinyPY personal glosses: \(error)")
+      throw StoreError.readFailed
+    }
+  }
+
+  private func update<T>(importing: Bool = false, _ change: @escaping (inout UserGlossTable) -> T)
+    -> T?
+  {
+    do {
+      // Data Manager and keyboard migration coordinate on the App Group root as well.
+      let (updated, value) = try Self.coordinated(appGroup, writing: true) { root in
+        let file = self.tableURL(in: root)
+        var table = try self.readTable(at: file)
+        let value = change(&table)
+        let data: Data
+        if importing {
+          guard let accepted = table.dataForImport else { throw StoreError.importLimit }
+          data = accepted
+        } else {
+          data = table.data
+        }
+        if data.isEmpty {
+          do {
+            try FileManager.default.removeItem(at: file)
+          } catch let error as CocoaError
+            where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile
+          {
+            // The table has never been written.
+          }
+        } else {
+          try FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+          try data.write(to: file, options: .atomic)
+        }
+        return (table.entries, value)
+      }
+      entries = updated
+      storeError = nil
+      return value
+    } catch let error as StoreError {
+      storeError = error
+    } catch {
+      FCITX_ERROR("Failed to save TinyPY personal glosses: \(error)")
+      storeError = .writeFailed
+    }
+    return nil
+  }
+
+  nonisolated private static func coordinated<T>(
+    _ url: URL,
+    writing: Bool,
+    coordinator: NSFileCoordinator = NSFileCoordinator(filePresenter: nil),
+    _ access: @escaping (URL) throws -> T
+  ) throws -> T {
+    var error: NSError?
+    var result: Result<T, Error>?
+    let accessor: (URL) -> Void = { url in result = Result { try access(url) } }
+    if writing {
+      coordinator.coordinate(writingItemAt: url, options: [], error: &error, byAccessor: accessor)
+    } else {
+      coordinator.coordinate(readingItemAt: url, options: [], error: &error, byAccessor: accessor)
+    }
+    if let error { throw error }
+    guard let result else { throw CocoaError(.fileReadUnknown) }
+    return try result.get()
+  }
+}
 struct TinyPYSharedControlNote: View {
   let fullAccess: Bool?
   let canEdit: Bool
@@ -187,17 +256,17 @@ struct TinyPYSharedControlNote: View {
     }
   }
 }
-
 private struct UserGlossEditRequest: Identifiable {
   let id = UUID()
   let entry: UserGlossEntry?
 }
-
 struct UserGlossView: View {
   let canEdit: Bool
   let fullAccess: Bool?
   @StateObject private var model = UserGlossModel()
   @State private var editing: UserGlossEditRequest?
+  @State private var showingImporter = false
+  @State private var importTask: Task<Void, Never>?
 
   var body: some View {
     List {
@@ -209,6 +278,37 @@ struct UserGlossView: View {
         }
         .disabled(!canEdit)
         .accessibilityIdentifier("TinyPYUserGloss-Add")
+        Button {
+          showingImporter = true
+        } label: {
+          Label("从文件导入", systemImage: "square.and.arrow.down")
+        }
+        .disabled(!canEdit || importTask != nil)
+        .accessibilityIdentifier("TinyPYGlossImportFile")
+        if let count = model.inboxCount {
+          Button {
+            model.importInbox(allowed: canEdit)
+          } label: {
+            HStack {
+              Text("发现 user_english_gloss.tsv（\(count) 条）").foregroundStyle(.primary)
+              Spacer()
+              Text("导入")
+            }
+          }
+          .disabled(!canEdit || importTask != nil)
+          .accessibilityIdentifier("TinyPYGlossImportInbox")
+        }
+        if let message = model.importMessage {
+          Text(message)
+            .font(.footnote).foregroundStyle(.secondary)
+            .accessibilityIdentifier("TinyPYGlossImportResult")
+        }
+        if model.inboxRenameFailed {
+          Text("释义已导入，文件没改名").font(.footnote).foregroundStyle(.secondary)
+        }
+        if let error = model.storeError {
+          Text(error.message).font(.footnote).foregroundStyle(.secondary)
+        }
         if !canEdit {
           TinyPYSharedControlNote(fullAccess: fullAccess, canEdit: canEdit)
         }
@@ -219,25 +319,27 @@ struct UserGlossView: View {
       } footer: {
         Text("打字时先用这里的释义。选「隐藏释义」，这个词就不显示释义。")
       }
-      Section("我的释义") {
-        if model.entries.isEmpty {
-          Text("还没有自定义释义。")
-            .foregroundStyle(.secondary)
-            .accessibilityIdentifier("TinyPYUserGloss-Empty")
-        } else {
-          ForEach(model.entries) { entry in
-            Button {
-              editing = UserGlossEditRequest(entry: entry)
-            } label: {
-              UserGlossRow(entry: entry)
+      if model.storeError != .readFailed || !model.entries.isEmpty {
+        Section("我的释义") {
+          if model.entries.isEmpty {
+            Text("还没有自定义释义。")
+              .foregroundStyle(.secondary)
+              .accessibilityIdentifier("TinyPYUserGloss-Empty")
+          } else {
+            ForEach(model.entries) { entry in
+              Button {
+                editing = UserGlossEditRequest(entry: entry)
+              } label: {
+                UserGlossRow(entry: entry)
+              }
+              .disabled(!canEdit)
+              .accessibilityIdentifier("TinyPYUserGloss-Row-\(entry.word)")
             }
-            .disabled(!canEdit)
-            .accessibilityIdentifier("TinyPYUserGloss-Row-\(entry.word)")
+            .onDelete { offsets in
+              model.delete(offsets.map { model.entries[$0] }, allowed: canEdit)
+            }
+            .deleteDisabled(!canEdit)
           }
-          .onDelete { offsets in
-            model.delete(offsets.map { model.entries[$0] }, allowed: canEdit)
-          }
-          .deleteDisabled(!canEdit)
         }
       }
     }
@@ -250,19 +352,24 @@ struct UserGlossView: View {
     ) { _ in
       model.refresh()
     }
-    .sheet(item: $editing) { request in
-      UserGlossEditor(original: request.entry, canEdit: canEdit) { entry in
-        model.save(entry, replacing: request.entry, allowed: canEdit)
-      } onDelete: {
-        if let entry = request.entry { model.delete([entry], allowed: canEdit) }
+    .onChange(of: canEdit) { allowed in
+      if !allowed { importTask?.cancel() }
+    }
+    .onDisappear { importTask?.cancel() }
+    .fileImporter(
+      isPresented: $showingImporter,
+      allowedContentTypes: [.tabSeparatedText, .plainText, .data]
+    ) { result in
+      importTask = Task { @MainActor in
+        defer { importTask = nil }
+        await model.importFile(result, allowed: canEdit)
       }
     }
-    .alert("未能保存，请重试。", isPresented: $model.showingWriteError) {
-      Button("好", role: .cancel) {}
+    .sheet(item: $editing) { request in
+      UserGlossEditor(original: request.entry, canEdit: canEdit, model: model)
     }
   }
 }
-
 private struct UserGlossRow: View {
   let entry: UserGlossEntry
 
@@ -281,41 +388,55 @@ private struct UserGlossRow: View {
     .accessibilityElement(children: .combine)
   }
 }
-
 private struct UserGlossEditor: View {
   let original: UserGlossEntry?
   let canEdit: Bool
-  let onSave: (UserGlossEntry) -> Bool
-  let onDelete: () -> Void
+  @ObservedObject var model: UserGlossModel
   @Environment(\.dismiss) private var dismiss
   @State private var word: String
   @State private var gloss: String
   @State private var hidden: Bool
+  @State private var reading: String
+  @State private var invalidReading = false
 
   init(
     original: UserGlossEntry?,
     canEdit: Bool,
-    onSave: @escaping (UserGlossEntry) -> Bool,
-    onDelete: @escaping () -> Void
+    model: UserGlossModel
   ) {
     self.original = original
     self.canEdit = canEdit
-    self.onSave = onSave
-    self.onDelete = onDelete
+    self.model = model
     _word = State(initialValue: original?.word ?? "")
     _hidden = State(initialValue: original?.hidesGloss ?? false)
     _gloss = State(initialValue: original.map { $0.hidesGloss ? "" : $0.gloss } ?? "")
+    let originalReading = original?.reading ?? "*"
+    _reading = State(
+      initialValue: originalReading == "*"
+        ? ""
+        : originalReading.replacingOccurrences(
+          of: "_", with: " "))
   }
 
+  private var cleanWord: String { UserGlossEntry.clean(word) }
+  private var isEnglish: Bool { UserGlossEntry.isEnglishWord(cleanWord) }
+
   private var draft: UserGlossEntry? {
-    let cleanWord = UserGlossEntry.clean(word)
     let cleanGloss = hidden ? "-" : UserGlossEntry.clean(gloss)
     guard !cleanWord.isEmpty, !cleanWord.hasPrefix("#"), !cleanGloss.isEmpty else { return nil }
-    let english = UserGlossEntry.isEnglishWord(cleanWord)
-    // An entry from a copied Windows table may name one reading; keep it while the word
-    // stays the same.
-    let reading = !english && cleanWord == original?.word ? original?.reading ?? "*" : "*"
-    return UserGlossEntry(word: cleanWord, reading: reading, gloss: cleanGloss, english: english)
+    return UserGlossEntry(word: cleanWord, reading: "*", gloss: cleanGloss, english: isEnglish)
+  }
+
+  private func save() {
+    guard var entry = draft else { return }
+    if !entry.english {
+      guard let key = UserGlossTable.editorReading(reading) else {
+        invalidReading = true
+        return
+      }
+      entry.reading = key
+    }
+    if model.save(entry, replacing: original, allowed: canEdit) { dismiss() }
   }
 
   var body: some View {
@@ -326,6 +447,20 @@ private struct UserGlossEditor: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .accessibilityIdentifier("TinyPYUserGloss-Word")
+          if !cleanWord.isEmpty, !isEnglish {
+            VStack(alignment: .leading, spacing: 4) {
+              Text("读音（可不填）").font(.footnote).foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+              TextField("读音（可不填）", text: $reading, prompt: Text("如 xing 或 chong qing"))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("TinyPYGlossReading")
+                .onChange(of: reading) { _ in invalidReading = false }
+            }
+            if invalidReading {
+              Text("请填不带声调的拼音").font(.footnote).foregroundStyle(.secondary)
+            }
+          }
           Toggle("隐藏释义", isOn: $hidden)
             .accessibilityIdentifier("TinyPYUserGloss-Hide")
           if !hidden {
@@ -337,17 +472,15 @@ private struct UserGlossEditor: View {
         } footer: {
           Text("中文词写英文释义，英文词写中文释义。显示词性时可以写成「n. apple」。")
         }
-        if let original, original.reading != "*" {
+        if let error = model.storeError, error != .importLimit {
           Section {
-            Text("只用于读音 \(original.reading.replacingOccurrences(of: "_", with: " "))")
-              .foregroundStyle(.secondary)
+            Text(error.message).font(.footnote).foregroundStyle(.secondary)
           }
         }
-        if original != nil {
+        if let original {
           Section {
             Button("删除", role: .destructive) {
-              onDelete()
-              dismiss()
+              if model.delete([original], allowed: canEdit) { dismiss() }
             }
             .disabled(!canEdit)
             .accessibilityIdentifier("TinyPYUserGloss-Delete")
@@ -362,11 +495,9 @@ private struct UserGlossEditor: View {
             .accessibilityIdentifier("TinyPYUserGloss-Cancel")
         }
         ToolbarItem(placement: .confirmationAction) {
-          Button("保存") {
-            if let draft, onSave(draft) { dismiss() }
-          }
-          .disabled(!canEdit || draft == nil)
-          .accessibilityIdentifier("TinyPYUserGloss-Save")
+          Button("保存", action: save)
+            .disabled(!canEdit || draft == nil)
+            .accessibilityIdentifier("TinyPYUserGloss-Save")
         }
       }
     }
