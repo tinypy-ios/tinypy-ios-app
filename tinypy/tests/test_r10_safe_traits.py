@@ -174,15 +174,17 @@ def test_the_helper_is_a_library_linked_into_the_keyboard_target() -> None:
 # Where the traits are read
 
 
-def test_view_will_appear_reads_the_traits_after_super() -> None:
+def test_view_will_appear_does_not_read_the_traits() -> None:
     appear = swift_function(controller(), "  override func viewWillAppear(")
     code = without_comments(appear)
 
     assert code.count("super.viewWillAppear(animated)") == 1
     after_super = code.index("super.viewWillAppear(animated)")
-    reads = [found.start() for found in re.finditer(r"\breadInputTraits\(\)", code)]
-    assert len(reads) == 1 and after_super < reads[0]
-    # Nothing that reads the traits runs before super either.
+    # The read crashed here (freed memory inside UIKit); viewDidAppear does it.
+    for name in ("readInputTraits", "refreshInputTraits", "TinyPYSafeInputTraits"):
+        assert name not in code, name
+    assert not re.search(r"textDocumentProxy\.(returnKeyType|keyboardType)", code)
+    # Nothing that shows a return key or a layer runs before super either.
     for name in (
         "readInputTraits",
         "refreshInputTraits",
@@ -192,9 +194,9 @@ def test_view_will_appear_reads_the_traits_after_super() -> None:
         "setReturnKeyType",
     ):
         assert name not in code[:after_super], name
-    # One read serves both uses, in the order they had.
-    mode = code.index("updateDisplayModeForInputTraits(inputTraits)")
-    assert reads[0] < code.index("applyReturnKeyType(inputTraits)") < mode
+    # The appearance counts as a failed read, in the order the two uses had.
+    mode = code.index("updateDisplayModeForInputTraits(nil)")
+    assert after_super < code.index("applyReturnKeyType(nil)") < mode
     assert mode < code.index(
         "Fcitx.focusIn(program, currentDocumentIdentifier())", mode
     )
@@ -213,12 +215,12 @@ def test_the_rest_of_view_will_appear_keeps_its_order() -> None:
         "noteStorageModeChange()",
         "Task { await vm.refreshClipboard() }",
         "super.viewWillAppear(animated)",
-        "let inputTraits = readInputTraits()",
+        "applyReturnKeyType(nil)",
         'removeFile(appGroupTmp.appendingPathComponent("\\(Self.keyboard).reload"))',
         "textBefore.hasPrefix(syncConfigMagicText)",
         "acceptsFcitxCommands = true",
         "vm.clearInputPanel()",
-        "updateDisplayModeForInputTraits(inputTraits)",
+        "updateDisplayModeForInputTraits(nil)",
         "self.resetInput()",
         "vm.showPrivateRimeDataNotice = true",
         "startClipboardMonitoring()",

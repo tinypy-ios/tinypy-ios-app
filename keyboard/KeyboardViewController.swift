@@ -642,11 +642,12 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
     Task { await vm.refreshClipboard() }
     super.viewWillAppear(animated)
-    // Read the traits after super, not before it: in three crash reports of 2026-12-03 (iOS 27
-    // simulator) this read threw twice and once touched freed memory inside UIKit. @try stops
-    // the exception. It cannot catch freed memory: reading later should make that rarer, no more.
-    let inputTraits = readInputTraits()
-    applyReturnKeyType(inputTraits)
+    // The host's traits are not read here. In the crash reports of 2026-12-03 and 2026-12-04
+    // (iOS 27 simulator) the read in this method threw twice and twice touched freed memory
+    // inside UIKit, which @try cannot catch. viewDidAppear reads them (refreshInputTraits) and
+    // textDidChange reads again while a read is outstanding. Until then this appearance counts
+    // as a read that failed: the letters layout, and the return key shown last.
+    applyReturnKeyType(nil)
     if appGroupAvailable {
       if removeFile(appGroupTmp.appendingPathComponent("\(Self.keyboard).reload")) {
         FCITX_INFO("Reload accepted")
@@ -672,7 +673,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     } else {
       acceptsFcitxCommands = true
       vm.clearInputPanel()
-      updateDisplayModeForInputTraits(inputTraits)
+      updateDisplayModeForInputTraits(nil)
       Fcitx.focusIn(program, currentDocumentIdentifier())
       self.resetInput()  // Avoid old context carried over.
       // The notice lies over the candidate bar, so it must never outlive its welcome: shown
