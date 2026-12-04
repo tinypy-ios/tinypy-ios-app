@@ -7,6 +7,10 @@ on:
         description: CI run whose simulator build is tested (empty = newest green tinypy build)
         required: false
         default: ''
+      only_typing:
+        description: 1, 2 or 3 = run only that typing attempt, with the fast-typing record and its Apple-keyboard control (empty = every job)
+        required: false
+        default: ''
   workflow_run:
     workflows: [ci]
     branches: [tinypy]
@@ -36,8 +40,9 @@ jobs:
       fail-fast: false
       matrix:
         # Three fresh simulators, each on its own runner, so they run side by side
-        # instead of one after another.
-        attempt: [1, 2, 3]
+        # instead of one after another. A manual run with only_typing set to 1, 2 or 3
+        # runs that attempt alone, and the jobs below are skipped.
+        attempt: ${{ fromJSON(contains(fromJSON('["1","2","3"]'), github.event.inputs.only_typing || '') && format('[{0}]', github.event.inputs.only_typing) || '[1, 2, 3]') }}
     steps:
       - name: Select the CI artifact and its source revision
         id: ci
@@ -115,7 +120,8 @@ jobs:
           # The fast-typing record (fast-typing.json) is taken in the attempts named in the
           # repository variable TINYPY_FAST_TYPING, e.g. "3" or "123"; unset: in none. It is
           # a record, not a check, so a re-run can leave it out without a new commit.
-          TINYPY_FAST_TYPING: ${{ contains(vars.TINYPY_FAST_TYPING || '', format('{0}', matrix.attempt)) && '1' || '0' }}
+          # A run with only_typing set takes it whatever the variable says.
+          TINYPY_FAST_TYPING: ${{ (contains(fromJSON('["1","2","3"]'), github.event.inputs.only_typing || '') || contains(vars.TINYPY_FAST_TYPING || '', format('{0}', matrix.attempt))) && '1' || '0' }}
         run: python appium/tinypy/run_ci.py build/e2e/download
 
       - name: Collect TinyPY crash reports
@@ -134,12 +140,14 @@ jobs:
         run: python3 appium/tinypy/crash_reports.py check artifacts/tinypy
 
   lifecycle:
+    # Not in a manual run that asks for one typing attempt (only_typing).
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository &&
-       (github.event.workflow_run.event == 'push' ||
-        github.event.workflow_run.event == 'workflow_dispatch'))
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.event == 'push' ||
+         github.event.workflow_run.event == 'workflow_dispatch'))) &&
+      !contains(fromJSON('["1","2","3"]'), github.event.inputs.only_typing || '')
     runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || vars.MAC_RUNNER || 'xcode-27' }}
     timeout-minutes: 90
     steps:
@@ -235,12 +243,14 @@ jobs:
         run: python3 appium/tinypy/crash_reports.py check artifacts/tinypy
 
   migration:
+    # Not in a manual run that asks for one typing attempt (only_typing).
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository &&
-       (github.event.workflow_run.event == 'push' ||
-        github.event.workflow_run.event == 'workflow_dispatch'))
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.event == 'push' ||
+         github.event.workflow_run.event == 'workflow_dispatch'))) &&
+      !contains(fromJSON('["1","2","3"]'), github.event.inputs.only_typing || '')
     runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || vars.MAC_RUNNER || 'xcode-27' }}
     # On a free runner the seed takes about 35 minutes and each fault point about 25
     # (run 46965059468 was cut off at 90 with two of five points done), so the scenario
@@ -346,12 +356,15 @@ jobs:
         run: python3 appium/tinypy/crash_reports.py check artifacts/tinypy
 
   screens:
+    # Not in a manual run that asks for one typing attempt (only_typing); the overview
+    # job below is skipped with this one.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository &&
-       (github.event.workflow_run.event == 'push' ||
-        github.event.workflow_run.event == 'workflow_dispatch'))
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.event == 'push' ||
+         github.event.workflow_run.event == 'workflow_dispatch'))) &&
+      !contains(fromJSON('["1","2","3"]'), github.event.inputs.only_typing || '')
     runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || vars.MAC_RUNNER || 'xcode-27' }}
     timeout-minutes: 90
     strategy:

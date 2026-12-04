@@ -27,7 +27,7 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from appium import webdriver
-from tinypy import fast_typing, retries
+from tinypy import apple_control, fast_typing, retries
 from tinypy.latency import (
     LOG_PREDICATE,
     format_resets,
@@ -747,6 +747,62 @@ def measure_fast_typing(
     )
 
 
+def measure_apple_control(
+    driver: WebDriver, simulator: Simulator, artifacts: Path
+) -> None:
+    """Add to fast-typing.json what Apple's English keyboard types from the same requests.
+
+    The control for measure_fast_typing (apple_control.py): a record, not a check, bound
+    to four minutes. It opens an editor of its own, switches it to Apple's keyboard with
+    the globe key and switches back; whatever goes wrong is written into the record.
+    """
+    _, held, gap = apple_control.SINGLE_PROFILE
+
+    def evidence(name: str, source: str | None) -> None:
+        if source is not None:
+            (artifacts / f"{name}.xml").write_text(source, encoding="utf-8")
+        screenshot(simulator, artifacts, name)
+
+    def restore() -> bool:
+        # A tap on the globe returns to the keyboard used before, which is TinyPY, and
+        # select_tinypy goes on to the keyboard list if it does not. A new editor, which
+        # selects TinyPY the way the scenario does, is the last resort.
+        with suppress(WebDriverException):
+            if select_tinypy(driver):
+                return True
+        open_editor(driver, simulator)
+        return bool(by_id(driver, f"{KEY_PREFIX}p"))
+
+    # What the end of the session would have saved, before the control changes the screen.
+    with suppress(Exception):
+        evidence("apple-control-before", driver.page_source)
+    apple_control.measure(
+        driver,
+        artifacts,
+        FAST_WORDS,
+        look=lambda: driver.page_source,
+        # A hold read as a tap only moves on to another keyboard, which has a globe of
+        # its own: nothing to undo before holding again.
+        press=lambda locate, appeared: long_press(
+            driver,
+            locate,
+            appeared,
+            lambda: None,
+            "keyboard list from the globe key",
+            message="Holding the globe key did not open the keyboard list",
+            holds=GLOBE_HOLD_SECONDS,
+        ),
+        single=lambda points: tap_points(
+            driver, list(points), hold=held, gap=gap, single=True
+        ),
+        read=lambda: editor_value(driver),
+        restore=restore,
+        prepare=lambda: open_editor(driver, simulator),
+        evidence=evidence,
+        keyboard_pid=simulator.keyboard_pid,
+    )
+
+
 # Screen position of the keyboard extension's view. The simulator reports every
 # element inside the extension relative to that view (its root sits at 0,0), so a
 # tap needs this added. Set by calibrate_keyboard once the keyboard is on screen.
@@ -1126,7 +1182,32 @@ def session(
                 driver.quit()
 
 
-def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
+@pytest.fixture
+def after_scenario(
+    session: tuple[Simulator, WebDriver], artifacts: Path
+) -> Generator[list[Callable[[], object]], None, None]:
+    """Steps a scenario leaves for the time after its last check.
+
+    They run when the test body has ended, passed or failed, while the session is still
+    open (this fixture is set up after `session`, so it ends before it). A step cannot
+    change the outcome: what it raises goes to after-scenario-error.txt and no further.
+    """
+    steps: list[Callable[[], object]] = []
+    yield steps
+    for step in steps:
+        error = fast_typing.attempt(step)
+        if error:
+            with suppress(OSError):
+                (artifacts / "after-scenario-error.txt").write_text(
+                    f"{error}\n", encoding="utf-8"
+                )
+
+
+def test_typing(
+    session: tuple[Simulator, WebDriver],
+    artifacts: Path,
+    after_scenario: list[Callable[[], object]],
+) -> None:
     simulator, driver = session
     enable_keyboard(driver)
     open_editor(driver, simulator)
@@ -1411,6 +1492,12 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     # Only where the workflow asks for it (TINYPY_FAST_TYPING, see e2e.yml).
     fast_typing_wanted = os.environ.get("TINYPY_FAST_TYPING") == "1"
     if fast_typing_wanted:
+        # Apple's own keyboard gets the same requests as a control, but only once this
+        # scenario has ended (after_scenario): the control changes the keyboard, and
+        # nothing checked below may meet Apple's.
+        after_scenario.append(
+            lambda: measure_apple_control(driver, simulator, artifacts)
+        )
         measure_fast_typing(driver, simulator, artifacts, key_centers)
 
     cold_presentation_samples(driver, simulator)

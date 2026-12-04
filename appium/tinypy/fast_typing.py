@@ -143,7 +143,7 @@ def tap_points_fingers(
     driver.execute(W3C_ACTIONS, finger_actions(points, hold, interval, delay))
 
 
-def _attempt(action: Callable[[], object]) -> str | None:
+def attempt(action: Callable[[], object]) -> str | None:
     """Run `action`; return what went wrong instead of raising it.
 
     pytest.fail raises a BaseException, and the helpers of test_typing call it.
@@ -155,6 +155,58 @@ def _attempt(action: Callable[[], object]) -> str | None:
     except BaseException as error:  # noqa: BLE001
         return describe(error)
     return None
+
+
+def empty_field(
+    driver,
+    backspace: Point,
+    read: Callable[[], str],
+    sleep: Callable[[float], object] = time.sleep,
+    shown: str | None = None,
+) -> None:
+    """Delete all the field shows with the backspace key at the screen point `backspace`.
+
+    One held backspace, then single taps as calibrate_typing uses them. `shown` is the
+    field's text if the caller has just read it. Raises if text is left after that.
+    """
+    for press in range(CLEAR_TAPS + 1):
+        left = read() if press or shown is None else shown
+        if not left:
+            return
+        hold = 0.1
+        if not press:
+            low, high = CLEAR_HOLD_LIMITS
+            hold = min(high, max(low, CLEAR_HOLD[0] + CLEAR_HOLD[1] * len(left)))
+        tap_points_fingers(driver, [backspace], hold, 0)
+        sleep(0.2)
+    left = read()
+    if left:
+        raise RuntimeError(f"the field still shows {left!r} after the backspaces")
+
+
+def settled_text(
+    read: Callable[[], str],
+    length: int,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], object] = time.sleep,
+) -> str:
+    """What `read()` returns once `length` characters are there and two reads agree.
+
+    Waits 3 s at most for the length. A doubled letter may still be on its way after
+    that, so the text is read until two reads in a row are the same.
+    """
+    text = read()
+    limit = clock() + 3
+    while len(text) < length and clock() < limit:
+        sleep(0.25)
+        text = read()
+    for _ in range(4):
+        sleep(0.2)
+        again = read()
+        if again == text:
+            break
+        text = again
+    return text
 
 
 def _profile_line(entry: dict) -> str:
@@ -193,6 +245,7 @@ def measure(
     sleep: Callable[[float], object] = time.sleep,
     now: Callable[[], float] = time.time,
     emit: Callable[[str], None] = announce,
+    store: Callable[[dict], object] | None = None,
 ) -> dict:
     """Type `words` under each profile and record what the keyboard composed.
 
@@ -206,6 +259,9 @@ def measure(
     word is started after `budget` seconds, of which every profile gets an equal share of
     what is left. A request that never returns is bounded only by the driver's own timeout.
     The field is left empty; `restored` says whether that worked.
+
+    With `store`, fast-typing.json is not written: `store(result)` is called instead,
+    after every word, and keeps the result where the caller wants it (apple_control.py).
     """
     result: dict = {
         "method": (
@@ -221,6 +277,10 @@ def measure(
 
     def save() -> None:
         result["seconds"] = round(clock() - started, 1)
+        if store is not None:
+            with suppress(Exception):
+                store(result)
+            return
         with suppress(OSError, TypeError, ValueError):
             artifacts.mkdir(parents=True, exist_ok=True)
             (artifacts / RESULT_FILE).write_text(
@@ -230,39 +290,14 @@ def measure(
 
     def clear(shown: str | None = None) -> None:
         # The field held nothing before the measurement, so a backspace too many deletes
-        # nothing. One held backspace, then single taps as calibrate_typing uses them.
-        # `shown` is the field's text if the caller has just read it.
-        for attempt in range(CLEAR_TAPS + 1):
-            left = read() if attempt or shown is None else shown
-            if not left:
-                return
-            hold = 0.1
-            if not attempt:
-                low, high = CLEAR_HOLD_LIMITS
-                hold = min(high, max(low, CLEAR_HOLD[0] + CLEAR_HOLD[1] * len(left)))
-            tap_points_fingers(driver, [state["backspace"]], hold, 0)
-            sleep(0.2)
-        left = read()
-        if left:
-            raise RuntimeError(f"the field still shows {left!r} after the backspaces")
+        # nothing. `shown` is the field's text if the caller has just read it.
+        empty_field(driver, state["backspace"], read, sleep, shown)
 
     def composed(length: int) -> str:
-        def shown() -> str:
-            return read().replace("'", "").replace(" ", "")
-
-        text = shown()
-        limit = clock() + 3
-        while len(text) < length and clock() < limit:
-            sleep(0.25)
-            text = shown()
-        # A doubled letter may still be on its way: read until two reads agree.
-        for _ in range(4):
-            sleep(0.2)
-            again = shown()
-            if again == text:
-                break
-            text = again
-        return text
+        # RIME separates syllables in the preedit with a space or an apostrophe.
+        return settled_text(
+            lambda: read().replace("'", "").replace(" ", ""), length, clock, sleep
+        )
 
     def type_word(word: str, hold: float, interval: float) -> dict:
         record: dict = {
@@ -331,12 +366,12 @@ def measure(
         if composing is not None and composing():
             raise RuntimeError("a composition is still open over an empty field")
 
-    error = _attempt(run)
+    error = attempt(run)
     if error:
         result["error"] = error
     if state["backspace"] is not None:
         # Only a field this measurement found empty is emptied.
-        error = _attempt(restore)
+        error = attempt(restore)
         result["restored"] = error is None
         if error:
             result["restore_error"] = error
@@ -407,7 +442,7 @@ def record_touches(
             emit(line)
         found.append(result)
 
-    error = _attempt(add)
+    error = attempt(add)
     if error:
         with suppress(Exception):
             emit(f"FAST_TYPING_TOUCHES not recorded: {error}")
