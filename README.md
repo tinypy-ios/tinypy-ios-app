@@ -11,7 +11,7 @@ TinyPY is a standalone Simplified Chinese Pinyin keyboard. It brings TinyPY’s 
 This beta, 2.1.4 (3006), has only been run on iOS 27 simulators; nobody has used it on a real iPhone yet. **关于 TinyPY** shows commit `563353f`.
 
 - Changed since build 2601: letters lost or swapped in fast typing. On the iOS 27 simulator the keys of 2601 received a touch about 0.09 s after the system did. On iOS 18 and later the keys now take their touch from a UIKit recognizer, and the key preview bubble no longer takes the next tap. The same scripted fast taps (14–15 a second) now type 20 of 20 words in each of two runs. iOS 16.3–17 keeps the old gesture and was not tested.
-- Still open: the keyboard can crash as it appears (tap the text field again, or hold the globe key and pick TinyPY); in one test run a tap on 删除 closed the menu without deleting the word (long-press again); VoiceOver, iPad, and updating from 1801 or 2601 are untried.
+- Still open: the keyboard can crash as it appears (tap the text field again, or hold the globe key and pick TinyPY); one of 19 recorded taps on 删除 closed the menu without deleting the word (long-press again); VoiceOver, iPad, and updating from 1801 or 2601 are untried.
 
 For iOS issues, tell the person who sent the link what happened and include the device, the iOS version, and the version and commit shown in **关于 TinyPY**. The full notes are in [中文](README.zh-CN.md).
 
@@ -64,7 +64,7 @@ pytest appium
 Use `/Applications/Xcode.app/Contents/Applications/Accessibility Inspector.app` to check identifier of UI elements.
 
 ## Build for iOS device
-These contributor commands generate the **unsigned** `Fcitx5.ipa`; `Fcitx5.app` is the internal bundle name. To distribute TinyPY, use the `TinyPY Ad Hoc` workflow with the verified OS64 artifact. Share the private Safari installation page, which serves the signed `TinyPY.ipa`.
+These contributor commands generate the **unsigned** `Fcitx5.ipa`; `Fcitx5.app` is the internal bundle name. The beta is distributed through TestFlight: the `TinyPY Ad Hoc` workflow (`operation=testflight`, then `testflight-public`) signs and uploads the verified OS64 artifact. Its Ad Hoc operations, which serve a signed `TinyPY.ipa` from a private Safari installation page to registered devices, are an alternate route that is not in use.
 
 Below assumes you've already done with simulator.
 
