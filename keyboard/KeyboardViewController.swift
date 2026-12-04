@@ -711,9 +711,46 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     answerFullAccessProbe(textDocumentProxy.documentContextBeforeInput)
   }
 
+  // Experiment (side branch, not released): a gesture recognizer with delaysTouchesBegan holds a
+  // touch back from the views under it until it fails. The keys heard of a touch a median 93 ms
+  // after UIKit did (iOS 27 simulator), and typed fast taps in the wrong order. This switches the
+  // delay off on every recognizer between the keys and the window, and logs what it found.
+  private func stopTouchDelays() {
+    var holders: [UIView] = []
+    var current: UIView? = hostingController?.view ?? view
+    while let holder = current {
+      holders.append(holder)
+      current = holder.superview
+    }
+    var names: [String] = []
+    var changed = 0
+    for holder in holders {
+      for recognizer in holder.gestureRecognizers ?? [] {
+        if recognizer is TouchTraceRecognizer {
+          continue
+        }
+        let began = recognizer.delaysTouchesBegan ? 1 : 0
+        let ended = recognizer.delaysTouchesEnded ? 1 : 0
+        let cancels = recognizer.cancelsTouchesInView ? 1 : 0
+        names.append("\(String(describing: type(of: recognizer))):\(began)\(ended)\(cancels)")
+        if recognizer.delaysTouchesBegan || recognizer.delaysTouchesEnded {
+          changed += 1
+        }
+        recognizer.delaysTouchesBegan = false
+        recognizer.delaysTouchesEnded = false
+      }
+    }
+    let found = names.isEmpty ? "none" : names.joined(separator: ",")
+    let window = view.window == nil ? 0 : 1
+    logLatency(
+      "touch_delays window=\(window) holders=\(holders.count) seen=\(names.count)"
+        + " changed=\(changed) classes=\(found)")
+  }
+
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     logLatency("view_did_appear")
+    stopTouchDelays()
     // Read again once the keyboard is on screen: this corrects a read that failed or was stale
     // in viewWillAppear.
     refreshInputTraits()
