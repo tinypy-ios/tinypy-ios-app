@@ -211,13 +211,17 @@ def test_every_finished_touch_is_traced_once_with_one_of_six_outcomes() -> None:
     assert not re.search(r"\breturn\n", finish)
 
 
-def test_the_trace_record_names_no_key_and_is_what_the_parser_reads() -> None:
+def test_the_trace_record_carries_no_text_and_is_what_the_parser_reads() -> None:
+    """Round 14 (diagnostic build): the record also gives the release event's time, the
+    centre of the key and when the release was handled, after the fields the parser reads."""
     source = KEY.read_text(encoding="utf-8")
     log = swift_function(source, "func logKeyTouchFinished(")
 
     assert log.startswith(
-        "func logKeyTouchFinished(eventMs: Int, processingMs: Int, timerFired: Bool, "
-        "outcome: String) {"
+        "func logKeyTouchFinished(\n"
+        "  eventMs: Int, processingMs: Int, timerFired: Bool, outcome: String,\n"
+        "  eventTime: Date, handledNs: UInt64, kx: Int, ky: Int\n"
+        ") {"
     )
     # Same logger as the other latency records, and nothing but numbers and the outcome.
     assert 'latencyLogger.notice("\\(message, privacy: .public)")' in log
@@ -233,6 +237,10 @@ def test_the_trace_record_names_no_key_and_is_what_the_parser_reads() -> None:
         "timerFired",
         "outcome",
         "message",
+        "eventNs",
+        "kx",
+        "ky",
+        "handledNs",
     }
 
     # Build the line as Swift would and read it back.
@@ -243,10 +251,18 @@ def test_the_trace_record_names_no_key_and_is_what_the_parser_reads() -> None:
         ("\\(processingMs)", "420"),
         ("\\(timerFired ? 1 : 0)", "1"),
         ("\\(outcome)", "late-tap"),
+        ("\\(eventNs)", "8990"),
+        ("\\(kx)", "187"),
+        ("\\(ky)", "92"),
+        ("\\(handledNs)", "8995"),
     ):
         assert message.count(interpolation) == 1, interpolation
         message = message.replace(interpolation, value)
     assert "\\(" not in message
+    # The new fields follow the ones the parser reads.
+    assert message.endswith(
+        " timer=1 outcome=late-tap event_ns=8990 kx=187 ky=92 handled_ns=8995"
+    )
 
     assert latency.parse_ndjson(ndjson((7, message))) == [
         latency.Event(

@@ -73,6 +73,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   nonisolated(unsafe) private var countedAsLive = false
   private var hostingController: UIHostingController<VirtualKeyboardView>?
   private var hostingConstraints = [NSLayoutConstraint]()
+  // Diagnostic only (round 14): logs the touches UIKit delivers, see TouchTrace.swift.
+  private var touchTraceRecognizer: TouchTraceRecognizer?
   var removedBySlide = ""
   // Reject queued C++ callbacks after the controller stops accepting input. Its program and
   // documentIdentifier may remain unchanged between viewWillDisappear and deinit. This also stays
@@ -597,11 +599,19 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     ]
     NSLayoutConstraint.activate(hostingConstraints)
     hostingController.didMove(toParent: self)
+
+    let touchTrace = TouchTraceRecognizer.make()
+    hostingController.view.addGestureRecognizer(touchTrace)
+    touchTraceRecognizer = touchTrace
   }
 
   private func uninstallHostingController() {
     guard let hostingController else { return }
 
+    if let touchTrace = touchTraceRecognizer {
+      hostingController.view.removeGestureRecognizer(touchTrace)
+      touchTraceRecognizer = nil
+    }
     hostingController.willMove(toParent: nil)
     NSLayoutConstraint.deactivate(hostingConstraints)
     hostingConstraints.removeAll()

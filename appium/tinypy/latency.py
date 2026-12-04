@@ -14,12 +14,21 @@ EVENT_RE = re.compile(r"\bevent=([a-z_]+)\b")
 TIMESTAMP_RE = re.compile(r"\bt_ns=(\d+)\b")
 # One record per finished touch (logKeyTouchFinished in uipanel/Key.swift): event_ms is the
 # time between the touch-down and release events, processing_ms the time between handling
-# them. It names no key and carries no text.
+# them. It carries no text. The diagnostic build of round 14 appends event_ns, kx, ky and
+# handled_ns to the line; they are not read here.
 TOUCH_EVENT = "key_touch_finished"
 TOUCH_RE = re.compile(
     r"\bevent_ms=(-?\d+) processing_ms=(-?\d+) timer=([01]) outcome=([a-z-]+)"
 )
 TOUCH_OUTCOMES = ("tap", "hold", "slide", "swipe", "late-tap", "none")
+# Diagnostic build of round 14 only: one record per touch that begins, ends or is cancelled
+# at the extension's UIKit boundary (keyboard/TouchTrace.swift). batch is the number of
+# touches UIKit delivered in the same callback. The build's other new records
+# (key_touch_started, key_touch_restart_while_pressed, key_touch_end_orphan) are parsed as
+# events and counted nowhere; they are read from latency.ndjson.
+UIKIT_TOUCH_EVENT = "uikit_touch"
+UIKIT_TOUCH_RE = re.compile(r"\bphase=([a-z]+) serial=\d+ .*\bbatch=(\d+)\b")
+UIKIT_TOUCH_PHASES = ("began", "ended", "cancelled")
 # How the keyboard answered a document state that differed from the one it remembered
 # (resetForChangedDocument and the polling timer in keyboard/KeyboardViewController.swift).
 # The *_skipped and *_deferred events are resets that would have emptied the engine while a
@@ -47,6 +56,12 @@ class Touch:
 
 
 @dataclass(frozen=True)
+class UikitTouch:
+    phase: str
+    batch: int
+
+
+@dataclass(frozen=True)
 class Event:
     kind: str
     timestamp_ns: int
@@ -54,6 +69,7 @@ class Event:
     touch: Touch | None = None
     # When the record was logged, in seconds since the epoch; None if the log gave no time.
     logged_at: float | None = None
+    uikit_touch: UikitTouch | None = None
 
 
 def _logged_at(record: dict) -> float | None:
@@ -79,6 +95,13 @@ def _touch(message: str) -> Touch | None:
     )
 
 
+def _uikit_touch(message: str) -> UikitTouch | None:
+    fields = UIKIT_TOUCH_RE.search(message)
+    if fields is None:
+        return None
+    return UikitTouch(fields.group(1), int(fields.group(2)))
+
+
 def parse_ndjson(lines: str) -> list[Event]:
     events = []
     for line in lines.splitlines():
@@ -95,9 +118,15 @@ def parse_ndjson(lines: str) -> list[Event]:
             pid = record.get("processID") or 0
             kind = event.group(1)
             touch = _touch(message) if kind == TOUCH_EVENT else None
+            uikit = _uikit_touch(message) if kind == UIKIT_TOUCH_EVENT else None
             events.append(
                 Event(
-                    kind, int(timestamp.group(1)), int(pid), touch, _logged_at(record)
+                    kind,
+                    int(timestamp.group(1)),
+                    int(pid),
+                    touch,
+                    _logged_at(record),
+                    uikit,
                 )
             )
     return sorted(events, key=lambda item: item.timestamp_ns)
@@ -171,6 +200,26 @@ def touches_between(events: list[Event], start: float, end: float) -> dict:
         "count": len(touches),
         "event_ms": [touch.event_ms for touch in touches],
         "outcomes": outcomes,
+    }
+
+
+def summarize_uikit_touches(events: list[Event]) -> dict:
+    """Count the touch records of the UIKit boundary trace by phase.
+
+    `max_batch` is the largest number of touches UIKit delivered in one callback; more than
+    one means touches arrived together. A log from a build without the trace gives zero
+    counts.
+    """
+    records = [event for event in events if event.kind == UIKIT_TOUCH_EVENT]
+    touches = [event.uikit_touch for event in records if event.uikit_touch is not None]
+    phases = dict.fromkeys(UIKIT_TOUCH_PHASES, 0)
+    for touch in touches:
+        phases[touch.phase] = phases.get(touch.phase, 0) + 1
+    return {
+        "count": len(touches),
+        "unreadable": len(records) - len(touches),
+        "phases": phases,
+        "max_batch": max((touch.batch for touch in touches), default=None),
     }
 
 
@@ -251,6 +300,7 @@ def summarize(events: list[Event]) -> dict:
         "first_frame_ms": _summary(first_frame_latencies, include_max=False),
         "warm_presentation_ms": _summary(warm_latencies, include_max=False),
         "touches": summarize_touches(events),
+        "uikit_touches": summarize_uikit_touches(events),
         "document_resets": summarize_resets(events),
         "method": (
             "per keyboard process; key = latest key press to the next candidate update within "

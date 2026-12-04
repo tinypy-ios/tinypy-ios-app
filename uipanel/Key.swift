@@ -15,12 +15,52 @@ private func logKeyTouch() {
 
 // One record per finished touch, for the question "was the finger slow, or the main thread?".
 // eventMs is the time between the touch-down and release events, processingMs the time between
-// handling them. It names no key and carries no text.
-func logKeyTouchFinished(eventMs: Int, processingMs: Int, timerFired: Bool, outcome: String) {
+// handling them. It carries no text. Diagnostic build (round 14, never released): it also gives
+// the release event's time on the uptime clock, the centre of the key (kx, ky), which names the
+// key by position, and when the release was handled. New fields go at the end of the line.
+func logKeyTouchFinished(
+  eventMs: Int, processingMs: Int, timerFired: Bool, outcome: String,
+  eventTime: Date, handledNs: UInt64, kx: Int, ky: Int
+) {
   let now = DispatchTime.now().uptimeNanoseconds
+  let eventNs = keyTouchEventUptime(eventTime)
   var message = "event=key_touch_finished t_ns=\(now)"
   message += " event_ms=\(eventMs) processing_ms=\(processingMs)"
   message += " timer=\(timerFired ? 1 : 0) outcome=\(outcome)"
+  message += " event_ns=\(eventNs) kx=\(kx) ky=\(ky) handled_ns=\(handledNs)"
+  latencyLogger.notice("\(message, privacy: .public)")
+}
+
+// The time a gesture value carries (a wall-clock Date) on the uptime clock of the other records.
+// Approximate: the two clocks are read one after the other, and the wall clock can be set.
+func keyTouchEventUptime(_ eventTime: Date) -> UInt64 {
+  let now = DispatchTime.now().uptimeNanoseconds
+  let age = (Date().timeIntervalSince(eventTime) * 1_000_000_000).rounded()
+  // More than an hour either way is no touch of this session.
+  if !age.isFinite || abs(age) > 3.6e12 {
+    return 0
+  }
+  if age < 0 {
+    return now + UInt64(-age)
+  }
+  let elapsed = UInt64(age)
+  return now > elapsed ? now - elapsed : 0
+}
+
+// A key's centre in whole points, for the trace.
+func keyTracePoint(_ value: CGFloat) -> Int {
+  if !value.isFinite {
+    return 0
+  }
+  return Int(max(-1_000_000, min(1_000_000, value)))
+}
+
+// Diagnostic records of round 14 (never released): key_touch_started, key_touch_end_orphan and
+// key_touch_restart_while_pressed. handledNs is when the gesture callback ran, kx and ky the
+// centre of the key. No text.
+func logKeyTouchTrace(_ event: String, handledNs: UInt64, eventTime: Date, kx: Int, ky: Int) {
+  var message = "event=\(event) t_ns=\(handledNs)"
+  message += " event_ns=\(keyTouchEventUptime(eventTime)) kx=\(kx) ky=\(ky)"
   latencyLogger.notice("\(message, privacy: .public)")
 }
 

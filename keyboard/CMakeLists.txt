@@ -34,6 +34,7 @@ function(add_keyboard_extension keyboard language targets)
         "${PROJECT_SOURCE_DIR}/keyboard/UndoRedo.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/util.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/SyncConfig.swift"
+        "${PROJECT_SOURCE_DIR}/keyboard/TouchTrace.swift"
     )
 
     configure_file(

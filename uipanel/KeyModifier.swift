@@ -69,6 +69,8 @@ struct KeyModifier: ViewModifier {
   @State private var lastTouchEventTime: Date?
   @State private var touchStartUptime: UInt64 = 0
   @State private var timerFiredDuringTouch = false
+  // Diagnostic only (round 14): key_touch_restart_while_pressed was logged for this touch.
+  @State private var didLogTouchRestart = false
 
   let x: CGFloat
   let y: CGFloat
@@ -152,10 +154,40 @@ struct KeyModifier: ViewModifier {
     }
   }
 
+  // Diagnostic records of round 14 (never released). They change nothing a key does.
+  private func traceTouch(_ event: String, _ handledNs: UInt64, _ eventTime: Date) {
+    logKeyTouchTrace(
+      event, handledNs: handledNs, eventTime: eventTime,
+      kx: keyTracePoint(bubbleX), ky: keyTracePoint(bubbleY))
+  }
+
+  // The gesture reports a change while the key is pressed, and the value looks like a new
+  // touch-down: another start location, or no movement at all. Logged once per touch; the
+  // change is then handled as a move, as before.
+  private func traceRestartWhilePressed(_ value: DragGesture.Value) {
+    if didLogTouchRestart {
+      return
+    }
+    var restarted = value.translation == CGSize.zero
+    if let start = startLocation {
+      let dx = abs(value.startLocation.x - start.x)
+      let dy = abs(value.startLocation.y - start.y)
+      if dx > 0.5 || dy > 0.5 {
+        restarted = true
+      }
+    }
+    if restarted {
+      didLogTouchRestart = true
+      let now = DispatchTime.now().uptimeNanoseconds
+      traceTouch("key_touch_restart_while_pressed", now, value.time)
+    }
+  }
+
   private func onTouchStart(_ location: CGPoint, _ eventTime: Date) {
     if isTouchStarted {
       return
     }
+    traceTouch("key_touch_started", DispatchTime.now().uptimeNanoseconds, eventTime)
     isTouchStarted = true
     touchDownEventTime = eventTime
     lastTouchEventTime = eventTime
@@ -298,7 +330,12 @@ struct KeyModifier: ViewModifier {
       logKeyTouchFinished(
         eventMs: getMilliseconds(eventTime.timeIntervalSince(downEventTime)),
         processingMs: getMilliseconds(Double(processingNanoseconds) / 1_000_000_000),
-        timerFired: timerFired, outcome: outcome)
+        timerFired: timerFired, outcome: outcome,
+        eventTime: eventTime, handledNs: endUptime,
+        kx: keyTracePoint(bubbleX), ky: keyTracePoint(bubbleY))
+    } else {
+      // A release with no recorded start.
+      traceTouch("key_touch_end_orphan", endUptime, eventTime)
     }
   }
 
@@ -323,6 +360,7 @@ struct KeyModifier: ViewModifier {
       touchDownEventTime = nil
       lastTouchEventTime = nil
       timerFiredDuringTouch = false
+      didLogTouchRestart = false
     }
 
     if !isTouchAccepted {
@@ -416,6 +454,7 @@ struct KeyModifier: ViewModifier {
             if !isPressed {
               onTouchStart(value.startLocation, value.time)
             } else {
+              traceRestartWhilePressed(value)
               lastTouchEventTime = value.time
               onTouchMove(value.location)
             }
