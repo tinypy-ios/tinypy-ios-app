@@ -64,11 +64,14 @@ struct KeyboardView: View {
         renderRow(row, index, CGFloat(index) * height - topOffset, width, height)
       }
       if bubbleLabel != nil || !bubbleItems.isEmpty {
+        // The bubble only shows: a touch on it belongs to the key underneath.
         BubbleView(
           x: bubbleX, y: bubbleY, width: bubbleWidth, height: bubbleHeight,
           keyboardWidth: width, background: bubbleBackground, shadow: bubbleShadow,
           label: bubbleLabel, items: bubbleItems, index: bubbleIndex,
-          highlight: bubbleHighlight, fontSize: bubbleFontSize)
+          highlight: bubbleHighlight, fontSize: bubbleFontSize
+        )
+        .allowsHitTesting(false)
       }
     }
     .frame(height: keyboardHeight)

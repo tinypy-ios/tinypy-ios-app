@@ -103,7 +103,9 @@ struct NumpadView: View {
             items: viewModel.bubbleItems,
             index: viewModel.bubbleIndex,
             highlight: viewModel.bubbleHighlight,
-            fontSize: viewModel.bubbleFontSize)
+            fontSize: viewModel.bubbleFontSize
+          )
+          .allowsHitTesting(false)
         }
       }
       .frame(width: width, height: keyboardHeight)

@@ -296,6 +296,24 @@ def test_the_cancel_record_is_read_as_an_event_of_its_own() -> None:
     assert (touches["count"], touches["unreadable"]) == (0, 0)
 
 
+# The bubble
+
+
+def test_the_bubble_never_takes_a_touch_meant_for_a_key() -> None:
+    # The bubble covers the pressed key and the key above it until the next frame is drawn.
+    # A touch landing there in that time (a doubled letter, n then j) went to the bubble.
+    for name in ("Keyboard.swift", "Numpad.swift"):
+        source = (ROOT / "uipanel" / name).read_text(encoding="utf-8")
+        assert source.count("BubbleView(") == 1, name
+        assert re.search(
+            r"BubbleView\([^()]*\)\s*(?://[^\n]*\s*)?\.allowsHitTesting\(false\)\n",
+            source,
+        ), name
+    bubble = (ROOT / "uipanel" / "Bubble.swift").read_text(encoding="utf-8")
+    for handler in (".gesture(", "onTapGesture", "onLongPressGesture", "Button("):
+        assert handler not in bubble, handler
+
+
 # The build
 
 
