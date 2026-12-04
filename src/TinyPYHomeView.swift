@@ -179,6 +179,7 @@ struct TinyPYHomeView: View {
   @State private var showingRestoreAll = false
 
   var body: some View {
+    let canEditPartOfSpeech = model.canEditSharedData && model.glossEnabled
     List {
       setupSection
       Section("试一试") {
@@ -201,6 +202,7 @@ struct TinyPYHomeView: View {
             get: { model.glossEnabled },
             set: { model.setGloss(hints: $0, pos: model.partOfSpeechEnabled) })
         )
+        .tint(model.canEditSharedData ? nil : Color(uiColor: .systemGray))
         .disabled(!model.canEditSharedData)
         .accessibilityIdentifier("TinyPYHome-GlossToggle")
         Toggle(
@@ -209,15 +211,21 @@ struct TinyPYHomeView: View {
             get: { model.partOfSpeechEnabled },
             set: { model.setGloss(hints: model.glossEnabled, pos: $0) })
         )
-        .disabled(!model.canEditSharedData || !model.glossEnabled)
+        .tint(canEditPartOfSpeech ? nil : Color(uiColor: .systemGray))
+        .disabled(!canEditPartOfSpeech)
         .accessibilityIdentifier("TinyPYHome-PartOfSpeechToggle")
+        if model.canEditSharedData && !model.glossEnabled {
+          Text("先打开「显示英文释义」。")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+        sharedControlNote
         NavigationLink {
           UserGlossView(canEdit: model.canEditSharedData, fullAccess: model.fullAccess)
         } label: {
           Text("自定义释义")
         }
         .accessibilityIdentifier("TinyPYHome-UserGloss")
-        sharedControlNote
       }
       deletedPhrasesSection
       moreSection
@@ -350,12 +358,12 @@ struct TinyPYHomeView: View {
   private var deletedPhrasesSection: some View {
     Section("共享删词记录") {
       if !appGroupAvailable {
-        Text("此安装无法与键盘共享数据。")
+        Text("这个版本里，应用和键盘各存各的数据。")
           .foregroundStyle(.secondary)
           .accessibilityIdentifier("TinyPYHome-SharedDataUnavailable")
       } else {
         if !model.canEditSharedData {
-          Text("这里显示的是共享记录；没开完全访问时，键盘会用自己的记录。")
+          Text("没开完全访问时，键盘用自己的删词记录。")
             .font(.footnote)
             .foregroundStyle(.secondary)
           sharedControlNote
@@ -364,7 +372,7 @@ struct TinyPYHomeView: View {
           .font(.footnote)
           .foregroundStyle(.secondary)
         if model.deletedPhrases.isEmpty {
-          Text("共享列表里没有删词记录。")
+          Text("还没有共享的删词记录。")
             .foregroundStyle(.secondary)
             .accessibilityIdentifier("TinyPYHome-DeletedEmpty")
         } else {
@@ -416,6 +424,7 @@ struct TinyPYHomeView: View {
           get: { model.showsKeyboardToolbar },
           set: { model.setKeyboardToolbar($0) })
       )
+      .tint(model.canEditSharedData ? nil : Color(uiColor: .systemGray))
       .disabled(!model.canEditSharedData)
       .accessibilityIdentifier("TinyPYHome-KeyboardToolbarToggle")
       sharedControlNote
@@ -437,27 +446,48 @@ private struct TinyPYAccessCheckView: View {
   let onResult: (Bool) -> Void
   @Environment(\.dismiss) private var dismiss
   @FocusState private var focused: Bool
-  @State private var probe = tinyPYFullAccessMagicText
+  @State private var probe: TinyPYFullAccessProbe
+  @State private var probeText: String
+
+  init(onResult: @escaping (Bool) -> Void) {
+    self.onResult = onResult
+    let probe = TinyPYFullAccessProbe()
+    _probe = State(initialValue: probe)
+    _probeText = State(initialValue: probe.text)
+  }
 
   var body: some View {
     NavigationStack {
       Form {
-        Text("长按地球键，选「TinyPY 拼音」。")
-        TextField("检查完全访问", text: $probe)
-          .focused($focused)
-          .textInputAutocapitalization(.never)
-          .autocorrectionDisabled()
-          .opacity(0)
-          .accessibilityHidden(true)
-          .onChange(of: probe) { value in
-            if value == tinyPYFullAccessMagicText + syncConfigFullAccess {
-              onResult(true)
-            } else if value == tinyPYFullAccessMagicText + syncConfigNoFullAccess {
-              onResult(false)
-            } else if value != tinyPYFullAccessMagicText {
-              probe = tinyPYFullAccessMagicText
-            }
+        HStack(spacing: 12) {
+          ProgressView()
+            .accessibilityHidden(true)
+          VStack(alignment: .leading, spacing: 4) {
+            Text("正在等键盘回答…")
+            Text("键盘不是 TinyPY 的话，长按地球键，选「TinyPY 拼音」。")
+              .font(.footnote)
+              .foregroundStyle(.secondary)
           }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("TinyPYAccessWaiting")
+        .overlay {
+          TextField("检查完全访问", text: $probeText)
+            .focused($focused)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .opacity(0)
+            .accessibilityHidden(true)
+            .onChange(of: probeText) { value in
+              if let allowed = probe.result(in: value) {
+                onResult(allowed)
+              } else if value != probe.text {
+                let newProbe = TinyPYFullAccessProbe()
+                probe = newProbe
+                probeText = newProbe.text
+              }
+            }
+        }
       }
       .navigationTitle("检查完全访问")
       .navigationBarTitleDisplayMode(.inline)

@@ -116,6 +116,10 @@ jobs:
           # repository variable TINYPY_FAST_TYPING, e.g. "3" or "123"; unset: in none. It is
           # a record, not a check, so a re-run can leave it out without a new commit.
           TINYPY_FAST_TYPING: ${{ contains(vars.TINYPY_FAST_TYPING || '', format('{0}', matrix.attempt)) && '1' || '0' }}
+          # The same for the first-input record (first-input.json: tap on the field to the first
+          # letter's result, TinyPY against Apple's keyboard): repository variable
+          # TINYPY_FIRST_INPUT. A trial that cannot complete is written down, not failed.
+          TINYPY_FIRST_INPUT: ${{ contains(vars.TINYPY_FIRST_INPUT || '', format('{0}', matrix.attempt)) && '1' || '0' }}
         run: python appium/tinypy/run_ci.py build/e2e/download
 
       - name: Collect TinyPY crash reports

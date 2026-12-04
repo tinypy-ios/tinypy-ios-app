@@ -12,7 +12,6 @@ private let expandDividerColor = Color(
 private let modernExpandButtonWidth: CGFloat = 45
 private let modernExpandIconWidth: CGFloat = 16
 private let modernExpandDividerHeight: CGFloat = 34
-private let candidateTrailingFadeWidth: CGFloat = 16
 
 private enum CandidateCoordinateSpace: Hashable {
   case grid, strip
@@ -22,7 +21,7 @@ private struct CandidateViewport: PreferenceKey {
   struct Frames: Equatable {
     var content: CGRect?
     var viewport: CGSize?
-    var firstCandidate: CGRect?
+    var cells: [Int: CGRect] = [:]
   }
 
   static let defaultValue = Frames()
@@ -31,7 +30,46 @@ private struct CandidateViewport: PreferenceKey {
     let next = nextValue()
     value.content = next.content ?? value.content
     value.viewport = next.viewport ?? value.viewport
-    value.firstCandidate = next.firstCandidate ?? value.firstCandidate
+    value.cells.merge(next.cells) { _, latest in latest }
+  }
+}
+
+private enum StripClipping: Equatable {
+  case hidden
+  case truncated(offset: CGFloat, width: CGFloat)
+}
+
+private func stripClipping(_ frames: CandidateViewport.Frames) -> [Int: StripClipping] {
+  guard let width = frames.viewport?.width, width > 0 else { return [:] }
+  let epsilon: CGFloat = 0.000_001
+  var clipping: [Int: StripClipping] = [:]
+  for (index, cell) in frames.cells where cell.maxX > 0 && cell.minX < width {
+    if cell.width > width + epsilon {
+      // Keep the scroll slot at its natural width. Fit the label into the visible part.
+      let start = max(0, cell.minX)
+      let visibleWidth = min(width, cell.maxX) - start
+      let minimumWidth = 2 * candidateHorizontalPadding + candidateFontSize
+      clipping[index] =
+        visibleWidth >= minimumWidth
+        ? .truncated(offset: start - cell.minX, width: visibleWidth) : .hidden
+    } else if cell.maxX > width + epsilon {
+      clipping[index] = .hidden
+    }
+  }
+  return clipping
+}
+
+private struct CandidateStripScrollPhase: ViewModifier {
+  @Binding var isMoving: Bool
+
+  func body(content: Content) -> some View {
+    if #available(iOS 18.0, *) {
+      content.onScrollPhaseChange { _, phase in
+        isMoving = phase == .interacting || phase == .decelerating || phase == .animating
+      }
+    } else {
+      content
+    }
   }
 }
 
@@ -101,12 +139,93 @@ struct CandidateBarView: View {
   @Binding var expanded: Bool
   @Binding var pendingScroll: Int
   @State private var gridContent = CGRect.zero
-  @State private var stripFadeWidth: CGFloat = 0
+  @State private var clippedStripCells: [Int: StripClipping] = [:]
+  @State private var stripIsMoving = false
 
   private func loadMoreCandidates(_ start: Int, _ count: Int) {
     if pendingScroll < start {
       pendingScroll = start
       scroll(inputContext, revision, Int32(start), Int32(count))
+    }
+  }
+
+  private func compactCandidate(_ candidate: CandidateEntry, index: Int, height: CGFloat)
+    -> CandidateView
+  {
+    CandidateView(
+      candidate: candidate, inputContext: inputContext,
+      revision: revision, index: index, highlighted: highlighted,
+      height: height, expanded: false, minimumWidth: nil)
+  }
+
+  private func compactStrip(width: CGFloat, height: CGFloat, inset: CGFloat, proxy: ScrollViewProxy)
+    -> some View
+  {
+    ScrollView(.horizontal) {
+      // LazyHStack triggers onAppear only when a candidate scrolls into view.
+      LazyHStack(spacing: candidateGap) {
+        ForEach(Array(candidates.enumerated()), id: \.offset) { index, candidate in
+          let clipping = stripIsMoving ? nil : clippedStripCells[index]
+          compactCandidate(candidate, index: index, height: height)
+            .minimumScaleFactor(index == 0 ? 0.5 : 1)
+            .frame(maxWidth: index == 0 ? width : nil)
+            .opacity(clipping == nil ? 1 : 0)
+            .allowsHitTesting(clipping == nil)
+            .accessibilityHidden(clipping != nil)
+            .overlay(alignment: .leading) {
+              if case .truncated(let offset, let width)? = clipping {
+                compactCandidate(candidate, index: index, height: height)
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+                  .minimumScaleFactor(0.5)
+                  .frame(width: width)
+                  .padding(.leading, offset)
+              }
+            }
+            .background {
+              GeometryReader { geometry in
+                let rect = geometry.frame(in: .named(CandidateCoordinateSpace.strip))
+                Color.clear.preference(
+                  key: CandidateViewport.self, value: .init(cells: [index: rect]))
+              }
+            }
+            .onAppear {
+              if pendingScroll >= 0 && !scrollEnd
+                && index == candidates.count - candidateCountInRow
+              {
+                loadMoreCandidates(candidates.count, candidateCountInRow)
+              }
+            }
+        }
+      }
+      .frame(height: height)
+      // Re-render so the first candidate exists when scrolling back to it.
+      .id(batch)
+    }
+    .frame(width: candidates.isEmpty && !showsLayerBackButton ? nil : width)
+    .background {
+      GeometryReader { geometry in
+        Color.clear.preference(key: CandidateViewport.self, value: .init(viewport: geometry.size))
+      }
+    }
+    .coordinateSpace(name: CandidateCoordinateSpace.strip)
+    .onPreferenceChange(CandidateViewport.self) { frames in
+      let clipping = stripClipping(frames)
+      if clippedStripCells != clipping {
+        clippedStripCells = clipping
+      }
+    }
+    .modifier(CandidateStripScrollPhase(isMoving: $stripIsMoving))
+    .onDisappear { stripIsMoving = false }
+    .scrollIndicators(.hidden)
+    .padding(.leading, inset)
+    .onChange(of: [batch, highlighted]) { newValues in
+      // Watch batch so loading more candidates does not reset the scroll position.
+      let newHighlighted = newValues[1]
+      // Test in mozc by typing mizu and space through all candidates.
+      proxy.scrollTo(
+        newHighlighted,
+        anchor: newHighlighted == candidates.count - 1 ? .leading : .trailing)
     }
   }
 
@@ -214,83 +333,8 @@ struct CandidateBarView: View {
                 }
             }
           } else {
-            ScrollView(.horizontal) {
-              // LazyHStack triggers onAppear only when a candidate scrolls into view.
-              LazyHStack(spacing: candidateGap) {
-                ForEach(Array(candidates.enumerated()), id: \.offset) { index, candidate in
-                  CandidateView(
-                    candidate: candidate, inputContext: inputContext,
-                    revision: revision, index: index, highlighted: highlighted,
-                    height: barHeightExcludePreedit, expanded: false, minimumWidth: nil
-                  )
-                  .minimumScaleFactor(index == 0 ? 0.5 : 1)
-                  .frame(maxWidth: index == 0 ? stripWidth : nil)
-                  .background {
-                    if index == 0 {
-                      GeometryReader { geometry in
-                        let rect = geometry.frame(in: .named(CandidateCoordinateSpace.strip))
-                        Color.clear.preference(
-                          key: CandidateViewport.self, value: .init(firstCandidate: rect))
-                      }
-                    }
-                  }
-                  .onAppear {
-                    if pendingScroll >= 0 && !scrollEnd
-                      && index == candidates.count - candidateCountInRow
-                    {
-                      loadMoreCandidates(candidates.count, candidateCountInRow)
-                    }
-                  }
-                }
-              }.frame(
-                height: barHeightExcludePreedit
-              )
-              // Re-render so the first candidate exists when scrolling back to it.
-              .id(batch)
-              .background {
-                GeometryReader { geometry in
-                  let rect = geometry.frame(in: .named(CandidateCoordinateSpace.strip))
-                  Color.clear.preference(key: CandidateViewport.self, value: .init(content: rect))
-                }
-              }
-            }.frame(width: candidates.isEmpty && !showsLayerBackButton ? nil : stripWidth)
-              .background {
-                GeometryReader { geometry in
-                  Color.clear.preference(
-                    key: CandidateViewport.self, value: .init(viewport: geometry.size))
-                }
-              }
-              .coordinateSpace(name: CandidateCoordinateSpace.strip)
-              .onPreferenceChange(CandidateViewport.self) { frames in
-                guard let content = frames.content, let viewport = frames.viewport,
-                  content.maxX > viewport.width + 1
-                else {
-                  stripFadeWidth = 0
-                  return
-                }
-                let firstEnd = max(0, frames.firstCandidate?.maxX ?? 0)
-                stripFadeWidth = max(0, min(candidateTrailingFadeWidth, viewport.width - firstEnd))
-              }
-              .scrollIndicators(.hidden)
-              .mask(alignment: .trailing) {
-                HStack(spacing: 0) {
-                  Rectangle()
-                  if stripFadeWidth > 0 {
-                    LinearGradient(
-                      colors: [.black, .clear], startPoint: .leading, endPoint: .trailing
-                    ).frame(width: stripFadeWidth)
-                  }
-                }
-              }
-              .padding(.leading, stripInset)
-              .onChange(of: [batch, highlighted]) { newValues in
-                // Watch batch so loading more candidates does not reset the scroll position.
-                let newHighlighted = newValues[1]
-                // Test in mozc by typing mizu and space through all candidates.
-                proxy.scrollTo(
-                  newHighlighted,
-                  anchor: newHighlighted == candidates.count - 1 ? .leading : .trailing)
-              }
+            compactStrip(
+              width: stripWidth, height: barHeightExcludePreedit, inset: stripInset, proxy: proxy)
           }
         }
 

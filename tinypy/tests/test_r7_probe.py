@@ -10,6 +10,7 @@ def test_keyboard_answers_the_full_access_probe_again_when_the_answer_was_lost()
     answer = keyboard[keyboard.index("private func answerFullAccessProbe") :]
     answer = answer[: answer.index("override func viewWillAppear")]
 
-    assert "guard textBefore == tinyPYFullAccessMagicText" in answer
-    assert "timeIntervalSince(fullAccessProbeAnsweredAt) > 1" in answer
+    assert "lastFullAccessProbeAnswer.token == probe.token" in answer
+    assert "now < lastFullAccessProbeAnswer.retryAt" in answer
+    assert "lastFullAccessProbeAnswer = (probe.token, now + 1)" in answer
     assert answer.count("textDocumentProxy.insertText(") == 1

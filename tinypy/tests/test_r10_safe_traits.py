@@ -223,12 +223,21 @@ def test_the_rest_of_view_will_appear_keeps_its_order() -> None:
         "updateDisplayModeForInputTraits(nil)",
         "self.resetInput()",
         "vm.showPrivateRimeDataNotice = true",
-        "startClipboardMonitoring()",
         "startDocumentPolling()",
         "answerFullAccessProbe(hostTextBefore())",
+        'logLatency("view_will_appear_finished")',
     ]
     positions = [code.index(step) for step in steps]
     assert positions == sorted(positions)
+    # Clipboard monitoring waits for the engine's thread: it starts once the keyboard is shown.
+    assert "startClipboardMonitoring()" not in code
+    shown = swift_function(controller(), "  override func viewDidAppear(")
+    assert shown.index("refreshInputTraits()") < shown.index(
+        "if acceptsFcitxCommands {"
+    )
+    assert shown.index("if acceptsFcitxCommands {") < shown.index(
+        "startClipboardMonitoring()"
+    )
 
 
 def test_the_traits_are_read_again_once_shown_and_after_a_failure() -> None:

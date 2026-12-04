@@ -305,6 +305,6 @@ def test_private_data_notice_never_stays_over_the_candidates() -> None:
     assert "showPrivateRimeDataNotice = false" in typed, "typing must dismiss the notice"
     shown = keyboard[keyboard.index(".tinypy-private-notice-shown") :]
     shown = shown[: shown.index("startClipboardMonitoring()")]
-    assert "Task.sleep" in shown, "the notice must go away by itself"
+    assert "DispatchQueue.main.asyncAfter" in shown, "the notice must go away by itself"
     assert "createFile(atPath: noticeMarker.path" in shown, "shown once per switch to off"
     assert "removeItem(at: noticeMarker)" in shown, "Full Access on re-arms the notice"

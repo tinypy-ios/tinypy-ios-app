@@ -197,7 +197,6 @@ public func deserialize<T: Codable>(_ type: T.Type, _ s: String) -> T {
   return try! JSONDecoder().decode(type, from: s.data(using: .utf8)!)
 }
 
-public let tinyPYFullAccessMagicText = "TinyPY Full Access: "
 public let syncConfigMagicText = "Fcitx5 iOS sync config context: "
 public let syncConfigFullAccess = "1"
 public let syncConfigNoFullAccess = "0"

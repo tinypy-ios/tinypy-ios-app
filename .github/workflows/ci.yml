@@ -35,7 +35,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/swift-tests-venv"
           "$RUNNER_TEMP/swift-tests-venv/bin/python" -m pip install --quiet pytest lupa
           set +e
-          "$RUNNER_TEMP/swift-tests-venv/bin/python" -m pytest -q tinypy/tests/test_w27_paging.py tinypy/tests/test_w26_merge.py tinypy/tests/test_gloss_formatter.py tinypy/tests/test_o1_user_gloss.py tinypy/tests/test_t1_user_gloss.py >"$RUNNER_TEMP/tinypy-swift-tests.txt" 2>&1
+          "$RUNNER_TEMP/swift-tests-venv/bin/python" -m pytest -q tinypy/tests/test_w27_paging.py tinypy/tests/test_w26_merge.py tinypy/tests/test_gloss_formatter.py tinypy/tests/test_o1_user_gloss.py tinypy/tests/test_t1_user_gloss.py tinypy/tests/test_p1_full_access_probe.py >"$RUNNER_TEMP/tinypy-swift-tests.txt" 2>&1
           status=$?
           cat "$RUNNER_TEMP/tinypy-swift-tests.txt"
           if [ "$status" -ne 0 ]; then
@@ -47,6 +47,11 @@ jobs:
             exit 1
           fi
           echo "Swift host tests passed without skips"
+
+      - name: Unit tests of the latency parsers
+        run: |
+          PYTHONPATH=appium "$RUNNER_TEMP/swift-tests-venv/bin/python" -m pytest -q --noconftest \
+            appium/tinypy/test_latency.py appium/tinypy/test_first_input.py
 
   data:
     runs-on: ubuntu-24.04

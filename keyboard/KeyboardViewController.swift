@@ -104,14 +104,14 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   // How long a key press may take to come back as a preedit or a commit, with a wide margin: a
   // loaded phone takes tens of milliseconds, a starved simulator several hundred.
   private static let keyPressSettleNanoseconds: UInt64 = 1_000_000_000
-  private var answeredFullAccessProbe = false
-  private var fullAccessProbeAnsweredAt = Date.distantPast
+  private var lastFullAccessProbeAnswer: (token: String, retryAt: DispatchTime)?
   private var lastBlacklistMirror = Date.distantPast
   static let keyboard = Bundle.main.bundleURL.deletingPathExtension().lastPathComponent
   static private var clipboardText = ""
   static private var firstLoad = true
   static private var lastMigrationMode: Bool?
   static private var showedPrivateDataNotice = false
+  private static var privateDataNoticeGeneration: UInt64 = 0
   static private var returnKeyTypeShown = false
 
   private var program: String {
@@ -633,18 +633,22 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   @discardableResult
   private func answerFullAccessProbe(_ textBefore: String?) -> Bool {
-    guard textBefore == tinyPYFullAccessMagicText else {
-      answeredFullAccessProbe = false
+    guard let textBefore, let probe = TinyPYFullAccessProbe(text: textBefore),
+      hostTextSelected()?.isEmpty != false, hostTextAfter()?.isEmpty != false
+    else {
+      lastFullAccessProbeAnswer = nil
       return false
     }
     // The field still holds only the probe: nothing was answered yet, or the answer was lost
     // because the app's field was not ready. Answer again, at most once a second.
-    let now = Date()
-    if !answeredFullAccessProbe || now.timeIntervalSince(fullAccessProbeAnsweredAt) > 1 {
-      answeredFullAccessProbe = true
-      fullAccessProbeAnsweredAt = now
-      textDocumentProxy.insertText(hasFullAccess ? syncConfigFullAccess : syncConfigNoFullAccess)
+    let now = DispatchTime.now()
+    if let lastFullAccessProbeAnswer, lastFullAccessProbeAnswer.token == probe.token,
+      now < lastFullAccessProbeAnswer.retryAt
+    {
+      return true
     }
+    lastFullAccessProbeAnswer = (probe.token, now + 1)
+    textDocumentProxy.insertText(probe.answer(fullAccess: hasFullAccess))
     return true
   }
 
@@ -652,7 +656,6 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     logLatency("view_will_appear")
     FCITX_INFO("viewWillAppear \(self.uuid)")
     acceptsFcitxCommands = false
-    answeredFullAccessProbe = false
     SwiftFrontend.setClient(self)
     KeyboardUI.setClient(self)
 
@@ -711,16 +714,20 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       } else if !Self.showedPrivateDataNotice && !noticeShown && sharedBefore {
         Self.showedPrivateDataNotice = true
         FileManager.default.createFile(atPath: noticeMarker.path, contents: nil)
+        Self.privateDataNoticeGeneration &+= 1
+        let generation = Self.privateDataNoticeGeneration
         vm.showPrivateRimeDataNotice = true
-        Task { @MainActor in
-          try? await Task.sleep(nanoseconds: 6_000_000_000)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+          guard generation == KeyboardViewController.privateDataNoticeGeneration,
+            vm.showPrivateRimeDataNotice
+          else { return }
           vm.showPrivateRimeDataNotice = false
         }
       }
-      startClipboardMonitoring()
     }
     startDocumentPolling()
     answerFullAccessProbe(hostTextBefore())
+    logLatency("view_will_appear_finished")
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -729,6 +736,12 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     // Read again once the keyboard is on screen: this corrects a read that failed or was stale
     // in viewWillAppear.
     refreshInputTraits()
+    // Not in viewWillAppear: with Full Access on it waits for the engine's thread, on the main
+    // thread, in the longest stretch of a cold start (viewWillAppear to the first frame, a
+    // median of 0.42 s on the simulators of 2026-12-04).
+    if acceptsFcitxCommands {
+      startClipboardMonitoring()
+    }
   }
 
   override func viewWillDisappear(_ animated: Bool) {

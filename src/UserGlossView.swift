@@ -245,13 +245,13 @@ struct TinyPYSharedControlNote: View {
 
   var body: some View {
     if !appGroupAvailable {
-      Text("此安装无法与键盘共享数据。")
+      Text("这个版本里，应用和键盘各存各的数据。")
         .font(.footnote).foregroundStyle(.secondary)
     } else if fullAccess == false {
       Text("开启完全访问后才能改。")
         .font(.footnote).foregroundStyle(.secondary)
     } else if !canEdit {
-      Text("确认完全访问后才能改。")
+      Text("先检查完全访问，确认开了再改。")
         .font(.footnote).foregroundStyle(.secondary)
     }
   }

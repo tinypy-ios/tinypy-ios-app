@@ -6,6 +6,7 @@ import subprocess
 import time
 from collections.abc import Callable, Generator
 from contextlib import suppress
+from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -27,7 +28,7 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from appium import webdriver
-from tinypy import fast_typing, retries
+from tinypy import fast_typing, first_input, retries
 from tinypy.latency import (
     LOG_PREDICATE,
     format_resets,
@@ -753,7 +754,7 @@ def measure_fast_typing(
 KEYBOARD_ORIGIN = [0, 0]
 
 
-def calibrate_keyboard(driver: WebDriver) -> None:
+def calibrate_keyboard(driver: WebDriver, *, save_origin: bool = True) -> None:
     root = ElementTree.fromstring(driver.page_source.encode("utf-8"))
     parents = {child: parent for parent in root.iter() for child in parent}
     node = next(
@@ -770,11 +771,12 @@ def calibrate_keyboard(driver: WebDriver) -> None:
             KEYBOARD_ORIGIN[:] = position if relative_root else (0, 0)
             break
         node = parents.get(node)
-    folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
-    with suppress(OSError):
-        (folder / "keyboard-origin.txt").write_text(
-            f"{KEYBOARD_ORIGIN[0]},{KEYBOARD_ORIGIN[1]}\n", encoding="utf-8"
-        )
+    if save_origin:
+        folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
+        with suppress(OSError):
+            (folder / "keyboard-origin.txt").write_text(
+                f"{KEYBOARD_ORIGIN[0]},{KEYBOARD_ORIGIN[1]}\n", encoding="utf-8"
+            )
 
 
 def center(item: WebElement) -> tuple[int, int]:
@@ -1126,6 +1128,355 @@ def session(
                 driver.quit()
 
 
+FIRST_INPUT_READINESS = {
+    first_input.TINYPY: (
+        f'name == "{EXPAND}" AND value == "composing"',
+        f'name == "{CANDIDATE_PREFIX}0"',
+    ),
+    first_input.APPLE: (
+        f'name == "{HOST_FIELD}" AND value CONTAINS "{first_input.LETTER}"',
+        'type == "XCUIElementTypeKey" AND name == "more" AND label == "numbers"',
+    ),
+}
+
+
+def first_input_matches(driver: WebDriver, predicate: str) -> list[WebElement]:
+    return visible(driver, AppiumBy.IOS_PREDICATE, predicate)
+
+
+def first_input_key(driver: WebDriver, keyboard: str) -> list[WebElement]:
+    letter = first_input.LETTER
+    predicate = (
+        f'name == "{KEY_PREFIX}{letter}"'
+        if keyboard == first_input.TINYPY
+        else f'type == "XCUIElementTypeKey" AND name == "{letter}"'
+    )
+    return first_input_matches(driver, predicate)
+
+
+def first_input_ready(driver: WebDriver, keyboard: str) -> bool:
+    return all(
+        first_input_matches(driver, predicate)
+        for predicate in FIRST_INPUT_READINESS[keyboard]
+    )
+
+
+def first_input_center(item: WebElement, keyboard: str) -> tuple[int, int]:
+    if keyboard == first_input.TINYPY:
+        return center(item)
+    rect = item.rect
+    return round(rect["x"] + rect["width"] / 2), round(rect["y"] + rect["height"] / 2)
+
+
+def select_first_input_keyboard(
+    driver: WebDriver, keyboard: str, *, use_menu: bool = False
+) -> None:
+    tiny = keyboard == first_input.TINYPY
+    target = "TinyPY" if tiny else "English"
+
+    def selected() -> bool:
+        return bool(first_input_key(driver, keyboard)) and (
+            tiny
+            or bool(first_input_matches(driver, FIRST_INPUT_READINESS[keyboard][1]))
+        )
+
+    if selected():
+        return
+    globe = element(driver, NEXT_KEYBOARD, seconds=12)
+    if (
+        not use_menu
+        and target.casefold() in (globe.get_attribute("value") or "").casefold()
+    ):
+        tap_points(driver, [first_input_center(globe, first_input.APPLE)], single=True)
+        try:
+            wait(driver, 4).until(lambda _: selected())
+            return
+        except TimeoutException as error:
+            retries.record_retry(
+                f"first input switch to {target}", 1, 2, retries.describe(error)
+            )
+
+    # r13-control holds the globe, picks the English row (US first) and verifies
+    # English keys. Use the same menu for TinyPY if the previous-keyboard tap misses.
+    def rows() -> list[WebElement]:
+        return first_input_matches(
+            driver, f'type == "XCUIElementTypeCell" AND label CONTAINS[c] "{target}"'
+        )
+
+    menu = long_press(
+        driver,
+        lambda: first_input_center(
+            element(driver, NEXT_KEYBOARD, seconds=8), first_input.APPLE
+        ),
+        lambda: rows() or selected(),
+        lambda: None,
+        f"first input keyboard list for {target}",
+        message=f"Globe menu did not list {target}",
+        holds=GLOBE_HOLD_SECONDS,
+    )
+    if menu is not True:
+        row = (
+            menu[0]
+            if tiny
+            else next(
+                (row for row in menu if row.get_attribute("label") == "English (US)"),
+                menu[0],
+            )
+        )
+        tap_points(driver, [first_input_center(row, first_input.APPLE)], single=True)
+    if not tiny:
+        # The native keyboard sometimes shows a first-use introduction.
+        with suppress(TimeoutException):
+            shown = wait(driver, 3).until(
+                lambda _: by_id(driver, "Continue") or selected()
+            )
+            if shown is not True:
+                shown[0].click()
+    wait(driver, 12).until(
+        lambda _: selected(), message=f"{target} keyboard did not appear"
+    )
+
+
+def dismiss_first_input_keyboard(driver: WebDriver, screen_height: int) -> None:
+    def hide() -> None:
+        rect = element(driver, HOST_FIELD, seconds=8).rect
+        x = round(rect["x"] + rect["width"] / 2)
+        driver.execute_script(
+            "mobile: dragFromToWithVelocity",
+            {
+                "fromX": x,
+                "fromY": round(rect["y"] + rect["height"] - 25),
+                "toX": x,
+                "toY": screen_height - 30,
+                "pressDuration": 0.05,
+                "holdDuration": 0,
+                "velocity": 650,
+            },
+        )
+        wait(driver, 4).until(
+            lambda _: (
+                not first_input_matches(
+                    driver,
+                    f'name == "{NEXT_KEYBOARD}" OR name == "{KEY_PREFIX}{first_input.LETTER}" '
+                    'OR type == "XCUIElementTypeKeyboard"',
+                )
+            ),
+            message="The keyboard stayed visible after dismissing it",
+        )
+
+    retries.retry_call(
+        hide, "first input dismiss keyboard", errors=(TimeoutException,), attempts=2
+    )
+
+
+def measure_first_input(
+    driver: WebDriver, simulator: Simulator, artifacts: Path
+) -> None:
+    run_number = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
+    order = first_input.trial_order(run_number)
+    trials: list[first_input.Trial] = []
+    overhead = {keyboard: [] for keyboard in order}
+    trace_events = []
+    error_line = None
+    trace_error = None
+    stage = "open the clipboard editor"
+    clock = time.monotonic_ns
+
+    try:
+        bring_to_front(driver, simulator.bundle_id)
+        # Scrollable seed text lets the TextEditor dismiss its software keyboard by dragging.
+        query = urlencode({"id": str(uuid4()), "text": "1\n" * 48})
+        driver.execute_script(
+            "mobile: deepLink",
+            {"url": f"fcitx://clipboard/edit?{query}", "bundleId": simulator.bundle_id},
+        )
+        element(driver, HOST_FIELD, seconds=15)
+        select_first_input_keyboard(driver, first_input.TINYPY)
+        calibrate_keyboard(driver, save_origin=False)
+        select_first_input_keyboard(driver, first_input.APPLE, use_menu=True)
+        screen_height = driver.get_window_size()["height"]
+
+        for pair in range(1, first_input.PAIR_COUNT + 1):
+            for keyboard in order:
+                label = f"pair {pair}, {keyboard}"
+                stage = f"{label}, prepare the unfocused editor"
+                tiny = keyboard == first_input.TINYPY
+                select_first_input_keyboard(driver, keyboard)
+                dismiss_first_input_keyboard(driver, screen_height)
+                field = element(driver, HOST_FIELD, seconds=8)
+                if tiny:
+                    try:
+                        kill_keyboard(simulator)
+                    except (AssertionError, ProcessLookupError):
+                        # iOS can already have reaped the extension during dismissal.
+                        pass
+                    with suppress(AssertionError):
+                        pid = simulator.keyboard_pid()
+                        raise RuntimeError(
+                            f"TinyPY process {pid} stayed alive before focus"
+                        )
+
+                focus_start = clock()
+                field.click()
+                t_tap = clock()
+                stage = f"{label}, find the first letter key"
+                key = wait(driver, 15).until(
+                    lambda _, keyboard=keyboard: first_input_key(driver, keyboard)
+                )[0]
+                t_key_found = clock()
+                tap_points(
+                    driver,
+                    [first_input_center(key, keyboard)],
+                    hold=0.08,
+                    gap=0,
+                    single=True,
+                )
+                t_key_sent = clock()
+
+                stage = (
+                    f"{label}, observe the composition and candidate"
+                    if tiny
+                    else f"{label}, observe the letter in the editor"
+                )
+                wait(driver, 15).until(
+                    lambda _, keyboard=keyboard: first_input_ready(driver, keyboard)
+                )
+                t_result = clock()
+                pid = None
+                if tiny:
+                    with suppress(AssertionError, OSError, subprocess.SubprocessError):
+                        pid = simulator.keyboard_pid()
+                trials.append(
+                    first_input.Trial(
+                        pair,
+                        keyboard,
+                        focus_start,
+                        t_tap,
+                        t_key_found,
+                        t_key_sent,
+                        t_result,
+                        pid,
+                    )
+                )
+
+                if pair == 1:
+                    # One settled query calibration for each keyboard. Keep it outside the trial.
+                    for _ in range(first_input.PAIR_COUNT):
+                        start = clock()
+                        with suppress(StaleElementReferenceException):
+                            keys = first_input_key(driver, keyboard)
+                            if not keys:
+                                continue
+                            first_input_center(keys[0], keyboard)
+                            if first_input_ready(driver, keyboard):
+                                overhead[keyboard].append(clock() - start)
+
+                stage = f"{label}, remove the test letter"
+                delete_predicate = (
+                    f'name == "{BACKSPACE}"'
+                    if tiny
+                    else 'type == "XCUIElementTypeKey" AND name == "delete"'
+                )
+                if pair != first_input.PAIR_COUNT or keyboard != order[-1]:
+                    delete = wait(driver, 8).until(
+                        lambda _, predicate=delete_predicate: first_input_matches(
+                            driver, predicate
+                        )
+                    )[0]
+                    tap_points(
+                        driver,
+                        [first_input_center(delete, keyboard)],
+                        hold=0.08,
+                        gap=0,
+                        single=True,
+                    )
+                    clean = (FIRST_INPUT_READINESS[first_input.APPLE][0],)
+                    if tiny:
+                        clean += (FIRST_INPUT_READINESS[first_input.TINYPY][0],)
+                    wait(driver, 8).until(
+                        lambda _, clean=clean: (
+                            not any(
+                                first_input_matches(driver, predicate)
+                                for predicate in clean
+                            )
+                        ),
+                        message="The editor kept a test letter or composition",
+                    )
+    except (
+        AssertionError,
+        RuntimeError,
+        OSError,
+        subprocess.SubprocessError,
+        WebDriverException,
+    ) as error:
+        message = error.msg if isinstance(error, WebDriverException) else str(error)
+        reason = (message or "").strip().splitlines()
+        error_line = f"First input failed at {stage}" + (
+            f" ({reason[0]})" if reason else ""
+        )
+
+    # Keep the existing latency artifact from the original scenarios intact.
+    if trials or error_line:
+        try:
+            ndjson = simctl(
+                "spawn",
+                simulator.udid,
+                "log",
+                "show",
+                "--info",
+                "--style",
+                "ndjson",
+                "--predicate",
+                LOG_PREDICATE,
+                "--last",
+                "12m",
+                timeout=45,
+            )
+            trace_folder = artifacts / "first-input-trace"
+            trace_folder.mkdir(exist_ok=True)
+            (trace_folder / "latency.ndjson").write_text(
+                ndjson + "\n", encoding="utf-8"
+            )
+            trace_events = parse_ndjson(ndjson)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as error:
+            trace_error = str(error).split("\n", 1)[0]
+
+    summary = first_input.summarize(trials, overhead)
+    record = {
+        "clock": "Mac time.monotonic_ns (all t_* and focus_start_ns in nanoseconds)",
+        "host_field": HOST_FIELD,
+        "letter": first_input.LETTER,
+        "run_number": run_number,
+        "order": order,
+        "planned_pairs": first_input.PAIR_COUNT,
+        "condition": {
+            "tinypy": "extension killed with keyboard hidden",
+            "apple": "hidden and refocused; native process warm",
+        },
+        "query_overhead_ns": overhead,
+        "trials": [
+            {
+                **asdict(trial),
+                "trace_ms_from_view_did_load": first_input.trace_offsets(
+                    trace_events, trial
+                )
+                if trial.keyboard == first_input.TINYPY
+                else None,
+            }
+            for trial in trials
+        ],
+        "summary": summary,
+        "trace_error": trace_error,
+        "error": error_line,
+    }
+    (artifacts / "first-input.json").write_text(
+        json.dumps(record, indent=2) + "\n", encoding="utf-8"
+    )
+    retries.announce("FIRST INPUT " + json.dumps(summary, separators=(",", ":")))
+    if error_line:
+        pytest.fail(error_line, pytrace=False)
+
+
 def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     simulator, driver = session
     enable_keyboard(driver)
@@ -1473,3 +1824,15 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
         )
     finally:
         save_memory()
+
+    if os.environ.get("TINYPY_FIRST_INPUT") == "1":
+        # A record, not a check (see e2e.yml): everything above has passed by now, and a trial
+        # that cannot complete must not turn the typing scenario red.
+        try:
+            measure_first_input(driver, simulator, artifacts)
+        except Exception as error:  # noqa: BLE001
+            reason = f"{type(error).__name__}: {error}"
+            (artifacts / "first-input-failed.txt").write_text(
+                reason + "\n", encoding="utf-8"
+            )
+            print(f"FIRST INPUT not measured: {reason}")

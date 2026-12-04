@@ -2,6 +2,8 @@ import json
 import time
 from contextlib import suppress
 from pathlib import Path
+from urllib.parse import urlencode
+from uuid import uuid4
 
 import pytest
 from appium.webdriver.common.appiumby import AppiumBy
@@ -237,6 +239,27 @@ def home_access_state(
             message=f"Home screen did not report Full Access {expected}",
         ),
     }
+
+
+def expect_bare_probe_untouched(driver: WebDriver, simulator: Simulator) -> dict:
+    phrase = "TinyPY Full Access: "
+    query = urlencode({"id": str(uuid4()), "text": phrase})
+    driver.execute_script(
+        "mobile: deepLink",
+        {"url": f"fcitx://clipboard/edit?{query}", "bundleId": simulator.bundle_id},
+    )
+    rect = typing.element(driver, typing.HOST_FIELD, seconds=60).rect
+    # Tap past the end of the short first line to put the caret after the trailing space.
+    typing.tap_points(
+        driver,
+        [(round(rect["x"] + rect["width"] - 12), round(rect["y"] + 17))],
+    )
+    assert typing.select_tinypy(driver), "TinyPY did not open in the editor"
+    time.sleep(1.25)  # Let the keyboard's document polling and retry interval elapse.
+    value = typing.editor_value(driver)
+    assert value == phrase, f"TinyPY changed the old probe phrase to {value!r}"
+    typing.element(driver, "Cancel").click()
+    return {"value": value}
 
 
 def keyboard_pid(driver: WebDriver, simulator: Simulator) -> int:
@@ -765,6 +788,12 @@ def test_full_access_lifecycle(
     )
     save_lifecycle(folder, records)
 
+    assertion(
+        folder,
+        records,
+        "1-old-probe-phrase-left-untouched",
+        lambda: expect_bare_probe_untouched(driver, simulator),
+    )
     typing.open_editor(driver, simulator)
     typing.calibrate_keyboard(driver)
     centers = {

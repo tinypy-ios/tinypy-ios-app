@@ -408,6 +408,56 @@ class ScreenRun:
                 self.tap_native(letter)
             self.wait_apple_state("composing")
 
+    def check_compact_strip_end(self) -> None:
+        source = self.source()
+        expand = next(
+            (node for node in source.iter() if node.get("name") == typing.EXPAND), None
+        )
+        expand_bounds = frame(expand) if expand is not None and shown(expand) else None
+        assert expand_bounds is not None, "Missing compact-strip chevron frame"
+
+        for strip in source.iter("XCUIElementTypeScrollView"):
+            bounds = frame(strip)
+            if bounds is None or abs(bounds[0] + bounds[2] - expand_bounds[0]) > 2:
+                continue
+            cells = [
+                node
+                for node in strip.iter()
+                if node.get("name", "").startswith(typing.CANDIDATE_PREFIX)
+                and node.get("visible") == "true"
+            ]
+            if cells:
+                break
+        else:
+            pytest.fail("Missing visible candidate cells in the compact strip")
+
+        right_edge = bounds[0] + bounds[2]
+        for cell in cells:
+            cell_bounds = frame(cell)
+            label = cell.get("label")
+            assert cell_bounds is not None, (
+                f"Missing compact candidate frame for {label}"
+            )
+            x, _, width, _ = cell_bounds
+            assert x + width <= right_edge or x >= right_edge, (
+                f"Candidate {label} straddles the strip edge at x={right_edge}: "
+                f"[{x}, {x + width}]"
+            )
+
+    def capture_strip_example(
+        self, name: str, pinyin: str, word: str, gloss: str
+    ) -> None:
+        with self.step(name):
+            typing.type_checked(self.driver, pinyin, "", self.type_pinyin)
+
+            def matches(driver) -> bool:
+                cell = typing.labelled_candidate(driver, word)
+                return cell is not None and gloss in (cell.get_attribute("value") or "")
+
+            self.until(matches, f"Missing {word} with {gloss} in the compact strip")
+            self.check_compact_strip_end()
+        typing.clear_composition(self.driver, "", pinyin)
+
     def capture_tiny(self, *, delete: bool) -> None:
         driver = self.driver
         with self.step("tinypy-idle"):
@@ -427,6 +477,12 @@ class ScreenRun:
             self.tap(ABC)
             typing.element(driver, f"{KEY}q")
             typing.calibrate_keyboard(driver)
+        self.capture_strip_example(
+            "tinypy-strip-corrective", "sheshipin", "奢侈品", "奢侈(chǐ)品"
+        )
+        self.capture_strip_example(
+            "tinypy-strip-long-gloss", "shijian", "事件", "incident"
+        )
         with self.step("tinypy-composing"):
             self.type_pinyin(PINYIN)
             self.until(
@@ -434,6 +490,8 @@ class ScreenRun:
                 "Missing 苹果 with the apple gloss in the TinyPY candidate strip",
                 seconds=60,
             )
+        with self.step("tinypy-strip-pingguo"):
+            self.check_compact_strip_end()
         with self.step("tinypy-expanded"):
             self.tap(typing.EXPAND)
             typing.element(driver, typing.NEXT_PAGE)
