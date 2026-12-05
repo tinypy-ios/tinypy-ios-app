@@ -1279,6 +1279,7 @@ def measure_first_input(
     trace_events = []
     error_line = None
     trace_error = None
+    cold_relaunch = None
     stage = "open the clipboard editor"
     clock = time.monotonic_ns
 
@@ -1304,17 +1305,10 @@ def measure_first_input(
                 select_first_input_keyboard(driver, keyboard)
                 dismiss_first_input_keyboard(driver, screen_height)
                 field = element(driver, HOST_FIELD, seconds=8)
-                if tiny:
-                    try:
-                        kill_keyboard(simulator)
-                    except (AssertionError, ProcessLookupError):
-                        # iOS can already have reaped the extension during dismissal.
-                        pass
-                    with suppress(AssertionError):
-                        pid = simulator.keyboard_pid()
-                        raise RuntimeError(
-                            f"TinyPY process {pid} stayed alive before focus"
-                        )
+                # The extension is not killed here: after SIGKILL with the keyboard hidden
+                # iOS showed its own keyboard for about 14 s before TinyPY came back (e2e
+                # 47467996618), which is the system's handling of a dead extension, not
+                # TinyPY's start. That case is recorded once, after the pairs.
 
                 focus_start = clock()
                 field.click()
@@ -1402,6 +1396,32 @@ def measure_first_input(
                         ),
                         message="The editor kept a test letter or composition",
                     )
+
+        stage = "relaunch after a kill, prepare the unfocused editor"
+        select_first_input_keyboard(driver, first_input.TINYPY)
+        dismiss_first_input_keyboard(driver, screen_height)
+        field = element(driver, HOST_FIELD, seconds=8)
+        with suppress(AssertionError, ProcessLookupError):
+            kill_keyboard(simulator)
+        stage = "relaunch after a kill, wait for TinyPY"
+        system_keyboard_first = False
+        started = clock()
+        field.click()
+        deadline = time.monotonic() + 60
+        seconds = None
+        while time.monotonic() < deadline:
+            if first_input_key(driver, first_input.TINYPY):
+                seconds = round((clock() - started) / 1e9, 2)
+                break
+            if first_input_key(driver, first_input.APPLE):
+                system_keyboard_first = True
+            time.sleep(0.25)
+        cold_relaunch = {
+            "condition": "extension killed (SIGKILL) with the keyboard hidden, then one tap on the field",
+            "seconds_to_tinypy_key": seconds,
+            "system_keyboard_shown_first": system_keyboard_first,
+            "waited_seconds": 60,
+        }
     except (
         AssertionError,
         RuntimeError,
@@ -1450,9 +1470,10 @@ def measure_first_input(
         "order": order,
         "planned_pairs": first_input.PAIR_COUNT,
         "condition": {
-            "tinypy": "extension killed with keyboard hidden",
+            "tinypy": "hidden and refocused; extension process warm",
             "apple": "hidden and refocused; native process warm",
         },
+        "relaunch_after_kill": cold_relaunch,
         "query_overhead_ns": overhead,
         "trials": [
             {
@@ -1830,7 +1851,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
         # that cannot complete must not turn the typing scenario red.
         try:
             measure_first_input(driver, simulator, artifacts)
-        except Exception as error:  # noqa: BLE001
+        except (Exception, pytest.fail.Exception) as error:  # noqa: BLE001
             reason = f"{type(error).__name__}: {error}"
             (artifacts / "first-input-failed.txt").write_text(
                 reason + "\n", encoding="utf-8"

@@ -2,7 +2,7 @@ import json
 import time
 from contextlib import suppress
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from uuid import uuid4
 
 import pytest
@@ -243,7 +243,8 @@ def home_access_state(
 
 def expect_bare_probe_untouched(driver: WebDriver, simulator: Simulator) -> dict:
     phrase = "TinyPY Full Access: "
-    query = urlencode({"id": str(uuid4()), "text": phrase})
+    # quote, not the default quote_plus: the app reads '+' in the link as a plus sign.
+    query = urlencode({"id": str(uuid4()), "text": phrase}, quote_via=quote)
     driver.execute_script(
         "mobile: deepLink",
         {"url": f"fcitx://clipboard/edit?{query}", "bundleId": simulator.bundle_id},
