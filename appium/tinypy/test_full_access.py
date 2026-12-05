@@ -21,14 +21,21 @@ from tinypy.lifecycle_helpers import (
     candidate_index,
     candidate_snapshot,
 )
-from tinypy.simulator import Simulator, simctl
+from tinypy.simulator import Simulator
+from tinypy.user_gloss_load import (
+    GLOSS_ADD_ID,
+    GLOSS_IMPORT_FILE_ID,
+    GLOSS_IMPORT_INBOX_ID,
+    GlossInbox,
+    home_access_state,
+    home_screen,
+    open_user_gloss,
+    tap_import_inbox,
+)
 
 artifacts = typing.artifacts
 session = typing.session
 
-FULL_ACCESS_ID = "TinyPYHome-FullAccessStep"
-CHECK_ACCESS_ID = "TinyPYHome-CheckFullAccess"
-CANCEL_CHECK_ID = "TinyPYHome-CancelAccessCheck"
 FULL_ACCESS_SWITCH = 'type == "XCUIElementTypeSwitch" AND label == "Allow Full Access"'
 HAN_WORD = chr(0x6C49) + chr(0x8BED)
 HAN_PINYIN = "hanyu"
@@ -48,16 +55,11 @@ CLEAN_TAP = next(
     if single
 )
 # Personal gloss table (TinyPY 2.1.4's user_english_gloss.tsv), edited on the home screen.
-USER_GLOSS_ID = "TinyPYHome-UserGloss"
-GLOSS_ADD_ID = "TinyPYUserGloss-Add"
 GLOSS_WORD_ID = "TinyPYUserGloss-Word"
 GLOSS_TEXT_ID = "TinyPYUserGloss-Gloss"
 GLOSS_SAVE_ID = "TinyPYUserGloss-Save"
 GLOSS_DELETE_ID = "TinyPYUserGloss-Delete"
 GLOSS_ROW_PREFIX = "TinyPYUserGloss-Row-"
-GLOSS_IMPORT_INBOX_ID = "TinyPYGlossImportInbox"
-GLOSS_IMPORT_FILE_ID = "TinyPYGlossImportFile"
-GLOSS_IMPORT_RESULT_ID = "TinyPYGlossImportResult"
 GLOSS_READING_ID = "TinyPYGlossReading"
 LANG_KEY = f"{typing.KEY_PREFIX}Lang"
 SPACE_KEY = f"{typing.KEY_PREFIX}Space"
@@ -175,70 +177,6 @@ def set_full_access(driver: WebDriver, on: bool) -> dict:
                 raise
             time.sleep(2)
     raise AssertionError(f"Could not switch Allow Full Access to {on}")
-
-
-def home_access_state(
-    driver: WebDriver,
-    simulator: Simulator,
-    expected: bool,
-) -> dict:
-    typing.bring_to_front(driver, simulator.bundle_id)
-    title = (
-        "".join(map(chr, (0x5B8C, 0x5168, 0x8BBF, 0x95EE, 0x5DF2, 0x5F00, 0x542F)))
-        if expected
-        else "".join(map(chr, (0x5B8C, 0x5168, 0x8BBF, 0x95EE, 0x672A, 0x5F00, 0x542F)))
-    )
-    value = (
-        "".join(map(chr, (0x5DF2, 0x5B8C, 0x6210)))
-        if expected
-        else "".join(map(chr, (0x672A, 0x542F, 0x7528)))
-    )
-
-    def read_state(_):
-        matches = typing.by_id(driver, FULL_ACCESS_ID)
-        if not matches:
-            return False
-        item = matches[0]
-        label = item.get_attribute("label") or ""
-        current_value = item.get_attribute("value") or ""
-        if title in label and current_value == value:
-            return {"label": label, "value": current_value}
-        return False
-
-    # The app cannot read Full Access itself: after every return to the foreground
-    # the home screen shows "pending" until the keyboard has run. Use the same path
-    # a person would, the "Check Full Access" sheet, where TinyPY answers the probe.
-    with suppress(TimeoutException):
-        return {"path": "already-known", **typing.wait(driver, 4).until(read_state)}
-    typing.element(driver, CHECK_ACCESS_ID, seconds=15).click()
-    # On a slow runner the click itself took 16 s to return (run 46996377928): the sheet
-    # had opened, TinyPY had answered and the sheet had closed again, with the home
-    # screen already showing the right state. That is the result this check is after.
-    opened = typing.wait(driver, 15).until(
-        lambda _: (
-            "sheet"
-            if typing.by_id(driver, CANCEL_CHECK_ID)
-            else ("answered" if read_state(None) else False)
-        ),
-        message="The Full Access check sheet did not open and the state stayed unknown",
-    )
-    if opened == "answered":
-        return {"path": "check-sheet-closed-during-click", **read_state(None)}
-    typing.dump_step(driver, f"lifecycle-check-{expected}")
-    sheet_closed = lambda: not typing.by_id(driver, CANCEL_CHECK_ID)
-    if not typing.select_tinypy(driver, done=sheet_closed):
-        typing.dump_step(driver, f"lifecycle-check-{expected}-no-tinypy")
-    typing.wait(driver, 30).until(
-        lambda _: sheet_closed(),
-        message="The Full Access check sheet stayed open",
-    )
-    return {
-        "path": "check-sheet",
-        **typing.wait(driver, 30).until(
-            read_state,
-            message=f"Home screen did not report Full Access {expected}",
-        ),
-    }
 
 
 def expect_bare_probe_untouched(driver: WebDriver, simulator: Simulator) -> dict:
@@ -547,33 +485,6 @@ def field_value(driver: WebDriver, identifier: str) -> str:
     return typing.element(driver, identifier).get_attribute("value") or ""
 
 
-def home_screen(driver: WebDriver, simulator: Simulator) -> None:
-    """Bring back the home screen from the text editor or the gloss list."""
-    typing.bring_to_front(driver, simulator.bundle_id)
-    if typing.by_id(driver, typing.HOST_FIELD):
-        typing.element(driver, "Cancel").click()
-    for _ in range(4):
-        if typing.by_id(driver, FULL_ACCESS_ID):
-            return
-        if typing.by_id(driver, GLOSS_ADD_ID):
-            with suppress(WebDriverException):
-                driver.back()
-        else:
-            driver.execute_script("mobile: swipe", {"direction": "down"})
-        time.sleep(1)
-    typing.element(driver, FULL_ACCESS_ID)
-
-
-def open_user_gloss(driver: WebDriver) -> None:
-    for _ in range(5):
-        links = typing.by_id(driver, USER_GLOSS_ID)
-        if links:
-            links[0].click()
-            break
-        driver.execute_script("mobile: swipe", {"direction": "up"})
-    typing.element(driver, GLOSS_ADD_ID)
-
-
 def set_ascii_mode(driver: WebDriver, on: bool) -> None:
     wanted = ASCII_MODE_LABEL if on else CHINESE_MODE_LABEL
     key = typing.element(driver, LANG_KEY)
@@ -639,21 +550,13 @@ def delete_user_gloss(driver: WebDriver, simulator: Simulator, folder: Path) -> 
 
 
 def import_inbox_glosses(driver: WebDriver, simulator: Simulator, folder: Path) -> dict:
-    # simctl resolves the app's data container directly. The migration helper has to
-    # scan metadata for the App Group and extension, which simctl cannot resolve.
-    app_data = Path(
-        simctl("get_app_container", simulator.udid, simulator.bundle_id, "data")
-    )
-    documents = app_data / "Documents"
-    documents.mkdir(exist_ok=True)
-    inbox = documents / "user_english_gloss.tsv"
-    archive = documents / "user_english_gloss.imported.tsv"
+    files = GlossInbox.at(simulator)
     lines = [
         f"{word}\t{reading}\t{gloss}" if reading else f"en\t{word}\t{gloss}"
         for word, reading, gloss in IMPORT_GLOSSES
     ]
     data = ("\n".join(lines) + "\n").encode("utf-8")
-    inbox.write_bytes(data)
+    files.inbox.write_bytes(data)
 
     open_user_gloss(driver)
     assert typing.element(driver, GLOSS_IMPORT_FILE_ID).is_enabled(), (
@@ -663,20 +566,21 @@ def import_inbox_glosses(driver: WebDriver, simulator: Simulator, folder: Path) 
     assert "发现 user_english_gloss.tsv（3 条）" in (
         inbox_row.get_attribute("label") or ""
     ), "The inbox row did not show 3 glosses"
-    inbox_row.click()
-    result = typing.element(driver, GLOSS_IMPORT_RESULT_ID).get_attribute("label")
+    result = tap_import_inbox(driver, inbox_row)
     assert result == "导入 3 条，替换 0 条，跳过 0 行", (
         "The import result counts were wrong"
     )
-    assert not inbox.exists() and archive.is_file(), (
+    assert not files.inbox.exists() and files.archive.is_file(), (
         "The imported inbox file was not renamed"
     )
-    assert archive.read_bytes() == data, "The archived TSV differs from the inbox file"
+    assert files.archive.read_bytes() == data, (
+        "The archived TSV differs from the inbox file"
+    )
     typing.wait(driver).until(
         lambda _: not typing.by_id(driver, GLOSS_IMPORT_INBOX_ID),
         message="The imported file was offered again",
     )
-    archive.unlink()
+    files.archive.unlink()
     for word, _, gloss in IMPORT_GLOSSES:
         row = typing.element(driver, f"{GLOSS_ROW_PREFIX}{word}")
         assert gloss in (row.get_attribute("label") or ""), (

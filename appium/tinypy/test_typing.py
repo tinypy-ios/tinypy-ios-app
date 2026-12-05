@@ -28,7 +28,7 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from appium import webdriver
-from tinypy import fast_typing, first_input, retries
+from tinypy import fast_typing, first_input, retries, user_gloss_load
 from tinypy.latency import (
     LOG_PREDICATE,
     format_resets,
@@ -599,6 +599,23 @@ def cold_presentation_samples(
         )
 
 
+def ordinary_text_field(driver: WebDriver, name: str) -> WebElement:
+    # Messages' To: field only offers the system keyboard; type in the body field.
+    predicate = (
+        'name == "messageBodyField"'
+        if name == "Messages"
+        else '(type == "XCUIElementTypeTextView" OR '
+        'type == "XCUIElementTypeTextField") AND name != "To:"'
+    )
+    return wait(driver, 15).until(
+        lambda _: next(
+            iter(visible(driver, AppiumBy.IOS_PREDICATE, predicate)),
+            False,
+        ),
+        message=f"{name} has no visible text field",
+    )
+
+
 def open_text_host(driver: WebDriver, name: str, bundle_id: str) -> WebElement:
     bring_to_front(driver, bundle_id)
     if name == "Messages":
@@ -618,20 +635,7 @@ def open_text_host(driver: WebDriver, name: str, bundle_id: str) -> WebElement:
             if button:
                 button.click()
                 break
-    # Messages' To: field only offers the system keyboard; type in the body field.
-    predicate = (
-        'name == "messageBodyField"'
-        if name == "Messages"
-        else '(type == "XCUIElementTypeTextView" OR '
-        'type == "XCUIElementTypeTextField") AND name != "To:"'
-    )
-    field = wait(driver, 15).until(
-        lambda _: next(
-            iter(visible(driver, AppiumBy.IOS_PREDICATE, predicate)),
-            False,
-        ),
-        message=f"{name} has no visible text field",
-    )
+    field = ordinary_text_field(driver, name)
     field.click()
     # 30 s was not enough once on a free runner right after the cold-start samples: the
     # final screenshot showed TinyPY in Messages (run 46996377928, typing 1).
@@ -1121,11 +1125,14 @@ def session(
             with suppress(Exception):
                 save_trace_if_missing(simulator, artifacts)
             if driver is not None:
-                with suppress(Exception):
-                    (artifacts / "last-source.xml").write_text(
-                        driver.page_source, encoding="utf-8"
-                    )
-                driver.quit()
+                if getattr(driver, "_tinypy_gloss_load_started", False):
+                    user_gloss_load.close_after_record(driver, artifacts)
+                else:
+                    with suppress(Exception):
+                        (artifacts / "last-source.xml").write_text(
+                            driver.page_source, encoding="utf-8"
+                        )
+                    driver.quit()
 
 
 FIRST_INPUT_READINESS = {
@@ -1810,7 +1817,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
 
     cold_presentation_samples(driver, simulator)
     try:
-        ordinary_host, _, selection_reason = ordinary_text_host(driver)
+        ordinary_host, ordinary_field, selection_reason = ordinary_text_host(driver)
     except AssertionError as error:
         pytest.fail(str(error))
     else:
@@ -1880,3 +1887,18 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
                 reason + "\n", encoding="utf-8"
             )
             print(f"FIRST INPUT not measured: {reason}")
+        try:
+            driver._tinypy_gloss_load_started = True
+            user_gloss_load.measure(
+                driver, simulator, artifacts, ordinary_host, ordinary_field
+            )
+        except (Exception, pytest.fail.Exception, pytest.skip.Exception) as error:  # noqa: BLE001
+            reason = user_gloss_load.error_line("gloss-load record", error)
+            with suppress(OSError):
+                if not (artifacts / "user-gloss-load.json").exists():
+                    (artifacts / "user-gloss-load.json").write_text(
+                        json.dumps({"errors": [reason]}, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+            with suppress(Exception):
+                retries.announce(f"USER GLOSS LOAD {reason}")
