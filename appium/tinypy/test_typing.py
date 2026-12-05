@@ -1422,6 +1422,29 @@ def measure_first_input(
             "system_keyboard_shown_first": system_keyboard_first,
             "waited_seconds": 60,
         }
+        if seconds is None:
+            # What brings TinyPY back when iOS keeps its own keyboard up: a second tap
+            # after hiding the keyboard, or only the globe key?
+            stage = "relaunch after a kill, hide and tap again"
+            dismiss_first_input_keyboard(driver, screen_height)
+            again = clock()
+            element(driver, HOST_FIELD, seconds=8).click()
+            deadline = time.monotonic() + 20
+            second = None
+            while time.monotonic() < deadline:
+                if first_input_key(driver, first_input.TINYPY):
+                    second = round((clock() - again) / 1e9, 2)
+                    break
+                time.sleep(0.25)
+            cold_relaunch["second_tap_seconds_to_tinypy_key"] = second
+            cold_relaunch["second_tap_waited_seconds"] = 20
+            if second is None:
+                stage = "relaunch after a kill, globe key back to TinyPY"
+                switched = clock()
+                select_first_input_keyboard(driver, first_input.TINYPY)
+                cold_relaunch["globe_seconds_to_tinypy_key"] = round(
+                    (clock() - switched) / 1e9, 2
+                )
     except (
         AssertionError,
         RuntimeError,
