@@ -65,6 +65,12 @@ jobs:
           ref: 927e1cf1d3eeb9bf4be85e3f684dba4dd485b6f6
           path: rime-ice
 
+      - name: Cache TinyPY grammar model
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tinypy-grammar-cache
+          key: tinypy-grammar-09f39924b91a5b5b51dd14da7b0c5af8cc912964020f06200885fd22ee125cd5-d3cb2438c1fdcd6a855dd6ca8f5c1060a29273c6b64c2c2c69af67cd71b6aa7e
+
       - name: Precompile TinyPY rime-data
         run: |
           sudo apt-get update

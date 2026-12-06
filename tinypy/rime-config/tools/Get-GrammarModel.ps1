@@ -14,15 +14,17 @@ if (-not $OutPath) {
 }
 
 $Url = "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram"
-$ExpectedBytes = 390786092
+$ExpectedBytes = 382088236
+$ExpectedSha256 = "09f39924b91a5b5b51dd14da7b0c5af8cc912964020f06200885fd22ee125cd5"
 
 if (Test-Path $OutPath) {
     $existing = Get-Item $OutPath
-    if ($existing.Length -eq $ExpectedBytes) {
-        Write-Host "Already present and size verified ($ExpectedBytes bytes): $OutPath"
+    $existingHash = (Get-FileHash -Path $OutPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($existing.Length -eq $ExpectedBytes -and $existingHash -eq $ExpectedSha256) {
+        Write-Host "Already present and verified ($ExpectedBytes bytes, SHA-256=$ExpectedSha256): $OutPath"
         return
     }
-    Write-Warning "Existing file size mismatch ($($existing.Length) != $ExpectedBytes); re-downloading."
+    Write-Warning "Existing file verification mismatch (size=$($existing.Length), sha256=$existingHash); re-downloading."
 }
 
 $parent = Split-Path -Parent $OutPath
@@ -43,6 +45,11 @@ if ($actual -ne $ExpectedBytes) {
     throw "Size mismatch: got $actual bytes, expected $ExpectedBytes bytes"
 }
 
+$hash = (Get-FileHash -Path $part -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($hash -ne $ExpectedSha256) {
+    Remove-Item $part -Force -ErrorAction SilentlyContinue
+    throw "SHA-256 mismatch: got $hash, expected $ExpectedSha256"
+}
+
 Move-Item -Path $part -Destination $OutPath -Force
-$hash = (Get-FileHash -Path $OutPath -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "Verified $OutPath ($actual bytes, SHA-256=$hash)"

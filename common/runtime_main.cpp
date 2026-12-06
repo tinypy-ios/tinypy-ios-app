@@ -163,6 +163,21 @@ void setupEnv(const char *appBundlePath, const std::string &xdgDataDirs,
     // By default FCITX_CONFIG_HOME is XDG_CONFIG_HOME/fcitx5. Move it from
     // ~/.config/fcitx5 to appGroupPath/config.
     setenv("FCITX_CONFIG_HOME", fcitx_config_home.c_str(), 0);
+    fs::path sharedRime = fs::path(xdgDataDirs) / "rime-data";
+    fs::path grammar;
+    bool grammarPresent = false;
+    try {
+        for (const auto &entry : fs::directory_iterator(sharedRime)) {
+            if (entry.path().extension() == ".gram") {
+                grammar = entry.path();
+                grammarPresent = fs::is_regular_file(grammar);
+                break;
+            }
+        }
+    } catch (const std::exception &) {
+    }
+    FCITX_INFO() << "TinyPY shared RIME grammar path=" << grammar
+                 << " present=" << (grammarPresent ? 1 : 0);
     prepareTinyPyRimeData(xdg_data_dirs.c_str(), appGroupPath);
 }
 

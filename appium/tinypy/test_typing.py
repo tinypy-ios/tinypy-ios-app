@@ -38,6 +38,7 @@ from tinypy.latency import (
     summarize,
 )
 from tinypy.lifecycle_helpers import candidate_snapshot
+from tinypy.ranking_record import RANKING_INPUTS, record_ranking
 from tinypy.simulator import (
     DEVICE_NAME,
     Simulator,
@@ -1504,7 +1505,11 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     open_editor(driver, simulator)
     calibrate_keyboard(driver)
     expect_commit(driver, "")
-    letters = set("".join((APPLE_PINYIN, *WORKLOAD, *TYPING_FEATURE_EXPECTED.keys())))
+    letters = set(
+        "".join(
+            (APPLE_PINYIN, *WORKLOAD, *TYPING_FEATURE_EXPECTED.keys(), *RANKING_INPUTS)
+        )
+    )
     key_centers = {
         letter: center(element(driver, f"{KEY_PREFIX}{letter}"))
         for letter in sorted(letters)
@@ -1643,6 +1648,19 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     tap(apple)
     expect_commit(driver, APPLE)
     screenshot(simulator, artifacts, "02-commit")
+
+    record_ranking(
+        driver,
+        simulator,
+        artifacts,
+        type_pinyin,
+        lambda committed_text, pinyin: clear_composition(
+            driver, committed_text, pinyin
+        ),
+        lambda: first_candidate(driver),
+        lambda: candidates(driver),
+        APPLE,
+    )
 
     type_in_editor("sheshipin", APPLE)
     expect_214_feature("sheshipin", "sheshipin")

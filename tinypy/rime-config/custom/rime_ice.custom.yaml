@@ -98,6 +98,7 @@ patch:
     - lua_filter@*long_word_filter
     - lua_filter@*reduce_english_filter
     - simplifier@emoji
+    - lua_filter@*emoji_page_filter
     - simplifier@traditionalize
     - lua_filter@*search@radical_pinyin
     - uniquifier

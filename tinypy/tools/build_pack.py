@@ -87,6 +87,8 @@ def main() -> int:
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--version", default="2.1.4")
     ap.add_argument("--gloss-max-len", type=int, default=36)
+    ap.add_argument("--grammar-model", type=Path, default=None)
+    ap.add_argument("--grammar-language", default=None)
     a = ap.parse_args()
 
     name = f"TinyPY-iOS-{a.version}"
@@ -110,6 +112,15 @@ def main() -> int:
     # 2. shared custom config (no weasel.custom.yaml)
     for f in ("default.custom.yaml", "rime_ice.custom.yaml", "personal_symbols.txt"):
         shutil.copy2(cfg / "custom" / f, root / f)
+    grammar_model = None if str(a.grammar_model).lower() == "none" else a.grammar_model
+    if grammar_model is not None:
+        if not grammar_model.is_file() or grammar_model.stat().st_size == 0:
+            raise SystemExit(f"grammar model not found or empty: {grammar_model}")
+        if not a.grammar_language:
+            raise SystemExit("--grammar-language is required with --grammar-model")
+        if grammar_model.suffix != ".gram":
+            raise SystemExit(f"grammar model must have .gram suffix: {grammar_model}")
+        shutil.copy2(grammar_model, root / grammar_model.name)
     # 3. Lua: originals, then the low-memory english_hints.lua on top
     (root / "lua").mkdir(exist_ok=True)
     for f in sorted((cfg / "lua").glob("*.lua")):
@@ -131,6 +142,21 @@ def main() -> int:
     if "    max_len: 36" not in text:
         raise SystemExit("english_hints/max_len: 36 not found in rime_ice.custom.yaml")
     custom.write_text(text.replace("    max_len: 36", f"    max_len: {a.gloss_max_len}"), encoding="utf-8", newline="")
+    lines = custom.read_text(encoding="utf-8").splitlines(keepends=True)
+    grammar_start = next((i for i, line in enumerate(lines) if line == "  grammar:\n"), None)
+    if grammar_start is None:
+        raise SystemExit("grammar block not found in rime_ice.custom.yaml")
+    grammar_end = grammar_start + 1
+    while grammar_end < len(lines) and (lines[grammar_end].startswith("    ") or lines[grammar_end].strip() == ""):
+        grammar_end += 1
+    if grammar_model is None:
+        del lines[grammar_start:grammar_end]
+    else:
+        language_line = next((i for i in range(grammar_start + 1, grammar_end) if lines[i].startswith("    language:")), None)
+        if language_line is None:
+            raise SystemExit("grammar language not found in rime_ice.custom.yaml")
+        lines[language_line] = f"    language: {a.grammar_language}\n"
+    custom.write_text("".join(lines), encoding="utf-8", newline="")
     (root / ".tinypy-data-version").write_text(
         prebuilt_data_version(a.version) + "\n", encoding="utf-8", newline=""
     )
