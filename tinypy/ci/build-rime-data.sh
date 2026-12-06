@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "build-rime-data.sh: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 
 rime_ice=$1
 output=$(mkdir -p "$2" && cd "$2" && pwd)
