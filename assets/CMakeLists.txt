@@ -17,7 +17,7 @@ add_custom_target(png_images
     DEPENDS "${PROJECT_BINARY_DIR}/full-punc.png" "${PROJECT_BINARY_DIR}/half-punc.png"
 )
 
-set(ICON_SOURCE "${PROJECT_SOURCE_DIR}/tinypy/branding/tinypy-icon.svg")
+set(ICON_SOURCE "${PROJECT_SOURCE_DIR}/tinypy/branding/tinypy-icon-1024.png")
 set(APPICON_SET "${PROJECT_SOURCE_DIR}/build/assets/AppIcon.appiconset")
 set(ACTOOL_OUT "${PROJECT_SOURCE_DIR}/build/assets/actool_out")
 
