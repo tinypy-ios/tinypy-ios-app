@@ -14,11 +14,11 @@ grammar_sha256=""
 
 case "$grammar_choice" in
   wanxiang-lts)
-    grammar_url="https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram"
+    grammar_url="https://github.com/tinypy-ios/tinypy-ios-app/releases/download/grammar-wanxiang-lts-20261206/wanxiang-lts-zh-hans.gram"
     grammar_name="wanxiang-lts-zh-hans.gram"
     grammar_language="wanxiang-lts-zh-hans"
-    grammar_size=382088236
-    grammar_sha256=09f39924b91a5b5b51dd14da7b0c5af8cc912964020f06200885fd22ee125cd5
+    grammar_size=382124076
+    grammar_sha256=9f521bdb673cd6b75d48c720955b4fdccc0dcdf746bde605b810026e54448a2f
     ;;
   bgw-compact)
     grammar_url="https://github.com/lotem/rime-octagram-data/releases/download/20260712/zh-hans-t-essay-bgw-compact.gram"

@@ -69,7 +69,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/tinypy-grammar-cache
-          key: tinypy-grammar-09f39924b91a5b5b51dd14da7b0c5af8cc912964020f06200885fd22ee125cd5-d3cb2438c1fdcd6a855dd6ca8f5c1060a29273c6b64c2c2c69af67cd71b6aa7e
+          key: tinypy-grammar-9f521bdb673cd6b75d48c720955b4fdccc0dcdf746bde605b810026e54448a2f-d3cb2438c1fdcd6a855dd6ca8f5c1060a29273c6b64c2c2c69af67cd71b6aa7e
 
       - name: Precompile TinyPY rime-data
         run: |

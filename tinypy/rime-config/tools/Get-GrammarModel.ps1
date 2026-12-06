@@ -13,9 +13,9 @@ if (-not $OutPath) {
     $OutPath = Join-Path $RepoRoot "upstream\wanxiang-lts-zh-hans.gram"
 }
 
-$Url = "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram"
-$ExpectedBytes = 382088236
-$ExpectedSha256 = "09f39924b91a5b5b51dd14da7b0c5af8cc912964020f06200885fd22ee125cd5"
+$Url = "https://github.com/tinypy-ios/tinypy-ios-app/releases/download/grammar-wanxiang-lts-20261206/wanxiang-lts-zh-hans.gram"
+$ExpectedBytes = 382124076
+$ExpectedSha256 = "9f521bdb673cd6b75d48c720955b4fdccc0dcdf746bde605b810026e54448a2f"
 
 if (Test-Path $OutPath) {
     $existing = Get-Item $OutPath
