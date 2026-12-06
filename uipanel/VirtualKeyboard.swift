@@ -138,7 +138,7 @@ public class ViewModel: ObservableObject {
   @Published var bubbleFontSize: CGFloat? = nil
 
   var hasPreedit: Bool { !preedit.isEmpty || hasClientPreedit }
-  var spaceLabel: String { asciiMode ? "EN" : "拼" }
+  var spaceLabel: String { asciiMode ? "TinyPY English" : "TinyPY 拼音" }
   var isNumberOrSymbolLayer: Bool { mode == .numbers || mode == .symbols }
 
   public func setDisplayMode(_ mode: DisplayMode, resetReturnMode: Bool = false) {
@@ -328,6 +328,9 @@ public class ViewModel: ObservableObject {
             client.resetInput()
             client.triggerQuickPhrase()
           }),
+        MenuItem(
+          text: client.englishGlossEnabled() ? "关闭英文释义" : "打开英文释义",
+          action: { client.setEnglishGloss(!client.englishGlossEnabled()) }),
       ])
   }
 

@@ -109,6 +109,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   static let keyboard = Bundle.main.bundleURL.deletingPathExtension().lastPathComponent
   static private var clipboardText = ""
   static private var firstLoad = true
+  static private var capturedKeyboardDataRoot: URL?
   static private var lastMigrationMode: Bool?
   static private var showedPrivateDataNotice = false
   private static var privateDataNoticeGeneration: UInt64 = 0
@@ -119,7 +120,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   private var keyboardDataRoot: URL {
-    hasFullAccess ? appGroup : documents
+    Self.capturedKeyboardDataRoot ?? (hasFullAccess ? appGroup : documents)
+  }
+
+  private var keyboardRimeRoot: URL {
+    keyboardDataRoot.appendingPathComponent("data/rime", isDirectory: true)
   }
 
   private var rimeDataMigration: RimeDataMigration {
@@ -177,6 +182,64 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       try rimeDataMigration.mirrorFromGroup(preservingPrivateEdits: !hasFullAccess)
     } catch {
       if force { FCITX_WARN("App Group RIME blacklist could not be read: \(error)") }
+    }
+  }
+
+  private func englishGlossSettings() -> (hints: Bool, pos: Bool) {
+    var hints = true
+    var pos = true
+    let file = keyboardRimeRoot.appendingPathComponent("english_hints_override.txt")
+    guard let text = try? String(contentsOf: file, encoding: .utf8) else {
+      return (hints, pos)
+    }
+    for line in text.split(whereSeparator: \.isNewline) {
+      switch line.filter({ !$0.isWhitespace }) {
+      case "0", "hints=0": hints = false
+      case "1", "hints=1": hints = true
+      case "pos=0": pos = false
+      case "pos=1": pos = true
+      default: break
+      }
+    }
+    return (hints, pos)
+  }
+
+  public func englishGlossEnabled() -> Bool {
+    englishGlossSettings().hints
+  }
+
+  public func setEnglishGloss(_ enabled: Bool) {
+    let settings = englishGlossSettings()
+    let file = keyboardRimeRoot.appendingPathComponent("english_hints_override.txt")
+    let temporary = file.deletingLastPathComponent().appendingPathComponent(
+      ".english_hints_override.\(uuid).tmp")
+    let text = "hints=\(enabled ? 1 : 0)\npos=\(settings.pos ? 1 : 0)\n"
+    do {
+      try FileManager.default.createDirectory(
+        at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data(text.utf8).write(to: temporary)
+      if FileManager.default.fileExists(atPath: file.path) {
+        _ = try FileManager.default.replaceItemAt(file, withItemAt: temporary)
+      } else {
+        try FileManager.default.moveItem(at: temporary, to: file)
+      }
+      if appGroupAvailable && keyboardDataRoot != appGroup {
+        let sharedFile = appGroupData.appendingPathComponent(
+          "rime/english_hints_override.txt")
+        let sharedTemporary = sharedFile.deletingLastPathComponent().appendingPathComponent(
+          ".english_hints_override.\(uuid).tmp")
+        try FileManager.default.createDirectory(
+          at: sharedFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: sharedTemporary)
+        if FileManager.default.fileExists(atPath: sharedFile.path) {
+          _ = try FileManager.default.replaceItemAt(sharedFile, withItemAt: sharedTemporary)
+        } else {
+          try FileManager.default.moveItem(at: sharedTemporary, to: sharedFile)
+        }
+      }
+    } catch {
+      try? FileManager.default.removeItem(at: temporary)
+      FCITX_ERROR("Failed to save TinyPY English gloss setting: \(error)")
     }
   }
 
@@ -574,7 +637,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     if KeyboardViewController.firstLoad {
       KeyboardViewController.firstLoad = false
       logPaths()
-      let dataRoot = keyboardDataRoot
+      let dataRoot = hasFullAccess ? appGroup : documents
+      Self.capturedKeyboardDataRoot = dataRoot
       redirectStderr(dataRoot)
       migrateRimeDataIfNeeded()
       if !appGroupAvailable {

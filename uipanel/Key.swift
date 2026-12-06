@@ -159,7 +159,6 @@ struct KeyView: View {
 
 struct SpaceView: View {
   @Environment(\.colorScheme) var colorScheme
-  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -167,16 +166,27 @@ struct SpaceView: View {
 
   let label: String
   let forward: Bool
+  @ObservedObject private var viewModel = vm
+
+  @State private var labelOpacity: Double = 1
 
   var body: some View {
-    Text(label)
-      .font(.system(size: modernPhoneKeycaps ? 13 : 11))
-      .condition(modernPhoneKeycaps) { $0.foregroundStyle(modernSpaceLegendColor(colorScheme)) }
-      .condition(!modernPhoneKeycaps) { $0.foregroundStyle(.secondary) }
-      .padding(.trailing, modernPhoneKeycaps && !usesWidePhoneLayout ? 6 : 5)
-      .padding(.bottom, 3)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+    Group {
+      if label.contains("拼音") {
+        (Text("TinyPY ").font(.system(size: 15, weight: .regular))
+          + Text("拼音").font(.custom("PingFangSC-Regular", size: 15)))
+      } else {
+        Text(label).font(.system(size: 15, weight: .regular))
+      }
+    }
+      .lineLimit(1)
+      .minimumScaleFactor(0.5)
+      .foregroundStyle(modernSpaceLegendColor(colorScheme))
+      .opacity(viewModel.hasPreedit ? 0 : labelOpacity)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+      .allowsHitTesting(false)
       .accessibilityIdentifier("TinyPYKey-Space")
+      .accessibilityLabel(Text(verbatim: label.isEmpty ? "空格" : "空格 \(label)"))
       .keyProperties(
         x: x, y: y, width: width, height: height,
         background: getKeyBackground(colorScheme),
@@ -207,6 +217,12 @@ struct SpaceView: View {
           }
         )
       )
+      .onAppear {
+        labelOpacity = 1
+        withAnimation(.easeIn(duration: 0.5).delay(2.5)) {
+          labelOpacity = 0.55
+        }
+      }
   }
 }
 

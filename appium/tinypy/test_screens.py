@@ -464,7 +464,15 @@ class ScreenRun:
             self.open_tiny()
             if typing.element(driver, LANG).get_attribute("label") == "英":
                 self.tap_language()
-            self.legends("中", "拼")
+            self.legends("中", "空格 TinyPY 拼音")
+            if self.destination.name == "light":
+                typing.screenshot(
+                    self.simulator, self.destination, "tinypy-space-label-full"
+                )
+                time.sleep(4)
+                typing.screenshot(
+                    self.simulator, self.destination, "tinypy-space-label-faded"
+                )
         with self.step("tinypy-123"):
             self.tap(NUM)
             typing.element(driver, SYM)
@@ -548,6 +556,65 @@ class ScreenRun:
             and "apple" in (match.get_attribute("value") or "").casefold()
         )
 
+    def set_gloss(self, enabled: bool) -> None:
+        driver = self.driver
+        item = "打开英文释义" if enabled else "关闭英文释义"
+        other = "关闭英文释义" if enabled else "打开英文释义"
+
+        def locate() -> tuple[int, int]:
+            return typing.center(typing.element(driver, LANG))
+
+        def restore() -> None:
+            if typing.element(driver, LANG).get_attribute("label") == "英":
+                self.tap_language()
+
+        typing.long_press(
+            driver,
+            locate,
+            lambda: bool(typing.by_id(driver, item) or typing.by_id(driver, other)),
+            restore,
+            f"English gloss menu item {item}",
+            message=f"Missing English gloss menu item {item!r}",
+        )
+        if typing.by_id(driver, item):
+            self.tap(item)
+
+    def check_gloss_switch(self) -> None:
+        driver = self.driver
+        gloss_enabled = False
+        with self.step("tinypy-gloss-switch"):
+            try:
+                self.set_gloss(False)
+                gloss_enabled = False
+                self.type_pinyin(PINYIN)
+
+                def hidden_gloss(current) -> bool:
+                    match = typing.candidate(current, typing.APPLE)
+                    return (
+                        match is not None
+                        and "n. apple"
+                        not in (match.get_attribute("value") or "").casefold()
+                    )
+
+                self.until(
+                    hidden_gloss, "关闭英文释义后 苹果仍显示 n. apple", seconds=60
+                )
+                typing.clear_composition(driver, "")
+                self.set_gloss(True)
+                gloss_enabled = True
+                self.type_pinyin(PINYIN)
+                self.until(
+                    lambda current: self.gloss_visible(),
+                    "打开英文释义后 苹果没有恢复英文释义",
+                    seconds=60,
+                )
+            finally:
+                with suppress(*STEP_ERRORS):
+                    typing.clear_composition(driver, "")
+                if not gloss_enabled:
+                    with suppress(*STEP_ERRORS):
+                        self.set_gloss(True)
+
     def check_delete(self) -> None:
         driver = self.driver
         with self.step("steps/tinypy-after-delete"):
@@ -582,9 +649,11 @@ class ScreenRun:
         driver = self.driver
         with self.step("tinypy-english"):
             self.open_tiny()
-            self.legends("中", "拼")
+            if self.destination.name == "light":
+                self.check_gloss_switch()
+            self.legends("中", "空格 TinyPY 拼音")
             self.tap_language()
-            self.legends("英", "EN")
+            self.legends("英", "空格 TinyPY English")
             before = self.keyboard_process()
             self.open_tiny()
             after = self.keyboard_process()
@@ -602,9 +671,9 @@ class ScreenRun:
                     before=before,
                     after=after,
                 )
-                self.legends("中", "拼")
+                self.legends("中", "空格 TinyPY 拼音")
                 self.tap_language()
-            self.legends("英", "EN")
+            self.legends("英", "空格 TinyPY English")
             self.type_pinyin("ping")
             typing.expect_commit(driver, "ping")
             assert not typing.candidates(driver), (
@@ -612,7 +681,7 @@ class ScreenRun:
             )
         with self.step("steps/tinypy-chinese-restored"):
             self.tap_language()
-            self.legends("中", "拼")
+            self.legends("中", "空格 TinyPY 拼音")
             self.open_tiny()
             self.type_pinyin("nihao")
             self.until(
@@ -709,7 +778,7 @@ class ScreenRun:
         with self.step("tinypy-idle"):
             self.rotate("LANDSCAPE")
             self.settle_landscape()
-            self.legends("中", "拼")
+            self.legends("中", "空格 TinyPY 拼音")
         with self.step("tinypy-composing"):
             # The first tap after the turn was lost once (the field held "ingguo", e2e
             # 46965059468). Whether the simulator or the keyboard dropped it is not known,

@@ -23,7 +23,10 @@ func modernCandidateDividerColor(_ colorScheme: ColorScheme) -> Color {
 }
 
 func modernSpaceLegendColor(_ colorScheme: ColorScheme) -> Color {
-  Color(.sRGB, white: (colorScheme == .dark ? 126 : 204) / 255.0)
+  if colorScheme == .dark {
+    return Color(.sRGB, red: 174 / 255.0, green: 174 / 255.0, blue: 178 / 255.0, opacity: 1)
+  }
+  return Color(.sRGB, red: 110 / 255.0, green: 110 / 255.0, blue: 115 / 255.0, opacity: 1)
 }
 
 func candidateGlossColor(_ colorScheme: ColorScheme) -> Color {

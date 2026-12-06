@@ -59,6 +59,8 @@ public protocol FcitxProtocol: AnyObject {
   func clipboardMonitoringEnabled() -> Bool
   func setClipboardMonitoring(_ enabled: Bool)
   func hasKeyboardFullAccess() -> Bool
+  func englishGlossEnabled() -> Bool
+  func setEnglishGloss(_ enabled: Bool)
 }
 
 extension FcitxProtocol {

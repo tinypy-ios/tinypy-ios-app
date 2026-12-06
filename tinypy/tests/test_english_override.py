@@ -23,6 +23,11 @@ def main() -> int:
         module = runtime.execute(lua_file.read_text(encoding="utf-8"))
         hints, pos = module._read_runtime_override()
         assert hints is False and pos is True, (hints, pos)
+        (root / "english_hints_override.txt").write_text(
+            "hints=1\npos=0\n", encoding="utf-8"
+        )
+        hints, pos = module._read_runtime_override()
+        assert hints is True and pos is False, (hints, pos)
         (root / "deleted_phrases.tsv").write_text(
             "# RimeInput-DeletedPhrases-v1\npingguo\tapple\nnihao\thello\n",
             encoding="utf-8",

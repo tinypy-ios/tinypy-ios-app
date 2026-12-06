@@ -21,6 +21,7 @@ struct RimeDataMigration {
   private let events = ".tinypy-blacklist-events.tsv"
   private let userdb = "rime_ice.userdb"
   private let userGloss = "user_english_gloss.tsv"
+  private let englishHintsOverride = "english_hints_override.txt"
   private let transactionMarker = "ready"
   private let failureMarker = ".tinypy-migration-failure.json"
   private enum FaultPoint: String {
@@ -52,6 +53,7 @@ struct RimeDataMigration {
       } blacklistWork: {
         try files.createDirectory(at: groupRime, withIntermediateDirectories: true)
         try migrateBlacklistToGroup()
+        try mirrorFile(englishHintsOverride, from: privateRime, to: groupRime, removeMissing: false)
       }
       FCITX_INFO("Checked TinyPY RIME data migration to App Group")
     }
@@ -72,6 +74,7 @@ struct RimeDataMigration {
       } blacklistWork: {
         try? mirrorUserGloss(removingMissing: false)
         try synchronizeBlacklistToPrivate()
+        try mirrorFile(englishHintsOverride, from: groupRime, to: privateRime, removeMissing: false)
       }
     }
   }
@@ -87,6 +90,9 @@ struct RimeDataMigration {
 
   func mirrorFromGroup(preservingPrivateEdits: Bool) throws {
     let gloss = Result { try mirrorUserGloss(removingMissing: !preservingPrivateEdits) }
+    let override = Result {
+      try mirrorFile(englishHintsOverride, from: groupRime, to: privateRime, removeMissing: !preservingPrivateEdits)
+    }
     let privateFile = privateRime.appendingPathComponent(blacklist)
     var privateChanged = false
     if preservingPrivateEdits {
@@ -99,6 +105,22 @@ struct RimeDataMigration {
       try compactEvents(at: privateRime, baseline: groupData)
     }
     try gloss.get()
+    try override.get()
+  }
+
+  private func mirrorFile(
+    _ name: String, from sourceRoot: URL, to destinationRoot: URL, removeMissing: Bool
+  ) throws {
+    let source = sourceRoot.appendingPathComponent(name)
+    let destination = destinationRoot.appendingPathComponent(name)
+    guard let data = try readIfPresent(source) else {
+      if removeMissing { try removeIfPresent(destination) }
+      return
+    }
+    try files.createDirectory(at: destinationRoot, withIntermediateDirectories: true)
+    if data != (try readIfPresent(destination)) {
+      try data.write(to: destination, options: .atomic)
+    }
   }
 
   // The app edits the personal gloss table (TinyPY 2.1.4's user_english_gloss.tsv) only in

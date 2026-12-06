@@ -245,6 +245,7 @@ struct TinyPYHomeView: View {
       NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
     ) { _ in
       model.invalidateFullAccess()
+      model.refresh()
       showingRestoreAll = false
     }
     .onReceive(
