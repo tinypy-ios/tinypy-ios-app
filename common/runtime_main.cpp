@@ -3,9 +3,9 @@
 #include "nativestreambuf.h"
 #include "runtime-api.h"
 #include "util.h"
+#include <cstdint>
 #include <fcitx-utils/i18n.h>
 #include <fcitx/inputmethodmanager.h>
-#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -261,17 +261,18 @@ void writeTinyPyGrammarStatus(const std::string &xdgDataDirs,
             grammarBytes = 0;
         }
     }
-    const auto language = grammar.empty() ? std::string() : grammar.stem().string();
+    const auto language =
+        grammar.empty() ? std::string() : grammar.stem().string();
     nlohmann::json status = {
         {"octagram_module", octagramModule},
         {"gram_path", grammar.empty() ? nlohmann::json(nullptr)
-                                       : nlohmann::json(grammar.string())},
+                                      : nlohmann::json(grammar.string())},
         {"gram_bytes", grammarBytes},
         {"language", language},
     };
 
-    const fs::path statusPath = fs::path(appGroupPath) / "data" / "rime" /
-                                "tinypy-grammar-status.json";
+    const fs::path statusPath =
+        fs::path(appGroupPath) / "data" / "rime" / "tinypy-grammar-status.json";
     std::error_code error;
     fs::create_directories(statusPath.parent_path(), error);
     if (!error) {
