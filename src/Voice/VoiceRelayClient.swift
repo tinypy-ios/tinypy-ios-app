@@ -1,4 +1,5 @@
 import Foundation
+
 public enum VoiceRelayError: Error {
   case unavailable
   case network
@@ -7,11 +8,14 @@ public enum VoiceRelayError: Error {
 }
 
 public enum VoiceRelayClient {
-  public static func body(audio: Data, languages: String = "zh+en", keywords: [String] = []) -> Data {
+  public static func body(audio: Data, languages: String = "zh+en", keywords: [String] = []) -> Data
+  {
     let language = ["en", "zh", "auto"].contains(languages) ? languages : "zh+en"
-    let keywordJSON = (try? JSONSerialization.data(withJSONObject: keywords))
+    let keywordJSON =
+      (try? JSONSerialization.data(withJSONObject: keywords))
       .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-    let json = Data("{\"languages\":\"\(language)\",\"mode\":\"verbatim\",\"keywords\":\(keywordJSON)}".utf8)
+    let json = Data(
+      "{\"languages\":\"\(language)\",\"mode\":\"verbatim\",\"keywords\":\(keywordJSON)}".utf8)
     var length = UInt32(json.count).littleEndian
     var result = Data(bytes: &length, count: 4)
     result.append(json)
@@ -29,8 +33,9 @@ public enum VoiceRelayClient {
     request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
     request.httpBody = body(audio: audio)
     let (data, response): (Data, URLResponse)
-    do { (data, response) = try await URLSession.shared.data(for: request) }
-    catch { throw VoiceRelayError.network }
+    do { (data, response) = try await URLSession.shared.data(for: request) } catch {
+      throw VoiceRelayError.network
+    }
     guard let http = response as? HTTPURLResponse else { throw VoiceRelayError.invalidResponse }
     let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     if http.statusCode != 200 {

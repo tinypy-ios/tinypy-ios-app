@@ -159,7 +159,8 @@ struct KeyboardView: View {
                 swipeUp: swipeUp, longPress: longPress, modernNumeric: modernNumeric)
             }
           case "space":
-            let showVoice = VoiceRelayConfig.isConfigured && TinyPYVoice.enabled
+            let showVoice =
+              VoiceRelayConfig.isConfigured && TinyPYVoice.enabled
               && client.hasKeyboardFullAccess() && layer == "default"
             let voiceWidth = showVoice ? min(keyWidth * 0.25, 44) : 0
             if showVoice {

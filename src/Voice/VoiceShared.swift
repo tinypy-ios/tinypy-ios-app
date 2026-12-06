@@ -1,17 +1,17 @@
 import Foundation
 
 #if TINYPY_VOICE_RELAY
-public enum VoiceRelayConfig {
-  public static let isConfigured = true
-  public static let url: String? = EmbeddedVoiceRelay.url
-  public static func secret() -> String? { EmbeddedVoiceRelay.secret() }
-}
+  public enum VoiceRelayConfig {
+    public static let isConfigured = true
+    public static let url: String? = EmbeddedVoiceRelay.url
+    public static func secret() -> String? { EmbeddedVoiceRelay.secret() }
+  }
 #else
-public enum VoiceRelayConfig {
-  public static let isConfigured = false
-  public static let url: String? = nil
-  public static func secret() -> String? { nil }
-}
+  public enum VoiceRelayConfig {
+    public static let isConfigured = false
+    public static let url: String? = nil
+    public static func secret() -> String? { nil }
+  }
 #endif
 
 public enum TinyPYVoice {
@@ -19,7 +19,9 @@ public enum TinyPYVoice {
   public static let stateChanged = Notification.Name("TinyPYVoiceStateChanged")
 
   public static var defaults: UserDefaults? {
-    guard let identifier = Bundle.main.object(forInfoDictionaryKey: "TinyPYAppGroupIdentifier") as? String
+    guard
+      let identifier = Bundle.main.object(forInfoDictionaryKey: "TinyPYAppGroupIdentifier")
+        as? String
     else { return nil }
     return UserDefaults(suiteName: identifier)
   }
@@ -46,6 +48,7 @@ public enum TinyPYVoice {
     return (
       value["status"] as? String ?? "idle",
       value["message"] as? String,
-      value["level"] as? Float ?? (value["level"] as? NSNumber)?.floatValue ?? 0)
+      value["level"] as? Float ?? (value["level"] as? NSNumber)?.floatValue ?? 0
+    )
   }
 }

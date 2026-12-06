@@ -1,5 +1,4 @@
 import AVFoundation
-import AVFoundation
 import Combine
 import Foundation
 import SwiftUtil
@@ -120,7 +119,9 @@ final class VoiceRecorder: NSObject, AVAudioRecorderDelegate {
     presenting = false
   }
 
-  nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+  nonisolated func audioRecorderDidFinishRecording(
+    _ recorder: AVAudioRecorder, successfully flag: Bool
+  ) {
     Task { @MainActor in
       if self.discarding {
         self.discarding = false
@@ -149,7 +150,10 @@ final class VoiceRecorder: NSObject, AVAudioRecorderDelegate {
         TinyPYVoice.writeState("error", message: "没有网络")
       } catch VoiceRelayError.refused(let reason, let status, let hasLimit) {
         let lower = reason.lowercased()
-        let quota = status == 429 && (hasLimit || lower.contains("limit") || lower.contains("quota") || lower.contains("allowance"))
+        let quota =
+          status == 429
+          && (hasLimit || lower.contains("limit") || lower.contains("quota")
+            || lower.contains("allowance"))
         TinyPYVoice.writeState("error", message: quota ? "每日语音额度已用完" : "语音中继拒绝了请求")
       } catch {
         TinyPYVoice.writeState("error", message: "语音识别没有成功")

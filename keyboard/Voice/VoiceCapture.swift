@@ -91,8 +91,11 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   }
 
   func cancel() {
-    if routeA { webView.evaluateJavaScript("cancelCapture()") }
-    else { openURL("fcitx://voice/cancel") }
+    if routeA {
+      webView.evaluateJavaScript("cancelCapture()")
+    } else {
+      openURL("fcitx://voice/cancel")
+    }
     reset()
   }
 
@@ -137,7 +140,9 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       transcribe()
     case "error":
       let error = body["name"] as? String ?? "NotSupportedError"
-      if ["NotAllowedError", "NotSupportedError", "SecurityError", "TypeError", "WebViewError"].contains(error) {
+      if ["NotAllowedError", "NotSupportedError", "SecurityError", "TypeError", "WebViewError"]
+        .contains(error)
+      {
         useFallback()
       } else {
         showError("无法打开麦克风")
@@ -282,8 +287,8 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     """
 }
 
-private extension FixedWidthInteger {
-  var littleEndianBytes: [UInt8] { withUnsafeBytes(of: littleEndian) { Array($0) } }
+extension FixedWidthInteger {
+  fileprivate var littleEndianBytes: [UInt8] { withUnsafeBytes(of: littleEndian) { Array($0) } }
 }
 
 struct VoiceWebView: UIViewRepresentable {
@@ -307,7 +312,8 @@ struct VoiceKeyView: View {
       .keyProperties(
         x: x, y: y, width: width, height: height,
         background: getFunctionBackground(colorScheme),
-        pressedBackground: voice.status == "recording" ? .accentColor : getNormalBackground(colorScheme),
+        pressedBackground: voice.status == "recording"
+          ? .accentColor : getNormalBackground(colorScheme),
         foreground: getNormalForeground(colorScheme), shadow: getShadow(colorScheme),
         action: GestureAction(
           onPress: { voice.start() },

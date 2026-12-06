@@ -441,9 +441,10 @@ struct TinyPYHomeView: View {
         "显示语音键",
         isOn: Binding(
           get: { model.voiceEnabled },
-          set: { model.setVoiceEnabled($0) }))
-        .disabled(!appGroupAvailable || !VoiceRelayConfig.isConfigured)
-        .accessibilityIdentifier("TinyPYHome-VoiceToggle")
+          set: { model.setVoiceEnabled($0) })
+      )
+      .disabled(!appGroupAvailable || !VoiceRelayConfig.isConfigured)
+      .accessibilityIdentifier("TinyPYHome-VoiceToggle")
       Text("按住键盘上的麦克风说话，松开出字；声音发到 Falconshire 服务器用 Google 识别，不保存。")
         .font(.footnote)
         .foregroundStyle(.secondary)
@@ -460,8 +461,8 @@ struct TinyPYHomeView: View {
             guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
             UIApplication.shared.open(url)
           }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier("TinyPYHome-OpenMicrophoneSettings")
+          .buttonStyle(.borderless)
+          .accessibilityIdentifier("TinyPYHome-OpenMicrophoneSettings")
         }
       }
     }
