@@ -116,7 +116,9 @@ struct RimeDataMigration {
     let source = sourceRoot.appendingPathComponent(name)
     let destination = destinationRoot.appendingPathComponent(name)
     guard let data = try readIfPresent(source) else {
-      if removeMissing { try removeIfPresent(destination) }
+      if removeMissing, files.fileExists(atPath: destination.path) {
+        try files.removeItem(at: destination)
+      }
       return
     }
     try files.createDirectory(at: destinationRoot, withIntermediateDirectories: true)
