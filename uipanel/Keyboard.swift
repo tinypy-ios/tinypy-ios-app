@@ -166,7 +166,7 @@ struct KeyboardView: View {
             if showVoice {
               VoiceKeyView(x: x, y: y, width: voiceWidth, height: height)
               SpaceView(
-                x: x + voiceWidth, y: y, width: keyWidth - voiceWidth,
+                x: x + voiceWidth, y: y, width: keyWidth - voiceWidth, height: height,
                 label: spaceLabel, forward: false)
             } else {
               SpaceView(
