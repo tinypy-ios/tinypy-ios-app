@@ -179,50 +179,50 @@ struct SpaceView: View {
         Text(label).font(.system(size: 15, weight: .regular))
       }
     }
-      .lineLimit(1)
-      .minimumScaleFactor(0.5)
-      .foregroundStyle(modernSpaceLegendColor(colorScheme))
-      .opacity(viewModel.hasPreedit ? 0 : labelOpacity)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-      .allowsHitTesting(false)
-      .accessibilityIdentifier("TinyPYKey-Space")
-      .accessibilityLabel(Text(verbatim: label.isEmpty ? "空格" : "空格 \(label)"))
-      .keyProperties(
-        x: x, y: y, width: width, height: height,
-        background: getKeyBackground(colorScheme),
-        pressedBackground: getKeyBackground(colorScheme, isPressed: true),
-        foreground: getNormalForeground(colorScheme),
-        shadow: getShadow(colorScheme),
-        action: GestureAction(
-          onTap: {
-            logKeyTouch()
-            vm.resetLayerIfNotLocked()
-            if forward {
-              client.resetInput()
-              client.forwardKey(" ", "")
-            } else {
-              client.keyPressed(" ", "")
+    .lineLimit(1)
+    .minimumScaleFactor(0.5)
+    .foregroundStyle(modernSpaceLegendColor(colorScheme))
+    .opacity(viewModel.hasPreedit ? 0 : labelOpacity)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+    .allowsHitTesting(false)
+    .accessibilityIdentifier("TinyPYKey-Space")
+    .accessibilityLabel(Text(verbatim: label.isEmpty ? "空格" : "空格 \(label)"))
+    .keyProperties(
+      x: x, y: y, width: width, height: height,
+      background: getKeyBackground(colorScheme),
+      pressedBackground: getKeyBackground(colorScheme, isPressed: true),
+      foreground: getNormalForeground(colorScheme),
+      shadow: getShadow(colorScheme),
+      action: GestureAction(
+        onTap: {
+          logKeyTouch()
+          vm.resetLayerIfNotLocked()
+          if forward {
+            client.resetInput()
+            client.forwardKey(" ", "")
+          } else {
+            client.keyPressed(" ", "")
+          }
+        },
+        onSlide: { step in
+          if step > 0 {
+            for _ in 0..<step {
+              client.keyPressed("", "ArrowRight")
             }
-          },
-          onSlide: { step in
-            if step > 0 {
-              for _ in 0..<step {
-                client.keyPressed("", "ArrowRight")
-              }
-            } else {
-              for _ in 0..<(-step) {
-                client.keyPressed("", "ArrowLeft")
-              }
+          } else {
+            for _ in 0..<(-step) {
+              client.keyPressed("", "ArrowLeft")
             }
           }
-        )
-      )
-      .onAppear {
-        labelOpacity = 1
-        withAnimation(.easeIn(duration: 0.5).delay(2.5)) {
-          labelOpacity = 0.55
         }
+      )
+    )
+    .onAppear {
+      labelOpacity = 1
+      withAnimation(.easeIn(duration: 0.5).delay(2.5)) {
+        labelOpacity = 0.55
       }
+    }
   }
 }
 

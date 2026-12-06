@@ -91,7 +91,9 @@ struct RimeDataMigration {
   func mirrorFromGroup(preservingPrivateEdits: Bool) throws {
     let gloss = Result { try mirrorUserGloss(removingMissing: !preservingPrivateEdits) }
     let override = Result {
-      try mirrorFile(englishHintsOverride, from: groupRime, to: privateRime, removeMissing: !preservingPrivateEdits)
+      try mirrorFile(
+        englishHintsOverride, from: groupRime, to: privateRime,
+        removeMissing: !preservingPrivateEdits)
     }
     let privateFile = privateRime.appendingPathComponent(blacklist)
     var privateChanged = false
