@@ -181,8 +181,10 @@ struct SpaceView: View {
     }
     .lineLimit(1)
     .minimumScaleFactor(0.5)
-    .foregroundStyle(modernSpaceLegendColor(colorScheme))
-    .opacity(viewModel.hasPreedit ? 0 : labelOpacity)
+    // Fade the text colour, not the view: a view at opacity 0 drops out of the accessibility
+    // tree and takes the space key's identifier with it.
+    .foregroundStyle(
+      modernSpaceLegendColor(colorScheme).opacity(viewModel.hasPreedit ? 0 : labelOpacity))
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     .allowsHitTesting(false)
     .accessibilityIdentifier("TinyPYKey-Space")
