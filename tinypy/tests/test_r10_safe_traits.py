@@ -194,12 +194,10 @@ def test_view_will_appear_does_not_read_the_traits() -> None:
         "setReturnKeyType",
     ):
         assert name not in code[:after_super], name
-    # The appearance counts as a failed read, in the order the two uses had.
-    mode = code.index("updateDisplayModeForInputTraits(nil)")
-    assert after_super < code.index("applyReturnKeyType(nil)") < mode
-    assert mode < code.index(
-        "Fcitx.focusIn(program, currentDocumentIdentifier())", mode
-    )
+    assert "applyCachedInputTraits()" in code
+    assert "vm.clearInputPanel()" in code
+    assert "startDocumentPolling()" not in code
+    assert "answerFullAccessProbe(" not in code
     assert "2026-12-03" in appear and "iOS 27" in appear
 
 
@@ -215,16 +213,9 @@ def test_the_rest_of_view_will_appear_keeps_its_order() -> None:
         "noteStorageModeChange()",
         "Task { await vm.refreshClipboard() }",
         "super.viewWillAppear(animated)",
-        "applyReturnKeyType(nil)",
-        'removeFile(appGroupTmp.appendingPathComponent("\\(Self.keyboard).reload"))',
-        "textBefore.hasPrefix(syncConfigMagicText)",
-        "acceptsFcitxCommands = true",
+        "applyCachedInputTraits()",
         "vm.clearInputPanel()",
-        "updateDisplayModeForInputTraits(nil)",
-        "self.resetInput()",
-        "vm.showPrivateRimeDataNotice = true",
-        "startDocumentPolling()",
-        "answerFullAccessProbe(hostTextBefore())",
+        'removeFile(appGroupTmp.appendingPathComponent("\\(Self.keyboard).reload"))',
         'logLatency("view_will_appear_finished")',
     ]
     positions = [code.index(step) for step in steps]
@@ -232,11 +223,20 @@ def test_the_rest_of_view_will_appear_keeps_its_order() -> None:
     # Clipboard monitoring waits for the engine's thread: it starts once the keyboard is shown.
     assert "startClipboardMonitoring()" not in code
     shown = swift_function(controller(), "  override func viewDidAppear(")
-    assert shown.index("refreshInputTraits()") < shown.index(
-        "if acceptsFcitxCommands {"
-    )
-    assert shown.index("if acceptsFcitxCommands {") < shown.index(
-        "startClipboardMonitoring()"
+    for step in (
+        "super.viewDidAppear(animated)",
+        "hasAppearedForCurrentAppearance = true",
+        "currentDocumentIdentifier()",
+        "refreshInputTraits()",
+        "startDocumentPolling()",
+        "answerFullAccessProbe(hostTextBefore())",
+        "startClipboardMonitoring()",
+        "replayQueuedInputEvents()",
+    ):
+        assert step in shown
+    assert shown.index("refreshInputTraits()") < shown.index("startDocumentPolling()")
+    assert shown.index("answerFullAccessProbe(hostTextBefore())") < shown.index(
+        "replayQueuedInputEvents()"
     )
 
 
@@ -254,6 +254,7 @@ def test_the_traits_are_read_again_once_shown_and_after_a_failure() -> None:
         "refreshInputTraits()"
     )
     changed = swift_function(source, "  override func textDidChange(")
+    assert "guard hasAppearedForCurrentAppearance else { return }" in changed
     # Only after a failure: a read at every text change would add exposure, not remove it.
     retry = (
         "if hostingController != nil, "
@@ -264,6 +265,34 @@ def test_the_traits_are_read_again_once_shown_and_after_a_failure() -> None:
     # A new appearance logs its own failure.
     disappear = swift_function(source, "  override func viewWillDisappear(")
     assert "inputTraitsReadFailed = false" in disappear
+
+
+def test_first_frame_events_wait_for_view_did_appear_and_replay() -> None:
+    source = controller()
+    did_appear = swift_function(source, "  override func viewDidAppear(")
+    key = swift_function(source, "  public func keyPressed(")
+    forward = swift_function(source, "  public func forwardKey(")
+
+    assert "private enum QueuedInputEvent" in source
+    assert "queuedInputEvents = [QueuedInputEvent]()" in source
+    assert "queuedInputEvents.append(.keyPressed(key, code, modifiers))" in key
+    assert "queuedInputEvents.append(.forwardKey(key, code))" in forward
+    assert "replayQueuedInputEvents()" in did_appear
+    assert did_appear.index("answerFullAccessProbe(hostTextBefore())") < did_appear.index(
+        "replayQueuedInputEvents()"
+    )
+
+
+def test_view_did_appear_records_the_will_appear_gap_publicly() -> None:
+    source = controller()
+    did_appear = swift_function(source, "  override func viewDidAppear(")
+
+    assert "viewWillAppearUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds" in source
+    assert "event=view_did_appear_gap_ms t_ns=" in did_appear
+    assert "delay_ms=\\(delayMilliseconds, privacy: .public)" in did_appear
+    assert did_appear.index("super.viewDidAppear(animated)") < did_appear.index(
+        "event=view_did_appear_gap_ms"
+    )
 
 
 def test_a_failed_read_keeps_what_is_known() -> None:
@@ -279,7 +308,7 @@ def test_a_failed_read_keeps_what_is_known() -> None:
         "vm.setReturnKeyType(traits.hasReturnKeyType ? traits.returnKeyType : nil)"
         in apply
     )
-    assert source.count("vm.setReturnKeyType(") == 2
+    assert source.count("vm.setReturnKeyType(") == 3
 
     mode = swift_function(source, "  private func updateDisplayModeForInputTraits(")
     assert "if traits == nil && sameDocument { return }" in mode

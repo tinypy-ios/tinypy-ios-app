@@ -53,6 +53,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     let wasRead: Bool
   }
 
+  private enum QueuedInputEvent {
+    case keyPressed(String, String, UInt32)
+    case forwardKey(String, String)
+  }
+
   private struct SurroundingText {
     let text: String
     let cursor: UInt32
@@ -78,8 +83,15 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   // documentIdentifier may remain unchanged between viewWillDisappear and deinit. This also stays
   // false for the config-sync document, where Fcitx must not modify the proxy.
   private var acceptsFcitxCommands = false
+  private var hasAppearedForCurrentAppearance = false
+  private var queuedInputEvents = [QueuedInputEvent]()
+  private var viewWillAppearUptimeNanoseconds: UInt64 = 0
   private var documentState: UndoRedoDocumentState?
   private var inputTraitsState: InputTraitsState?
+  private var cachedReturnKeyType: UIReturnKeyType?
+  private var hasCachedReturnKeyType = false
+  private var cachedKeyboardType: UIKeyboardType?
+  private var hasCachedKeyboardType = false
   // True from a failed read of the input traits until a read succeeds.
   private var inputTraitsReadFailed = false
   private static var proxyReadFailuresLogged: UInt = 0
@@ -596,8 +608,26 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   private func refreshInputTraits() {
     let traits = readInputTraits()
+    if let traits {
+      cachedReturnKeyType = traits.hasReturnKeyType ? traits.returnKeyType : nil
+      hasCachedReturnKeyType = true
+      cachedKeyboardType = traits.hasKeyboardType ? traits.keyboardType : nil
+      hasCachedKeyboardType = true
+    }
     applyReturnKeyType(traits)
     updateDisplayModeForInputTraits(traits)
+  }
+
+  private func applyCachedInputTraits() {
+    if hasCachedReturnKeyType {
+      Self.returnKeyTypeShown = true
+      vm.setReturnKeyType(cachedReturnKeyType)
+    } else {
+      applyReturnKeyType(nil)
+    }
+    let keyboardType = hasCachedKeyboardType ? cachedKeyboardType : nil
+    vm.setDisplayMode(
+      keyboardType == .numbersAndPunctuation ? .numpad : .initial, resetReturnMode: true)
   }
 
   private func updateDisplayModeForInputTraits(_ traits: TinyPYInputTraits?) {
@@ -716,7 +746,24 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     return true
   }
 
+  private func replayQueuedInputEvents() {
+    let events = queuedInputEvents
+    queuedInputEvents.removeAll()
+    for event in events {
+      switch event {
+      case let .keyPressed(key, code, modifiers):
+        keyPressed(key, code, modifiers)
+      case let .forwardKey(key, code):
+        forwardKey(key, code)
+      }
+    }
+  }
+
   override func viewWillAppear(_ animated: Bool) {
+    viewWillAppearUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
+    hasAppearedForCurrentAppearance = false
+    queuedInputEvents.removeAll()
+    lastFullAccessProbeAnswer = nil
     logLatency("view_will_appear")
     FCITX_INFO("viewWillAppear \(self.uuid)")
     acceptsFcitxCommands = false
@@ -735,22 +782,39 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     // inside UIKit, which @try cannot catch. viewDidAppear reads them (refreshInputTraits) and
     // textDidChange reads again while a read is outstanding. Until then this appearance counts
     // as a read that failed: the letters layout, and the return key shown last.
-    applyReturnKeyType(nil)
+    applyCachedInputTraits()
+    vm.clearInputPanel()
     if appGroupAvailable {
       if removeFile(appGroupTmp.appendingPathComponent("\(Self.keyboard).reload")) {
         FCITX_INFO("Reload accepted")
         reload()
       }
     }
+    logLatency("view_will_appear_finished")
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    hasAppearedForCurrentAppearance = true
+    let now = DispatchTime.now().uptimeNanoseconds
+    let delayMilliseconds =
+      Double(now - viewWillAppearUptimeNanoseconds) / 1_000_000.0
+    latencyLogger.notice(
+      "event=view_did_appear_gap_ms t_ns=\(now, privacy: .public) "
+        + "delay_ms=\(delayMilliseconds, privacy: .public)"
+    )
+    logLatency("view_did_appear")
+    let documentIdentifier = currentDocumentIdentifier()
+    let textBefore = hostTextBefore()
     if !appGroupAvailable,
-      let textBefore = hostTextBefore(),
+      let textBefore,
       textBefore.hasPrefix(syncConfigMagicText)
     {
       // In sync config context.
       // Focusing this document makes FocusGroup drop any previously active context; focusing it
       // out below then leaves the group without an active context during config sync.
-      Fcitx.focusIn(program, currentDocumentIdentifier())
-      Fcitx.focusOut(program, currentDocumentIdentifier())
+      Fcitx.focusIn(program, documentIdentifier)
+      Fcitx.focusOut(program, documentIdentifier)
       textDocumentProxy.insertText(hasFullAccess ? syncConfigFullAccess : syncConfigNoFullAccess)
       if hasFullAccess {
         vm.keyboardDisplayName = getKeyboardDisplayName(Bundle.main.bundleURL)
@@ -760,10 +824,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       }
     } else {
       acceptsFcitxCommands = true
-      vm.clearInputPanel()
-      updateDisplayModeForInputTraits(nil)
-      Fcitx.focusIn(program, currentDocumentIdentifier())
-      self.resetInput()  // Avoid old context carried over.
+      // Read again once the keyboard is on screen: this corrects a cached value or a failed read.
+      refreshInputTraits()
+      Fcitx.focusIn(program, documentIdentifier)
+      Fcitx.resetInput(program, documentIdentifier)  // Avoid old context carried over.
       // The notice lies over the candidate bar, so it must never outlive its welcome: shown
       // once after each switch to off (the marker survives a new keyboard process), gone
       // after a few seconds, and gone at the first key (ViewModel.setCandidates).
@@ -791,30 +855,23 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     }
     startDocumentPolling()
     answerFullAccessProbe(hostTextBefore())
-    logLatency("view_will_appear_finished")
-  }
-
-  override func viewDidAppear(_ animated: Bool) {
-    super.viewDidAppear(animated)
-    logLatency("view_did_appear")
-    // Read again once the keyboard is on screen: this corrects a read that failed or was stale
-    // in viewWillAppear.
-    refreshInputTraits()
     // Not in viewWillAppear: with Full Access on it waits for the engine's thread, on the main
     // thread, in the longest stretch of a cold start (viewWillAppear to the first frame, a
     // median of 0.42 s on the simulators of 2026-12-04).
     if acceptsFcitxCommands {
       startClipboardMonitoring()
     }
+    replayQueuedInputEvents()
   }
 
   override func viewWillDisappear(_ animated: Bool) {
     FCITX_INFO("viewWillDisappear \(self.uuid)")
+    hasAppearedForCurrentAppearance = false
+    queuedInputEvents.removeAll()
     super.viewWillDisappear(animated)
     acceptsFcitxCommands = false
     vm.showPrivateRimeDataNotice = false
     if hasFullAccess { mirrorRimeBlacklist(force: true) }
-    inputTraitsState = nil
     inputTraitsReadFailed = false
     Fcitx.focusOut(program, currentDocumentIdentifier())
     stopDocumentPolling()
@@ -837,10 +894,12 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   override func textWillChange(_ textInput: UITextInput?) {
+    guard hasAppearedForCurrentAppearance else { return }
     // The app is about to change the document's contents. Perform any preparation here.
   }
 
   override func textDidChange(_ textInput: UITextInput?) {
+    guard hasAppearedForCurrentAppearance else { return }
     if hostingController != nil,
       answerFullAccessProbe(hostTextBefore())
     {
@@ -855,6 +914,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func keyPressed(_ key: String, _ code: String, _ modifiers: UInt32 = 0) {
+    guard hasAppearedForCurrentAppearance else {
+      queuedInputEvents.append(.keyPressed(key, code, modifiers))
+      return
+    }
     vm.dismissCandidateActionNotice()
     let (surroundingText, documentIdentifier, shouldReset) = surroundingTextForInputEvent()
     // After the comparison above, which asks about the key press before this one.
@@ -866,6 +929,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func forwardKey(_ key: String, _ code: String) {
+    guard hasAppearedForCurrentAppearance else {
+      queuedInputEvents.append(.forwardKey(key, code))
+      return
+    }
     // documentContextBeforeInput could be all text or text in current line before cursor.
     // In the latter case, it will be '\n' (in Messages/Telegram) or '\r' (in 微信/Tim,
     // which mainly uses \n to trigger send).
