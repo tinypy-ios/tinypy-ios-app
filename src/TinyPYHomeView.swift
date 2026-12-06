@@ -456,7 +456,7 @@ struct TinyPYHomeView: View {
             .buttonStyle(.borderless)
             .accessibilityIdentifier("TinyPYHome-RequestMicrophone")
         }
-        if model.microphonePermission == .denied || model.microphonePermission == .restricted {
+        if model.microphonePermission == .denied {
           Button("打开设置") {
             guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
             UIApplication.shared.open(url)
