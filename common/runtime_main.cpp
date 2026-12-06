@@ -5,9 +5,14 @@
 #include "util.h"
 #include <fcitx-utils/i18n.h>
 #include <fcitx/inputmethodmanager.h>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <rime_api.h>
+#if defined(__APPLE__)
+#include <os/log.h>
+#endif
 #include <sstream>
 #include <thread>
 
@@ -218,6 +223,77 @@ void setupI18N(const char *appBundlePath) {
     }
 }
 
+void writeTinyPyGrammarStatus(const std::string &xdgDataDirs,
+                              const char *appGroupPath) {
+    fs::path grammar;
+    std::stringstream directories(xdgDataDirs);
+    std::string directory;
+    while (std::getline(directories, directory, ':')) {
+        std::error_code error;
+        const fs::path sharedRime = fs::path(directory) / "rime-data";
+        if (!fs::is_directory(sharedRime, error)) {
+            continue;
+        }
+        for (const auto &entry : fs::directory_iterator(sharedRime, error)) {
+            if (error || entry.path().extension() != ".gram") {
+                continue;
+            }
+            if (fs::is_regular_file(entry.path(), error)) {
+                grammar = entry.path();
+                break;
+            }
+        }
+        if (!grammar.empty()) {
+            break;
+        }
+    }
+
+    bool octagramModule = false;
+    if (auto *api = rime_get_api(); api && api->find_module) {
+        octagramModule = api->find_module("octagram") != nullptr;
+    }
+
+    std::uintmax_t grammarBytes = 0;
+    if (!grammar.empty()) {
+        std::error_code error;
+        grammarBytes = fs::file_size(grammar, error);
+        if (error) {
+            grammarBytes = 0;
+        }
+    }
+    const auto language = grammar.empty() ? std::string() : grammar.stem().string();
+    nlohmann::json status = {
+        {"octagram_module", octagramModule},
+        {"gram_path", grammar.empty() ? nlohmann::json(nullptr)
+                                       : nlohmann::json(grammar.string())},
+        {"gram_bytes", grammarBytes},
+        {"language", language},
+    };
+
+    const fs::path statusPath = fs::path(appGroupPath) / "data" / "rime" /
+                                "tinypy-grammar-status.json";
+    std::error_code error;
+    fs::create_directories(statusPath.parent_path(), error);
+    if (!error) {
+        const fs::path temporary = statusPath.string() + ".tmp";
+        std::ofstream output(temporary, std::ios::trunc);
+        if (output) {
+            output << status.dump() << '\n';
+            output.close();
+            fs::rename(temporary, statusPath, error);
+            if (error) {
+                fs::remove(statusPath, error);
+                error.clear();
+                fs::rename(temporary, statusPath, error);
+            }
+        }
+    }
+#if defined(__APPLE__)
+    const std::string message = "TinyPY grammar status " + status.dump();
+    os_log(OS_LOG_DEFAULT, "%{public}s", message.c_str());
+#endif
+}
+
 void setupFcitx(const char *appBundlePath, const char *xdgDataDirs,
                 const char *appGroupPath, bool isMainApp) {
     setupLog();
@@ -231,6 +307,7 @@ void setupFcitx(const char *appBundlePath, const char *xdgDataDirs,
     auto &addonMgr = instance->addonManager();
     addonMgr.registerDefaultLoader(&getStaticAddon());
     instance->initialize();
+    writeTinyPyGrammarStatus(xdgDataDirs, appGroupPath);
     dispatcher = std::make_unique<fcitx::EventDispatcher>();
     dispatcher->attach(&instance->eventLoop());
     fcitx_thread = std::thread([] { instance->eventLoop().exec(); });

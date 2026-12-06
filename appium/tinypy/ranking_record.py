@@ -18,6 +18,17 @@ RANKING_INPUTS = (
     "mingtianxiawusandiankaihui",
 )
 GRAMMAR_LOG_TEXT = "TinyPY shared RIME grammar"
+GRAMMAR_STATUS_LOG_TEXT = "TinyPY grammar status "
+GRAMMAR_PROBES = {
+    "woxiangqumaidongxi": {
+        "expected": "买",
+        "reason": "grammar should prefer 买东西 over 卖东西 in this sentence",
+    },
+    "jintiantianqihenhao": {
+        "expected": "今天天气很好",
+        "reason": "grammar should prefer the common sentence segmentation",
+    },
+}
 
 
 def _labels(candidates: Callable[[], list[object]]) -> list[str]:
@@ -57,6 +68,57 @@ def _grammar_evidence(simulator: object) -> tuple[list[str], bool]:
         return [], False
 
 
+def _grammar_status(simulator: object) -> dict[str, object]:
+    try:
+        output = subprocess.run(
+            [
+                "xcrun",
+                "simctl",
+                "spawn",
+                simulator.udid,
+                "log",
+                "show",
+                "--info",
+                "--style",
+                "compact",
+                "--predicate",
+                f'eventMessage CONTAINS[c] "{GRAMMAR_STATUS_LOG_TEXT}"',
+                "--last",
+                "15m",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=45,
+            check=False,
+        )
+        lines = [
+            line.strip()
+            for line in output.stdout.splitlines()
+            if GRAMMAR_STATUS_LOG_TEXT in line
+        ]
+        for line in reversed(lines):
+            payload = line.split(GRAMMAR_STATUS_LOG_TEXT, 1)[1].strip()
+            try:
+                status = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(status, dict):
+                continue
+            try:
+                gram_bytes = int(status.get("gram_bytes", 0))
+            except (TypeError, ValueError):
+                gram_bytes = 0
+            loaded = bool(
+                status.get("octagram_module")
+                and status.get("gram_path")
+                and gram_bytes > 0
+            )
+            return {"loaded": loaded, "evidence": lines, "status": status}
+        return {"loaded": False, "evidence": lines, "status": {}}
+    except (OSError, RuntimeError, subprocess.SubprocessError, AttributeError):
+        return {"loaded": False, "evidence": [], "status": {}}
+
+
 def record_ranking(
     driver: object,
     simulator: object,
@@ -72,11 +134,14 @@ def record_ranking(
     record: dict[str, object] = {
         "inputs": list(RANKING_INPUTS),
         "grammar": {"loaded": False, "evidence": []},
+        "grammar_probes": [],
         "results": [],
         "errors": [],
     }
+    grammar_probes = record["grammar_probes"]
     results = record["results"]
     errors = record["errors"]
+    assert isinstance(grammar_probes, list)
     assert isinstance(results, list)
     assert isinstance(errors, list)
     try:
@@ -85,7 +150,23 @@ def record_ranking(
                 type_pinyin(pinyin)
                 first_candidate()
                 sleep(0.4)
-                results.append({"pinyin": pinyin, "first_page": _labels(candidates)})
+                first_page = _labels(candidates)
+                result = {"pinyin": pinyin, "first_page": first_page}
+                probe = GRAMMAR_PROBES.get(pinyin)
+                if probe is not None:
+                    expected = probe["expected"]
+                    grammar_probes.append(
+                        {
+                            "pinyin": pinyin,
+                            "expected": expected,
+                            "reason": probe["reason"],
+                            "first_page": first_page,
+                            "expected_present": any(
+                                expected in label for label in first_page
+                            ),
+                        }
+                    )
+                results.append(result)
             except Exception as error:  # noqa: BLE001
                 errors.append(
                     {"pinyin": pinyin, "error": f"{type(error).__name__}: {error}"}
@@ -100,8 +181,12 @@ def record_ranking(
                             "clear_error": f"{type(error).__name__}: {error}",
                         }
                     )
-        evidence, loaded = _grammar_evidence(simulator)
-        record["grammar"] = {"loaded": loaded, "evidence": evidence}
+        status = _grammar_status(simulator)
+        if status["status"]:
+            record["grammar"] = status
+        else:
+            evidence, loaded = _grammar_evidence(simulator)
+            record["grammar"] = {"loaded": loaded, "evidence": evidence}
     except Exception as error:  # noqa: BLE001
         errors.append({"fatal": f"{type(error).__name__}: {error}"})
     finally:
