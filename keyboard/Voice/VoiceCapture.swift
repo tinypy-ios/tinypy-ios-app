@@ -79,7 +79,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     status = "recording"
     message = "正在听… 松开发送"
     level = 0
-    webView.evaluateJavaScript("startCapture()") { [weak self] _, error in
+    webView.evaluateJavaScript("startCapture(); true") { [weak self] _, error in
       guard let self, error != nil else { return }
       Task { @MainActor in self.useFallback() }
     }
@@ -156,7 +156,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     requestMediaCapturePermissionFor origin: WKSecurityOrigin,
     initiatedByFrame frame: WKFrameInfo,
     type: WKMediaCaptureType,
-    decisionHandler: @escaping (WKPermissionDecision) -> Void
+    decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
   ) {
     guard AVAudioSession.sharedInstance().recordPermission == .granted else {
       decisionHandler(.deny)
@@ -337,7 +337,7 @@ struct VoiceStatusView: View {
       }
       .font(.footnote)
       .frame(maxWidth: .infinity, minHeight: 28)
-      .foregroundStyle(voice.status == "error" ? .red : .secondary)
+      .foregroundStyle(voice.status == "error" ? Color.red : Color.secondary)
       .accessibilityIdentifier("TinyPYVoiceStatus")
     }
   }

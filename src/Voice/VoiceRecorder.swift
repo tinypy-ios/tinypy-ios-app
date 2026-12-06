@@ -1,10 +1,11 @@
 import AVFoundation
 import Combine
 import Foundation
+import SwiftUI
 import SwiftUtil
 
 @MainActor
-final class VoiceRecorder: NSObject, AVAudioRecorderDelegate {
+final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
   static let shared = VoiceRecorder()
   @Published var presenting = false
   private var recorder: AVAudioRecorder?
@@ -26,11 +27,11 @@ final class VoiceRecorder: NSObject, AVAudioRecorderDelegate {
   func requestPermission() async -> Bool {
     await withCheckedContinuation { continuation in
       if #available(iOS 17, *) {
-        AVAudioApplication.requestRecordPermission { allowed in
+        AVAudioApplication.requestRecordPermission { @Sendable allowed in
           continuation.resume(returning: allowed)
         }
       } else {
-        AVAudioSession.sharedInstance().requestRecordPermission { allowed in
+        AVAudioSession.sharedInstance().requestRecordPermission { @Sendable allowed in
           continuation.resume(returning: allowed)
         }
       }
@@ -122,12 +123,13 @@ final class VoiceRecorder: NSObject, AVAudioRecorderDelegate {
   nonisolated func audioRecorderDidFinishRecording(
     _ recorder: AVAudioRecorder, successfully flag: Bool
   ) {
+    let url = recorder.url
     Task { @MainActor in
       if self.discarding {
         self.discarding = false
         self.recorder = nil
         self.presenting = false
-        try? FileManager.default.removeItem(at: recorder.url)
+        try? FileManager.default.removeItem(at: url)
         try? AVAudioSession.sharedInstance().setActive(
           false, options: .notifyOthersOnDeactivation)
         return
@@ -140,7 +142,6 @@ final class VoiceRecorder: NSObject, AVAudioRecorderDelegate {
           false, options: .notifyOthersOnDeactivation)
         return
       }
-      let url = recorder.url
       TinyPYVoice.writeState("recognizing")
       do {
         let text = try await VoiceRelayClient.transcribe(audio: Data(contentsOf: url))
