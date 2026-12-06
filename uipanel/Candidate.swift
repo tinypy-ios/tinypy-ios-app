@@ -120,7 +120,8 @@ struct CandidateView: View {
   @State private var isPressed = false
 
   private var displayComment: String {
-    expanded ? expandedGloss(candidate.comment, width: max(0, cellWidth - 12))
+    expanded
+      ? expandedGloss(candidate.comment, width: max(0, cellWidth - 12))
       : compactMobileGloss(candidate.comment)
   }
 

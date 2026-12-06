@@ -153,9 +153,10 @@ struct CandidateBarView: View {
     .frame(width: candidates.isEmpty && !showsLayerBackButton ? nil : width, height: height)
     .coordinateSpace(name: CandidateCoordinateSpace.strip)
     .onPreferenceChange(CandidateViewport.self) { frames in
-      partialCells = Set(frames.cells.compactMap { index, cell in
-        cell.minX < -0.001 || cell.maxX > width + 0.001 ? index : nil
-      })
+      partialCells = Set(
+        frames.cells.compactMap { index, cell in
+          cell.minX < -0.001 || cell.maxX > width + 0.001 ? index : nil
+        })
     }
     .scrollIndicators(.hidden)
     .padding(.leading, inset)

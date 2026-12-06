@@ -410,10 +410,12 @@ struct TinyPYHomeView: View {
     complete: Bool?,
     identifier: String
   ) -> some View {
-    let warning = colorScheme == .dark
+    let warning =
+      colorScheme == .dark
       ? Color(red: 1, green: 159 / 255, blue: 10 / 255)
       : Color(red: 201 / 255, green: 52 / 255, blue: 0)
-    let secondary = colorScheme == .dark
+    let secondary =
+      colorScheme == .dark
       ? Color(red: 152 / 255, green: 152 / 255, blue: 159 / 255)
       : Color(red: 108 / 255, green: 108 / 255, blue: 112 / 255)
     return HStack(alignment: .firstTextBaseline, spacing: 12) {

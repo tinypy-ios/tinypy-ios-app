@@ -40,7 +40,8 @@ private struct CompactMenuLayout: Layout {
     let size = menu.sizeThatFits(menuProposal)
     let leading = min(max(anchor.midX - size.width / 2, 4), max(4, bounds.width - size.width - 4))
     let above = anchor.minY - size.height
-    let preferredTop = deleteCallout
+    let preferredTop =
+      deleteCallout
       ? (above >= 15 ? above - 15 : anchor.maxY + 15)
       : (anchor.midY > bounds.height / 2 ? above : anchor.maxY)
     let top = max(0, min(preferredTop, bounds.height - size.height))
@@ -101,7 +102,7 @@ struct ContextMenuOverlay: View {
 
       let background = getNormalBackground(colorScheme).blend(with: getBackground(colorScheme))
 
-      if (compact || deleteCallout), let item = items.first {
+      if compact || deleteCallout, let item = items.first {
         GeometryReader { geometry in
           let origin = item.anchorInGlobalSpace ? geometry.frame(in: .global).origin : .zero
           CompactMenuLayout(
