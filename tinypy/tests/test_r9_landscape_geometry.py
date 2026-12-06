@@ -159,19 +159,15 @@ def test_what_sits_in_the_landscape_height_fits(metrics: dict[str, float]) -> No
     assert metrics["bar"] - 11 >= design - 1
     assert "let scale = min(1, height / candidateGlossDesignHeight)" in candidate
 
-    # Expanded grid, as CandidateBar.swift lays it out: six rows below a top margin fill the
-    # whole height, and the column of five controls beside it does too.
+    # The strip remains above the scrollable grid. Preedit uses part of the same bar;
+    # the four controls beside the grid still fill the measured key area.
     bar = source("CandidateBar.swift")
-    assert "let marginTop = max((5 * barHeightExcludePreedit - keyboardHeight) / 11, 0)" in bar
-    assert "let expandedListHeight = barHeightExcludePreedit + keyboardHeight - marginTop" in bar
+    assert "let stripHeight = hasAuxPreedit ? barHeight - preeditHeight : barHeight" in bar
+    assert "height: keyboardHeight, first: widths.count" in bar
+    assert "keyHeight: keyboardHeight / 4" in bar
+    assert "rowPitch: 44, rowCount: rows" in bar
     for preedit in (0, 11, metrics["bar"] * 0.32):
-        strip = metrics["bar"] - preedit
-        margin = max((5 * strip - keyboard) / 11, 0)
-        padding = max((keyboard - 5 * strip) / 6, 0)
-        rows = strip + keyboard - margin
-        assert preedit + margin + rows == pytest.approx(total)
-        # Each of the six rows keeps room for the scaled two-line cell.
-        assert rows / 6 - padding >= 30
+        assert preedit + (metrics["bar"] - preedit) + keyboard == pytest.approx(total)
     assert metrics["bar"] + 4 * (keyboard / 4) == total
 
     # 123 and #+= have four rows like the letters, so they use the same 40 pt rows.
@@ -212,10 +208,27 @@ def test_landscape_keys_keep_apples_widths(metrics: dict[str, float]) -> None:
     # Apple's outer keycaps start 4.33 pt inside the view on all three phones.
     assert metrics["side_inset"] + metrics["column_gap"] / 2 == pytest.approx(4.33)
 
-    # The strip keeps the chevron, divider and button width Apple also uses in landscape.
     bar = source("CandidateBar.swift")
-    assert "let compactPreedit = modernStyle && !expanded" in bar
-    assert "modernStyle && !expanded ? modernExpandButtonWidth" in bar
-    assert "modernStyle && !expanded ? modernExpandIconWidth" in bar
-    assert "height: modernStyle ? modernExpandDividerHeight" in bar
-    assert "let stripInset = modern ? modernPhoneKeySideInset + 3 : columnGap / 2" in bar
+    assert "let compactPreedit = usesModernPhoneKeycapStyle" in bar
+    assert constant(bar, "expandWidth") == 44
+    assert constant(bar, "stripTrailingGap") == 4
+    assert "HStack(spacing: stripTrailingGap)" in bar
+    assert ".font(.system(size: 17, weight: .medium))" in bar
+    assert "let stripInset = usesModernPhoneLayout ? modernPhoneKeySideInset + 3 : columnGap / 2" in bar
+
+
+def test_space_legend_fits_with_the_voice_key_at_narrow_phone_widths() -> None:
+    layout = (ROOT / "tinypy/layout/qwerty.json").read_text(encoding="utf-8")
+    default = next(layer for layer in json.loads(layout)["layers"] if layer["id"] == "default")
+    keys = default["rows"][-1]["keys"]
+    space = next(key for key in keys if key["type"] == "space")
+    fraction = float(space["flex"]) / sum(float(key.get("flex", 1)) for key in keys)
+    keyboard = source("Keyboard.swift")
+    assert "min(keyWidth * 0.25, 44)" in keyboard and "width: keyWidth - voiceWidth" in keyboard
+    assert ".minimumScaleFactor(0.5)" in source("Key.swift")
+    ui = source("ui.swift")
+    for width in (320, 375, 390, 402, 430):
+        slot = (width - 2 * constant(ui, "modernPhoneKeySideInset")) * fraction
+        face = slot - min(slot * 0.25, 44) - constant(ui, "modernPhoneKeyColumnGap")
+        # Even budgeting a full em per character at the minimum scale fits both legends.
+        assert face >= max(map(len, ("TinyPY English", "TinyPY 拼音"))) * 15 * 0.5

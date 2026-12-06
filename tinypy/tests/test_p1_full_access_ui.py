@@ -71,3 +71,13 @@ def test_waiting_row_and_hint_belong_to_the_current_check() -> None:
     assert 'Text("键盘不是 TinyPY 的话，长按地球键，选「TinyPY 拼音」。")' in sheet
     assert "showsKeyboardHint" not in sheet and "Task.sleep" not in sheet
     assert ".task { focused = true }" in sheet
+
+
+def test_home_distinguishes_denied_from_waiting_and_has_one_setup_action() -> None:
+    home = read("src/TinyPYHomeView.swift")
+    setup = home.split("private var setupSection:", 1)[1].split("private func setupStep(", 1)[0]
+    assert 'confirmed ? "完全访问已开启" : (model.fullAccess == false ? "完全访问未开启" : "完全访问：未确认")' in setup
+    buttons = setup.split('identifier: "TinyPYHome-FullAccessStep")', 1)[1]
+    assert buttons.index("if !model.keyboardEnabled") < buttons.index('Button("打开设置")')
+    assert buttons.index("} else {") < buttons.index('Button(confirmed ? "检查完全访问" : "去确认")')
+    assert buttons.count("Button(") == 2

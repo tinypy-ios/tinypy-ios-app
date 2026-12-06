@@ -66,6 +66,43 @@ struct CandidateAction: Codable, Identifiable {
   let separator: Bool
 }
 
+private func measuredGloss(_ text: String, size: CGFloat) -> CGFloat {
+  let value = NSMutableAttributedString(
+    string: text, attributes: [.font: UIFont.systemFont(ofSize: size)])
+  let range = NSRange(text.startIndex..., in: text)
+  for match in candidatePartOfSpeechPattern?.matches(in: text, range: range) ?? [] {
+    value.addAttribute(.font, value: UIFont.italicSystemFont(ofSize: 10.5), range: match.range)
+  }
+  return ceil(value.size().width)
+}
+
+func compactCandidateWidths(_ candidate: CandidateEntry) -> (ideal: CGFloat, minimum: CGFloat) {
+  let comment = compactMobileGloss(candidate.comment)
+  let main = ceil(getTextWidth(candidate.text, comment.isEmpty ? candidateFontSize : 18))
+  let gloss = measuredGloss(comment, size: candidateGlossFontSize)
+  let padding = 2 * candidateHorizontalPadding
+  return (max(main, gloss) + padding, max(main, ceil(gloss * candidateGlossMinimumScale)) + padding)
+}
+
+private func expandedGloss(_ raw: String, width: CGFloat) -> String {
+  let senses = raw.components(separatedBy: " / ").prefix(2)
+  let dual = senses.joined(separator: " / ")
+  if measuredGloss(dual, size: candidateCommentFontSize) <= width { return dual }
+  let first = senses.first ?? ""
+  if measuredGloss(first, size: candidateCommentFontSize) <= width { return first }
+  var prefix = ""
+  first.enumerateSubstrings(in: first.startIndex..<first.endIndex, options: .byWords) {
+    _, range, _, stop in
+    let next = String(first[..<range.upperBound])
+    if measuredGloss(next + "…", size: candidateCommentFontSize) <= width {
+      prefix = next
+    } else {
+      stop = true
+    }
+  }
+  return prefix + "…"
+}
+
 func getHighlightBackground(_ colorScheme: ColorScheme) -> Color {
   return colorScheme == .dark ? darkHighlightBackground : lightHighlightBackground
 }
@@ -79,11 +116,12 @@ struct CandidateView: View {
   let highlighted: Int
   let height: CGFloat
   let expanded: Bool
-  let minimumWidth: CGFloat?
+  let cellWidth: CGFloat
   @State private var isPressed = false
 
   private var displayComment: String {
-    expanded ? candidate.comment : compactMobileGloss(candidate.comment)
+    expanded ? expandedGloss(candidate.comment, width: max(0, cellWidth - 12))
+      : compactMobileGloss(candidate.comment)
   }
 
   private func attributedGloss(_ comment: String) -> AttributedString {
@@ -96,6 +134,7 @@ struct CandidateView: View {
       guard let range = Range(match.range, in: comment) else { continue }
       gloss += AttributedString(String(comment[start..<range.lowerBound]))
       var tag = AttributedString(String(comment[range]))
+      tag.font = Font.system(size: 10.5).italic()
       tag.foregroundColor = candidatePartOfSpeechColor(colorScheme)
       gloss += tag
       start = range.upperBound
@@ -107,7 +146,18 @@ struct CandidateView: View {
   @ViewBuilder
   private var label: some View {
     let comment = displayComment
-    if comment.isEmpty {
+    if expanded {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(candidate.text).font(.system(size: 20))
+        if !comment.isEmpty {
+          Text(attributedGloss(comment)).font(.system(size: candidateCommentFontSize))
+            .foregroundStyle(candidateGlossColor(colorScheme))
+        }
+      }
+      .lineLimit(1)
+      .padding(.leading, 12)
+      .frame(width: cellWidth, height: height, alignment: .leading)
+    } else if comment.isEmpty {
       Text(candidate.text).font(.system(size: candidateFontSize))
         .padding(.vertical, candidateVerticalPadding)
     } else {
@@ -128,22 +178,21 @@ struct CandidateView: View {
           .minimumScaleFactor(candidateGlossMinimumScale)
       }
       .padding(.bottom, bottomInset)
-      .lineLimit(expanded ? nil : 1)
+      .lineLimit(1)
       .truncationMode(.tail)
       .frame(height: height)
     }
   }
 
   var body: some View {
-    label.padding(.horizontal, candidateHorizontalPadding)
+    label.padding(.horizontal, expanded ? 0 : candidateHorizontalPadding)
+      .frame(width: cellWidth, height: height)
       .background(index == highlighted || isPressed ? getHighlightBackground(colorScheme) : .clear)
       .cornerRadius(keyCornerRadius)
-      .frame(minWidth: minimumWidth)
-      .frame(height: expanded ? height : nil)
       .contentShape(Rectangle())
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(Text(verbatim: candidate.text))
-      .accessibilityValue(Text(verbatim: displayComment))
+      .accessibilityValue(Text(verbatim: expanded ? candidate.comment : displayComment))
       .accessibilityIdentifier("TinyPYCandidate-\(index)")
       .onTapGesture {
         selectCandidate(inputContext, revision, Int32(index))

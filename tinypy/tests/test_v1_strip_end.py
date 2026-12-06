@@ -9,50 +9,38 @@ UI = Path(__file__).resolve().parents[2] / "uipanel"
 
 def test_trailing_cell_visibility_uses_measured_bounds():
     bar = (UI / "CandidateBar.swift").read_text(encoding="utf-8")
-    geometry = body(bar, "private func stripClipping(")
     strip = body(bar, "private func compactStrip(")
-    assert "frames.viewport?.width" in geometry
-    assert "cell.maxX > 0 && cell.minX < width" in geometry
-    assert "else if cell.maxX > width + epsilon" in geometry
-    assert "clipping[index] = .hidden" in geometry
     assert ".init(cells: [index: rect])" in strip
-    assert "let clipping = stripClipping(frames)" in body(
-        strip, ".onPreferenceChange(CandidateViewport.self)"
-    )
-    assert ".opacity(clipping == nil ? 1 : 0)" in strip
-    assert ".allowsHitTesting(clipping == nil)" in strip
-    assert ".accessibilityHidden(clipping != nil)" in strip
-    assert "LinearGradient" not in strip
-    assert ".mask(" not in strip
+    assert "cell.minX < -0.001 || cell.maxX > width + 0.001" in strip
+    assert "partialCells.contains(index) || cellWidth > width" in strip
+    assert ".opacity(hidden ? 0 : 1)" in strip
+    assert ".allowsHitTesting(!hidden)" in strip
+    assert ".accessibilityHidden(hidden)" in strip
+    assert "LinearGradient" not in strip and ".mask(" not in strip
 
 
-def test_overwide_candidate_truncates_within_its_original_scroll_slot():
+def test_first_overflow_starts_the_grid_at_its_original_index():
     bar = (UI / "CandidateBar.swift").read_text(encoding="utf-8")
-    geometry = body(bar, "private func stripClipping(")
-    strip = body(bar, "private func compactStrip(")
-    assert ".frame(maxWidth: index == 0 ? width : nil)" in strip
-    assert "cell.width > width + epsilon" in geometry
-    assert "let start = max(0, cell.minX)" in geometry
-    assert "let visibleWidth = min(width, cell.maxX) - start" in geometry
-    overlay = body(strip, ".overlay(alignment: .leading)")
-    assert ".truncated(let offset, let width)? = clipping" in overlay
-    assert ".truncationMode(.tail)" in overlay
-    assert ".frame(width: width)" in overlay
-    assert ".padding(.leading, offset)" in overlay
+    fit = body(bar, "private func firstStripWidths(")
+    assert fit.index("guard cell.minimum <= remaining else { break }") < fit.index("widths.append")
+    assert "remaining -= width + candidateGap" in fit
+    assert "expanded ? widths.count : candidates.count" in bar
+    assert "first: widths.count, columns: columns" in bar
+    grid = body(bar, "private func expandedGrid(")
+    assert "let index = first + row * columns + column" in grid
+    assert "candidate: candidates[index], inputContext: inputContext, revision: revision" in grid
+    assert "index: index, highlighted: highlighted, height: 44" in grid
     candidate = (UI / "Candidate.swift").read_text(encoding="utf-8")
-    assert ".truncationMode(.tail)" in body(candidate, "private var label:")
+    assert "ceil(gloss * candidateGlossMinimumScale)" in candidate
+    assert "options: .byWords" in candidate and 'return prefix + "…"' in candidate
 
 
-def test_compact_strip_keeps_the_scroll_anchor_and_gates_motion_api():
+def test_compact_strip_keeps_its_scroll_anchor_and_native_scrolling():
     bar = (UI / "CandidateBar.swift").read_text(encoding="utf-8")
-    phase = body(bar, "private struct CandidateStripScrollPhase:")
     strip = body(bar, "private func compactStrip(")
-    assert "#available(iOS 18.0, *)" in phase
-    assert ".onScrollPhaseChange" in phase
-    assert "phase == .interacting || phase == .decelerating" in phase
-    assert "stripIsMoving ? nil : clippedStripCells[index]" in strip
-    assert "LazyHStack(spacing: candidateGap)" in strip
+    assert "ScrollView(.horizontal)" in strip and "LazyHStack(spacing: candidateGap)" in strip
     assert ".id(batch)" in strip
     change = body(strip, ".onChange(of: [batch, highlighted])")
+    assert "guard !expanded else { return }" in change
     assert "proxy.scrollTo(" in change
     assert "anchor: newHighlighted == candidates.count - 1 ? .leading : .trailing" in change

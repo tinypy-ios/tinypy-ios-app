@@ -188,9 +188,19 @@ private final class TinyPYHomeModel: ObservableObject {
   }
 }
 
+private struct TinyPYHeaderBottom: PreferenceKey {
+  static let defaultValue: CGFloat = -.infinity
+
+  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+    value = nextValue()
+  }
+}
+
 struct TinyPYHomeView: View {
+  @Environment(\.colorScheme) private var colorScheme
   @StateObject private var model = TinyPYHomeModel()
   @State private var trialText = ""
+  @State private var headerScrolledOut = false
   @State private var showingAccessCheck = false
   @State private var restoreAllSnapshot: [DeletedPhrase] = []
   @State private var showingRestoreAll = false
@@ -198,6 +208,7 @@ struct TinyPYHomeView: View {
   var body: some View {
     let canEditPartOfSpeech = model.canEditSharedData && model.glossEnabled
     List {
+      brandHeader
       setupSection
       Section("试一试") {
         VStack(alignment: .leading, spacing: 6) {
@@ -212,45 +223,65 @@ struct TinyPYHomeView: View {
           }
         }
       }
-      Section("英文释义") {
-        Toggle(
-          "显示英文释义",
+      Section {
+        glossToggle(
+          "显示英文释义", enabled: model.canEditSharedData,
           isOn: Binding(
             get: { model.glossEnabled },
             set: { model.setGloss(hints: $0, pos: model.partOfSpeechEnabled) })
         )
-        .tint(model.canEditSharedData ? nil : Color(uiColor: .systemGray))
-        .disabled(!model.canEditSharedData)
         .accessibilityIdentifier("TinyPYHome-GlossToggle")
-        Toggle(
-          "显示词性（n. / v.）",
+        glossToggle(
+          "显示词性（n. / v.）", enabled: canEditPartOfSpeech,
           isOn: Binding(
             get: { model.partOfSpeechEnabled },
             set: { model.setGloss(hints: model.glossEnabled, pos: $0) })
         )
-        .tint(canEditPartOfSpeech ? nil : Color(uiColor: .systemGray))
-        .disabled(!canEditPartOfSpeech)
         .accessibilityIdentifier("TinyPYHome-PartOfSpeechToggle")
         if model.canEditSharedData && !model.glossEnabled {
           Text("先打开「显示英文释义」。")
             .font(.footnote)
             .foregroundStyle(.secondary)
         }
-        sharedControlNote
         NavigationLink {
           UserGlossView(canEdit: model.canEditSharedData, fullAccess: model.fullAccess)
         } label: {
           Text("自定义释义")
         }
         .accessibilityIdentifier("TinyPYHome-UserGloss")
+      } header: {
+        Text("英文释义")
+      } footer: {
+        if !model.canEditSharedData {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Label("需要完全访问才能改。", systemImage: "lock.fill")
+              .foregroundStyle(.secondary)
+            Button("去确认 ›") { showingAccessCheck = true }
+              .foregroundStyle(.tint)
+              .fixedSize()
+          }
+        }
       }
       voiceSection
       deletedPhrasesSection
       moreSection
     }
     .listStyle(.insetGrouped)
+    .coordinateSpace(name: "TinyPYHomeList")
+    .onPreferenceChange(TinyPYHeaderBottom.self) { [scrolled = $headerScrolledOut] bottom in
+      scrolled.wrappedValue = bottom <= 0
+    }
     .navigationTitle(Text(verbatim: "TinyPY"))
-    .navigationBarTitleDisplayMode(.large)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItem(placement: .principal) {
+        if headerScrolledOut {
+          Text(verbatim: "TinyPY").font(.headline)
+        } else {
+          Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+        }
+      }
+    }
     .onAppear { model.refresh() }
     .task(id: model.fullAccess) {
       guard appGroupAvailable else { return }
@@ -297,25 +328,55 @@ struct TinyPYHomeView: View {
     }
   }
 
-  private var setupSection: some View {
-    let fullAccessTitle: String
-    let fullAccessHint: String
-    switch model.fullAccess {
-    case true?:
-      fullAccessTitle = "完全访问已开启"
-      fullAccessHint = ""
-    case false?:
-      fullAccessTitle = "完全访问未开启"
-      // 「打开设置」opens TinyPY's own Settings page; its 键盘 row holds both switches.
-      fullAccessHint = "点「打开设置」→ 键盘，打开「允许完全访问」"
-    case nil:
-      if model.keyboardEnabled {
-        fullAccessTitle = "完全访问 · 等键盘回应"
-        fullAccessHint = "点下面的「试一试」，再选「TinyPY 拼音」。"
-      } else {
-        fullAccessTitle = "完全访问 · 等待添加键盘"
-        fullAccessHint = "先添加 TinyPY 键盘。"
+  private var brandHeader: some View {
+    HStack(alignment: .center, spacing: 12) {
+      Image("TinyPYSeal").resizable().frame(width: 56, height: 56)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(verbatim: "TinyPY").font(.largeTitle.bold())
+          .accessibilityAddTraits(.isHeader)
+        Text("带英文释义的拼音键盘").font(.subheadline)
+          .foregroundStyle(.secondary)
       }
+    }
+    .listRowBackground(Color.clear)
+    .listRowSeparator(.hidden)
+    .listRowInsets(EdgeInsets())
+    .background {
+      GeometryReader { geometry in
+        Color.clear.preference(
+          key: TinyPYHeaderBottom.self,
+          value: geometry.frame(in: .named("TinyPYHomeList")).maxY)
+      }
+    }
+  }
+
+  private func glossToggle(_ title: String, enabled: Bool, isOn: Binding<Bool>) -> some View {
+    Toggle(isOn: isOn) {
+      HStack(spacing: 8) {
+        Text(title)
+        Spacer(minLength: 0)
+        Text(isOn.wrappedValue ? "开" : "关")
+          .font(.body)
+          .foregroundStyle(.secondary)
+          .accessibilityHidden(true)
+      }
+    }
+    .tint(enabled ? nil : Color(uiColor: .systemGray))
+    .disabled(!enabled)
+  }
+
+  private var setupSection: some View {
+    let confirmed = model.fullAccess == true
+    let fullAccessHint: String
+    if confirmed {
+      fullAccessHint = ""
+    } else if !model.keyboardEnabled {
+      fullAccessHint = "先添加 TinyPY 键盘。"
+    } else if model.fullAccess == false {
+      fullAccessHint = "在系统设置的「键盘」里打开「允许完全访问」，再点「去确认」。"
+    } else {
+      fullAccessHint = "点下面的「去确认」，在键盘里打一个字就行。"
     }
     return Section("启用键盘") {
       setupStep(
@@ -325,31 +386,22 @@ struct TinyPYHomeView: View {
         identifier: model.keyboardEnabled
           ? "TinyPYHome-KeyboardEnabled" : "TinyPYHome-KeyboardStep")
       setupStep(
-        fullAccessTitle,
+        confirmed ? "完全访问已开启" : (model.fullAccess == false ? "完全访问未开启" : "完全访问：未确认"),
         path: fullAccessHint,
         complete: model.fullAccess,
         identifier: "TinyPYHome-FullAccessStep")
-      if model.fullAccess == false {
-        Text("不开完全访问也能打字。键盘会用自己的词库和删词记录。")
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-      }
-      if !model.keyboardEnabled || model.fullAccess != true {
+      if !model.keyboardEnabled {
         Button("打开设置") {
           if let url = URL(string: UIApplication.openSettingsURLString) {
             UIApplication.shared.open(url)
           }
         }
         .accessibilityIdentifier("TinyPYHome-OpenSettings")
+      } else {
+        Button(confirmed ? "检查完全访问" : "去确认") { showingAccessCheck = true }
+          .accessibilityIdentifier("TinyPYHome-CheckFullAccess")
       }
-      Button("检查完全访问") { showingAccessCheck = true }
-        .accessibilityIdentifier("TinyPYHome-CheckFullAccess")
     }
-  }
-
-  private func setupStepIcon(_ complete: Bool?) -> String {
-    guard let complete else { return "ellipsis.circle" }
-    return complete ? "checkmark.circle.fill" : "circle"
   }
 
   private func setupStep(
@@ -358,14 +410,20 @@ struct TinyPYHomeView: View {
     complete: Bool?,
     identifier: String
   ) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 12) {
-      Image(systemName: setupStepIcon(complete))
-        .foregroundStyle(complete == true ? Color.green : Color.secondary)
+    let warning = colorScheme == .dark
+      ? Color(red: 1, green: 159 / 255, blue: 10 / 255)
+      : Color(red: 201 / 255, green: 52 / 255, blue: 0)
+    let secondary = colorScheme == .dark
+      ? Color(red: 152 / 255, green: 152 / 255, blue: 159 / 255)
+      : Color(red: 108 / 255, green: 108 / 255, blue: 112 / 255)
+    return HStack(alignment: .firstTextBaseline, spacing: 12) {
+      Image(systemName: complete == true ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+        .foregroundStyle(complete == true ? Color.green : warning)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {
         Text(title)
         if !path.isEmpty {
-          Text(path).font(.footnote).foregroundStyle(.secondary)
+          Text(path).font(.subheadline).foregroundStyle(secondary)
         }
       }
     }
@@ -375,23 +433,14 @@ struct TinyPYHomeView: View {
   }
 
   private var deletedPhrasesSection: some View {
-    Section("共享删词记录") {
+    Section {
       if !appGroupAvailable {
         Text("这个版本里，应用和键盘各存各的数据。")
           .foregroundStyle(.secondary)
           .accessibilityIdentifier("TinyPYHome-SharedDataUnavailable")
       } else {
-        if !model.canEditSharedData {
-          Text("没开完全访问时，键盘用自己的删词记录。")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-          sharedControlNote
-        }
-        Text("在键盘上逐字打两遍就能恢复：用 `ping` 选「苹」，8 秒内再用 `guo` 选「果」。两遍之间不用赶。")
-          .font(.footnote)
-          .foregroundStyle(.secondary)
         if model.deletedPhrases.isEmpty {
-          Text("还没有共享的删词记录。")
+          Text("还没有删掉的词。")
             .foregroundStyle(.secondary)
             .accessibilityIdentifier("TinyPYHome-DeletedEmpty")
         } else {
@@ -428,6 +477,14 @@ struct TinyPYHomeView: View {
           }
         }
       }
+    } header: {
+      Text("删掉的词")
+    } footer: {
+      Text(
+        model.fullAccess == true
+          ? "在键盘上把这个词逐字再打两遍，就会恢复。"
+          : "在键盘上把这个词逐字再打两遍，就会恢复。没开完全访问时，键盘用自己的记录。"
+      )
     }
   }
 

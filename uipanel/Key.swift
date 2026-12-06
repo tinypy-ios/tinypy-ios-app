@@ -475,7 +475,6 @@ struct ShiftView: View {
 
 struct SymbolsKeyView: View {
   @Environment(\.colorScheme) var colorScheme
-  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -484,7 +483,7 @@ struct SymbolsKeyView: View {
 
   var body: some View {
     Text("#+=")
-      .font(modernPhoneKeycaps ? .system(size: 13.5) : nil)
+      .font(.system(size: 16, weight: .regular))
       .accessibilityIdentifier("TinyPYKey-Symbols")
       .keyProperties(
         x: x, y: y, width: width, height: height,
@@ -510,7 +509,6 @@ struct SymbolsKeyView: View {
 
 struct NumpadKeyView: View {
   @Environment(\.colorScheme) var colorScheme
-  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -519,7 +517,7 @@ struct NumpadKeyView: View {
 
   var body: some View {
     Text("123")
-      .font(modernPhoneKeycaps ? .system(size: longPressShowsBrowser ? 14 : 18) : nil)
+      .font(.system(size: 16, weight: .regular))
       .accessibilityIdentifier("TinyPYKey-123")
       .keyProperties(
         x: x, y: y, width: width, height: height,
@@ -544,7 +542,6 @@ struct NumpadKeyView: View {
 
 struct LanguageKeyView: View {
   @Environment(\.colorScheme) var colorScheme
-  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
   @ObservedObject private var viewModel = vm
   let x: CGFloat
   let y: CGFloat
@@ -552,35 +549,41 @@ struct LanguageKeyView: View {
   let height: CGFloat
 
   var body: some View {
-    Text(viewModel.asciiMode ? "英" : "中")
-      .font(modernPhoneKeycaps ? .system(size: 20) : nil)
-      .accessibilityIdentifier("TinyPYKey-Lang")
-      .keyProperties(
-        x: x, y: y, width: width, height: height,
-        background: getKeyBackground(colorScheme, isFunction: true),
-        pressedBackground: getKeyBackground(colorScheme, isFunction: true, isPressed: true),
-        foreground: getNormalForeground(colorScheme),
-        shadow: getShadow(colorScheme),
-        action: GestureAction(
-          onTap: {
-            logKeyTouch()
-            vm.toggleAsciiMode()
-          },
-          onLongPress: { _ in vm.showLanguageMenu(x, y, width, height) }))
+    HStack(alignment: .firstTextBaseline, spacing: 0) {
+      Text(viewModel.asciiMode ? "英" : "中").font(.system(size: 17, weight: .regular))
+      Text(viewModel.asciiMode ? "/中" : "/英").font(.system(size: 11, weight: .regular))
+        .foregroundStyle(getNormalForeground(colorScheme).opacity(0.6))
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(viewModel.asciiMode ? Text("英文，切换到中文") : Text("中文，切换到英文"))
+    .accessibilityIdentifier("TinyPYKey-Lang")
+    .keyProperties(
+      x: x, y: y, width: width, height: height,
+      background: getKeyBackground(colorScheme, isFunction: true),
+      pressedBackground: getKeyBackground(colorScheme, isFunction: true, isPressed: true),
+      foreground: getNormalForeground(colorScheme),
+      shadow: getShadow(colorScheme),
+      action: GestureAction(
+        onTap: {
+          logKeyTouch()
+          vm.toggleAsciiMode()
+        },
+        onLongPress: { _ in vm.showLanguageMenu(x, y, width, height) }))
   }
 }
 
 struct PinyinKeyView: View {
   @Environment(\.colorScheme) var colorScheme
-  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
+  @ObservedObject private var viewModel = vm
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
   let height: CGFloat
 
   var body: some View {
-    Text("拼音")
-      .font(modernPhoneKeycaps ? .system(size: 14) : nil)
+    let english = viewModel.asciiMode
+    Text(english ? "ABC" : "拼音")
+      .font(english ? .system(size: 16, weight: .regular) : .custom("PingFangSC-Regular", size: 16))
       .accessibilityIdentifier("TinyPYKey-Pinyin")
       .keyProperties(
         x: x, y: y, width: width, height: height,

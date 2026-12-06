@@ -249,6 +249,10 @@ foreach(ICON_FILE IN LISTS ICON_FILES)
     copy_to(app copy "${PROJECT_SOURCE_DIR}/build/assets/actool_out/${ICON_FILE}" "${ICON_FILE}")
 endforeach()
 
+foreach(SCALE IN ITEMS 2 3)
+    copy_to(app copy "${PROJECT_SOURCE_DIR}/tinypy/branding/tinypy-seal-88pt@${SCALE}x.png" "TinyPYSeal@${SCALE}x.png")
+endforeach()
+
 copy_to(app copy "${PROJECT_BINARY_DIR}/profile" profile)
 
 copy_to(app copy_directory "${PROJECT_SOURCE_DIR}/assets/SwiftTranslations/Main" "")

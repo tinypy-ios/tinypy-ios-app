@@ -25,6 +25,7 @@ struct MenuItem: Identifiable {
 private struct CompactMenuLayout: Layout {
   let anchor: CGRect
   let containerSize: CGSize
+  let deleteCallout: Bool
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     containerSize
@@ -38,7 +39,10 @@ private struct CompactMenuLayout: Layout {
     let menuProposal = ProposedViewSize(width: width, height: nil)
     let size = menu.sizeThatFits(menuProposal)
     let leading = min(max(anchor.midX - size.width / 2, 4), max(4, bounds.width - size.width - 4))
-    let preferredTop = anchor.midY > bounds.height / 2 ? anchor.minY - size.height : anchor.maxY
+    let above = anchor.minY - size.height
+    let preferredTop = deleteCallout
+      ? (above >= 15 ? above - 15 : anchor.maxY + 15)
+      : (anchor.midY > bounds.height / 2 ? above : anchor.maxY)
     let top = max(0, min(preferredTop, bounds.height - size.height))
     menu.place(
       at: CGPoint(x: bounds.minX + leading, y: bounds.minY + top), anchor: .topLeading,
@@ -58,9 +62,11 @@ struct ContextMenuOverlay: View {
   @State private var hasScroll = false
 
   var body: some View {
+    let deleteCallout = items.contains { $0.accessibilityIdentifier == "TinyPYDeleteWord" }
     ZStack {
-      Color.black.opacity(0.2)
+      Color.black.opacity(deleteCallout ? 0 : 0.2)
         .ignoresSafeArea()
+        .contentShape(Rectangle())
         .onTapGesture {
           logLatency("menu_dismissed", fields: "reason=backdrop")
           hasScroll = false
@@ -76,6 +82,7 @@ struct ContextMenuOverlay: View {
             onDismiss()
           } label: {
             Text(verbatim: item.text)
+              .font(deleteCallout ? .system(size: 15) : .body)
               .foregroundColor(getNormalForeground(colorScheme))
               .lineLimit(compact ? 2 : nil)
               .padding(.horizontal, compact ? 12 : 0)
@@ -94,13 +101,18 @@ struct ContextMenuOverlay: View {
 
       let background = getNormalBackground(colorScheme).blend(with: getBackground(colorScheme))
 
-      if compact, let item = items.first {
+      if (compact || deleteCallout), let item = items.first {
         GeometryReader { geometry in
           let origin = item.anchorInGlobalSpace ? geometry.frame(in: .global).origin : .zero
           CompactMenuLayout(
-            anchor: frame.offsetBy(dx: -origin.x, dy: -origin.y), containerSize: geometry.size
+            anchor: frame.offsetBy(dx: -origin.x, dy: -origin.y), containerSize: geometry.size,
+            deleteCallout: deleteCallout
           ) {
-            menu.background(background).cornerRadius(8).shadow(radius: 4)
+            if deleteCallout {
+              menu.background(.regularMaterial).cornerRadius(8).shadow(radius: 4)
+            } else {
+              menu.background(background).cornerRadius(8).shadow(radius: 4)
+            }
           }
         }
       } else if hasScroll {

@@ -45,6 +45,8 @@ STEP_ERRORS = (
 )
 KEY = typing.KEY_PREFIX
 PINYIN = typing.APPLE_PINYIN
+CHINESE_MODE = "中文，切换到英文"
+ENGLISH_MODE = "英文，切换到中文"
 LANG, SPACE, NUM, SYM, ABC = (
     f"{KEY}{suffix}" for suffix in ("Lang", "Space", "123", "Symbols", "Pinyin")
 )
@@ -450,7 +452,7 @@ class ScreenRun:
                 self.tap_native(letter)
             self.wait_apple_state("composing")
 
-    def check_compact_strip_end(self) -> None:
+    def check_compact_strip_end(self) -> int:
         source = self.source()
         expand = next(
             (node for node in source.iter() if node.get("name") == typing.EXPAND), None
@@ -458,9 +460,10 @@ class ScreenRun:
         expand_bounds = frame(expand) if expand is not None and shown(expand) else None
         assert expand_bounds is not None, "Missing compact-strip chevron frame"
 
+        assert abs(expand_bounds[2] - 44) <= 1, expand_bounds
         for strip in source.iter("XCUIElementTypeScrollView"):
             bounds = frame(strip)
-            if bounds is None or abs(bounds[0] + bounds[2] - expand_bounds[0]) > 2:
+            if bounds is None or abs(bounds[0] + bounds[2] + 4 - expand_bounds[0]) > 1:
                 continue
             cells = [
                 node
@@ -481,10 +484,17 @@ class ScreenRun:
                 f"Missing compact candidate frame for {label}"
             )
             x, _, width, _ = cell_bounds
-            assert x + width <= right_edge or x >= right_edge, (
+            assert bounds[0] - 1 <= x and x + width <= right_edge + 1, (
                 f"Candidate {label} straddles the strip edge at x={right_edge}: "
                 f"[{x}, {x + width}]"
             )
+
+        indices = sorted(
+            int(cell.get("name").removeprefix(typing.CANDIDATE_PREFIX))
+            for cell in cells
+        )
+        assert indices == list(range(len(cells))), indices
+        return len(cells)
 
     def capture_strip_example(
         self, name: str, pinyin: str, word: str, gloss: str
@@ -504,9 +514,9 @@ class ScreenRun:
         driver = self.driver
         with self.step("tinypy-idle"):
             self.open_tiny()
-            if typing.element(driver, LANG).get_attribute("label") == "英":
+            if typing.element(driver, LANG).get_attribute("label") == ENGLISH_MODE:
                 self.tap_language()
-            self.legends("中", "空格 TinyPY 拼音")
+            self.legends(CHINESE_MODE, "空格 TinyPY 拼音")
             if self.destination.name == "light":
                 typing.screenshot(
                     self.simulator, self.destination, "tinypy-space-label-full"
@@ -541,11 +551,16 @@ class ScreenRun:
                 seconds=60,
             )
         with self.step("tinypy-strip-pingguo"):
-            self.check_compact_strip_end()
+            first_overflow = self.check_compact_strip_end()
         with self.step("tinypy-expanded"):
             self.tap(typing.EXPAND)
             typing.element(driver, typing.NEXT_PAGE)
-            typing.first_candidate(driver)
+            first = typing.first_candidate(driver)
+            overflow = typing.element(
+                driver, f"{typing.CANDIDATE_PREFIX}{first_overflow}"
+            )
+            assert overflow.rect["y"] >= first.rect["y"] + first.rect["height"] - 1
+            assert abs(overflow.rect["height"] - 44) <= 1, overflow.rect
         with self.step("tinypy-delete-menu"):
             source = self.source()
             expand = next(
@@ -607,7 +622,7 @@ class ScreenRun:
             return typing.center(typing.element(driver, LANG))
 
         def restore() -> None:
-            if typing.element(driver, LANG).get_attribute("label") == "英":
+            if typing.element(driver, LANG).get_attribute("label") == ENGLISH_MODE:
                 self.tap_language()
 
         typing.long_press(
@@ -693,9 +708,9 @@ class ScreenRun:
             self.open_tiny()
             if self.destination.name == "light":
                 self.check_gloss_switch()
-            self.legends("中", "空格 TinyPY 拼音")
+            self.legends(CHINESE_MODE, "空格 TinyPY 拼音")
             self.tap_language()
-            self.legends("英", "空格 TinyPY English")
+            self.legends(ENGLISH_MODE, "空格 TinyPY English")
             before = self.keyboard_process()
             self.open_tiny()
             after = self.keyboard_process()
@@ -713,9 +728,9 @@ class ScreenRun:
                     before=before,
                     after=after,
                 )
-                self.legends("中", "空格 TinyPY 拼音")
+                self.legends(CHINESE_MODE, "空格 TinyPY 拼音")
                 self.tap_language()
-            self.legends("英", "空格 TinyPY English")
+            self.legends(ENGLISH_MODE, "空格 TinyPY English")
             self.type_pinyin("ping")
             typing.expect_commit(driver, "ping")
             assert not typing.candidates(driver), (
@@ -723,7 +738,7 @@ class ScreenRun:
             )
         with self.step("steps/tinypy-chinese-restored"):
             self.tap_language()
-            self.legends("中", "空格 TinyPY 拼音")
+            self.legends(CHINESE_MODE, "空格 TinyPY 拼音")
             self.open_tiny()
             self.type_pinyin("nihao")
             self.until(
@@ -820,7 +835,7 @@ class ScreenRun:
         with self.step("tinypy-idle"):
             self.rotate("LANDSCAPE")
             self.settle_landscape()
-            self.legends("中", "空格 TinyPY 拼音")
+            self.legends(CHINESE_MODE, "空格 TinyPY 拼音")
         with self.step("tinypy-composing"):
             # The first tap after the turn was lost once (the field held "ingguo", e2e
             # 46965059468). Whether the simulator or the keyboard dropped it is not known,
