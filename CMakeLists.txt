@@ -28,6 +28,10 @@ execute_process(
 set(BUNDLE_IDENTIFIER "app.tinypy.ios" CACHE STRING "Application bundle identifier")
 set(APP_GROUP_IDENTIFIER "group.app.tinypy.ios" CACHE STRING "Application group identifier")
 set(BUNDLE_NAME "Fcitx5")
+set(TINYPY_VOICE_RELAY_SOURCE "${PROJECT_SOURCE_DIR}/src/Voice/EmbeddedRelay.swift")
+if (EXISTS "${TINYPY_VOICE_RELAY_SOURCE}")
+    set(TINYPY_VOICE_RELAY_ENABLED TRUE)
+endif()
 
 list(PREPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 

@@ -28,6 +28,7 @@ add_library(KeyboardUI STATIC
     Sync.swift
     ui.swift
     height.swift
+    "${PROJECT_SOURCE_DIR}/keyboard/Voice/VoiceCapture.swift"
 )
 set_target_properties(KeyboardUI PROPERTIES Swift_MODULE_NAME KeyboardUI)
 target_compile_options(KeyboardUI PUBLIC "$<$<COMPILE_LANGUAGE:Swift>:-cxx-interoperability-mode=default>")

@@ -158,6 +158,48 @@ class ScreenRun:
         typing.calibrate_keyboard(self.driver)
         typing.expect_commit(self.driver, "")
 
+    def voice_switch(self) -> None:
+        self.home()
+        toggle = typing.element(self.driver, "TinyPYHome-VoiceToggle")
+        if toggle.get_attribute("enabled") != "true":
+            self.open_tiny()
+            assert not typing.by_id(self.driver, "TinyPYKey-Voice"), (
+                "Voice key visible without relay configuration"
+            )
+            return
+        if toggle.get_attribute("value") != "1":
+            toggle.click()
+        self.open_tiny()
+        voice = typing.element(self.driver, "TinyPYKey-Voice")
+        space = typing.element(self.driver, "TinyPYKey-Space")
+        assert voice.rect["x"] + voice.rect["width"] <= space.rect["x"] + 1, (
+            "Voice key is not immediately left of space"
+        )
+        assert voice, "Voice key missing when enabled"
+        point = typing.center(voice)
+        typing.tap_points(self.driver, [point], hold=1.0, gap=0.2, single=True)
+        status = self.until(
+            lambda driver: next(iter(typing.by_id(driver, "TinyPYVoiceStatus")), None),
+            "Voice hold produced no candidate-bar status",
+            seconds=8,
+        )
+        status_text = (
+            status.get_attribute("label") or status.get_attribute("value") or ""
+        )
+        assert any(
+            phrase in status_text
+            for phrase in ("正在听", "识别中", "没有", "无法", "先在", "语音")
+        ), f"Unexpected voice status: {status_text!r}"
+        assert typing.by_id(self.driver, "TinyPYKey-Space"), (
+            "Keyboard did not survive the voice hold"
+        )
+        self.home()
+        typing.element(self.driver, "TinyPYHome-VoiceToggle").click()
+        self.open_tiny()
+        assert not typing.by_id(self.driver, "TinyPYKey-Voice"), (
+            "Voice key visible when disabled"
+        )
+
     def add_apple(self) -> None:
         driver = self.driver
         with self.step("steps/apple-add-list"):
@@ -852,4 +894,13 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
             attempt(partial(run.capture_landscape, apple=apple_enabled))
             # Separate so the dark pass starts in portrait even after a landscape failure.
             attempt(run.restore_portrait)
+    try:
+        run.destination = artifacts / DEVICE_NAME / "light"
+        with run.step("steps/tinypy-voice-switch"):
+            run.voice_switch()
+    finally:
+        run.home()
+        toggle = typing.element(driver, "TinyPYHome-VoiceToggle")
+        if toggle.get_attribute("value") != "1":
+            toggle.click()
     assert not failures, "Screen scenario failures:\n" + "\n".join(failures)

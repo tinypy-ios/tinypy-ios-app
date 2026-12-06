@@ -1,3 +1,4 @@
+import AVFoundation
 import FcitxIpc
 import SwiftUI
 import SwiftUtil
@@ -17,6 +18,8 @@ private final class TinyPYHomeModel: ObservableObject {
   @Published private(set) var glossEnabled = true
   @Published private(set) var partOfSpeechEnabled = true
   @Published private(set) var showsKeyboardToolbar = false
+  @Published private(set) var voiceEnabled = true
+  @Published private(set) var microphonePermission: AVAudioSession.RecordPermission = .undetermined
   @Published private(set) var deletedPhrases: [DeletedPhrase] = []
   @Published private(set) var pendingRestoreIDs = Set<String>()
   @Published private(set) var restorePending = false
@@ -67,6 +70,20 @@ private final class TinyPYHomeModel: ObservableObject {
       refreshGlossSettings()
       showsKeyboardToolbar = isTinyPYToolbarEnabled()
       refreshDeletedPhrases()
+      voiceEnabled = TinyPYVoice.enabled
+      microphonePermission = AVAudioSession.sharedInstance().recordPermission
+    }
+  }
+
+  func setVoiceEnabled(_ enabled: Bool) {
+    TinyPYVoice.setEnabled(enabled)
+    voiceEnabled = enabled
+  }
+
+  func requestMicrophone() {
+    Task {
+      _ = await VoiceRecorder.shared.requestPermission()
+      microphonePermission = AVAudioSession.sharedInstance().recordPermission
     }
   }
 
@@ -227,6 +244,7 @@ struct TinyPYHomeView: View {
         }
         .accessibilityIdentifier("TinyPYHome-UserGloss")
       }
+      voiceSection
       deletedPhrasesSection
       moreSection
     }
@@ -415,6 +433,38 @@ struct TinyPYHomeView: View {
 
   private var sharedControlNote: some View {
     TinyPYSharedControlNote(fullAccess: model.fullAccess, canEdit: model.canEditSharedData)
+  }
+
+  private var voiceSection: some View {
+    Section("语音输入") {
+      Toggle(
+        "显示语音键",
+        isOn: Binding(
+          get: { model.voiceEnabled },
+          set: { model.setVoiceEnabled($0) }))
+        .disabled(!appGroupAvailable || !VoiceRelayConfig.isConfigured)
+        .accessibilityIdentifier("TinyPYHome-VoiceToggle")
+      Text("按住键盘上的麦克风说话，松开出字；声音发到 Falconshire 服务器用 Google 识别，不保存。")
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+      HStack {
+        Text(model.microphonePermission == .granted ? "麦克风已允许" : "麦克风未允许")
+        Spacer()
+        if model.microphonePermission != .granted {
+          Button("允许麦克风") { model.requestMicrophone() }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("TinyPYHome-RequestMicrophone")
+        }
+        if model.microphonePermission == .denied || model.microphonePermission == .restricted {
+          Button("打开设置") {
+            guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+            UIApplication.shared.open(url)
+          }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("TinyPYHome-OpenMicrophoneSettings")
+        }
+      }
+    }
   }
 
   private var moreSection: some View {

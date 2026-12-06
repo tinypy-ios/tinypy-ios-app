@@ -1,4 +1,8 @@
-add_library(SwiftUtil util.swift TinyPYFullAccessProbe.swift logging.swift locale.swift ClipboardStore.swift ClipboardSync.swift ClipboardTransport.swift ClipboardSuggestion.swift ClipboardShare.swift ClipboardEdit.swift)
+add_library(SwiftUtil util.swift TinyPYFullAccessProbe.swift logging.swift locale.swift ClipboardStore.swift ClipboardSync.swift ClipboardTransport.swift ClipboardSuggestion.swift ClipboardShare.swift ClipboardEdit.swift "${PROJECT_SOURCE_DIR}/src/Voice/VoiceShared.swift" "${PROJECT_SOURCE_DIR}/src/Voice/VoiceRelayClient.swift")
+if (TINYPY_VOICE_RELAY_ENABLED)
+    target_sources(SwiftUtil PRIVATE "${TINYPY_VOICE_RELAY_SOURCE}")
+    target_compile_options(SwiftUtil PUBLIC "$<$<COMPILE_LANGUAGE:Swift>:-DTINYPY_VOICE_RELAY>")
+endif()
 set_target_properties(SwiftUtil PROPERTIES Swift_MODULE_NAME SwiftUtil)
 target_link_libraries(SwiftUtil PUBLIC GRDB)
 
@@ -34,6 +38,8 @@ target_link_libraries(FcitxRuntime
     NotifySwift
     SwiftUtil
     FcitxProtocol
+    "-framework AVFoundation"
+    "-framework WebKit"
 )
 # Export the complete shared API, including backup methods used only by the app.
 # Consumers import the Swift modules but use the implementation in FcitxRuntime.

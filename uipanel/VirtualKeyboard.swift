@@ -609,6 +609,12 @@ public struct VirtualKeyboardView: View {
   public var body: some View {
     GeometryReader { geometry in
       ZStack {
+        if VoiceRelayConfig.isConfigured && TinyPYVoice.enabled && client.hasKeyboardFullAccess() {
+          VoiceWebView()
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         let width = geometry.size.width
         if viewModel.mode == .syncPending {
           SyncPendingView()
@@ -618,6 +624,7 @@ public struct VirtualKeyboardView: View {
           SyncDoneView()
         } else {
           VStack(spacing: 0) {
+            VoiceStatusView()
             if viewModel.mode == .initial {
               ToolbarView(width: width)
             } else if viewModel.mode == .candidates
@@ -695,12 +702,14 @@ public struct VirtualKeyboardView: View {
         viewModel.showMenu = false
         viewModel.showOpenURLFullAccessDialog = false
         viewModel.dismissCandidateActionNotice()
+        VoiceRuntime.shared.disappear()
       }.onAppear {
         if !loggedFirstFrame {
           loggedFirstFrame = true
           logLatency("keyboard_view_first_frame")
         }
         updateSize(geometry.size.width)
+        VoiceRuntime.shared.appear()
       }.onChange(of: geometry.size.width) { newWidth in
         // Floating has variable width before stable.
         updateSize(newWidth)

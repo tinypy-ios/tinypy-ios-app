@@ -3,6 +3,7 @@ build
 *.tar.bz2
 *.zip
 meta.swift
+src/Voice/EmbeddedRelay.swift
 assets/SwiftTranslations/Main/en.lproj/Localizable.strings
 assets/SwiftTranslations/Keyboard/en.lproj/Localizable.strings
 *.pyc

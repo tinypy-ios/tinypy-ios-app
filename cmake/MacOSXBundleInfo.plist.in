@@ -10,6 +10,8 @@
   <string>TinyPY</string>
   <key>CFBundleDisplayName</key>
   <string>TinyPY</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>TinyPY 语音输入需要使用麦克风录音。</string>
   <key>CFBundleVersion</key>
   <string>2.1.4</string>
   <key>CFBundleShortVersionString</key>
@@ -50,6 +52,7 @@
       <key>CFBundleURLSchemes</key>
       <array>
         <string>fcitx</string>
+        <string>tinypy-voice</string>
       </array>
     </dict>
   </array>

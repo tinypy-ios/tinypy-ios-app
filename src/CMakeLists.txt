@@ -30,6 +30,7 @@ add_executable(${BUNDLE_NAME} MACOSX_BUNDLE
     ActivityView.swift
     BackupArchive.swift
     DatabaseBackup.swift
+    Voice/VoiceRecorder.swift
     ${CONFIG_UI_FILES}
 )
 
@@ -176,6 +177,7 @@ target_link_libraries(${BUNDLE_NAME}
     Swifter
     "$<COMPILE_ONLY:FcitxIpc;GRDB>"
     ZIPFoundation
+    "-framework AVFoundation"
 )
 
 list(JOIN KEYBOARDS "\n" KEYBOARD_EXTENSION_LIST)

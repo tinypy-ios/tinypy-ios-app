@@ -69,6 +69,8 @@ function(add_keyboard_extension keyboard language targets)
         "-Xlinker -rpath -Xlinker @executable_path/../../Frameworks"
         FcitxRuntime
         TinyPYSafeTraits
+        "-framework AVFoundation"
+        "-framework WebKit"
     )
 
     add_dependencies(${extension} "${keyboard}Profile")

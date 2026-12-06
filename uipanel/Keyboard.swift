@@ -159,8 +159,18 @@ struct KeyboardView: View {
                 swipeUp: swipeUp, longPress: longPress, modernNumeric: modernNumeric)
             }
           case "space":
-            SpaceView(
-              x: x, y: y, width: keyWidth, height: height, label: spaceLabel, forward: false)
+            let showVoice = VoiceRelayConfig.isConfigured && TinyPYVoice.enabled
+              && client.hasKeyboardFullAccess() && layer == "default"
+            let voiceWidth = showVoice ? min(keyWidth * 0.25, 44) : 0
+            if showVoice {
+              VoiceKeyView(x: x, y: y, width: voiceWidth, height: height)
+              SpaceView(
+                x: x + voiceWidth, y: y, width: keyWidth - voiceWidth,
+                label: spaceLabel, forward: false)
+            } else {
+              SpaceView(
+                x: x, y: y, width: keyWidth, height: height, label: spaceLabel, forward: false)
+            }
           case "backspace":
             BackspaceView(x: x, y: y, width: keyWidth, height: height)
           case "globe":

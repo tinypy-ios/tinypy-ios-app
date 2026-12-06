@@ -111,6 +111,12 @@ jobs:
           curl -fsSLO https://github.com/fcitx-contrib/fcitx5-prebuilder/releases/download/macos/marisa-arm64.tar.bz2
           sudo tar xf marisa-arm64.tar.bz2 -C /usr/local bin/marisa-build
 
+      - name: Generate voice relay source
+        env:
+          TINYPY_VOICE_RELAY_URL: ${{ secrets.TINYPY_VOICE_RELAY_URL }}
+          TINYPY_VOICE_RELAY_SECRET: ${{ secrets.TINYPY_VOICE_RELAY_SECRET }}
+        run: python3 src/Voice/generate_embedded_relay.py src/Voice/EmbeddedRelay.swift
+
       - name: Build
         run: |
           ./scripts/patch.sh

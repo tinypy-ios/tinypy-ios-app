@@ -48,6 +48,7 @@ private struct ClipboardEditSheetView: View {
 
 struct ContentView: View {
   @ObservedObject private var viewModel = ViewModel()
+  @ObservedObject private var voiceRecorder = VoiceRecorder.shared
   // AlertToast fields
   @State private var showLoadingToast = false
   @State private var showToast = false
@@ -57,6 +58,10 @@ struct ContentView: View {
   @State private var showClipboardSync = false
 
   func handleURL(_ url: URL) {
+    if url.host == "voice" {
+      VoiceRecorder.shared.handle(url)
+      return
+    }
     if url.host == "clipboard", url.path == "/edit" {
       viewModel.clipboardEdit = ClipboardEditRequest(url: url)
       return
@@ -86,6 +91,9 @@ struct ContentView: View {
         viewModel.clipboardEdit = nil
         showClipboardSync = !appGroupAvailable
       }
+    }
+    .sheet(isPresented: $voiceRecorder.presenting) {
+      VoiceRecordingView(recorder: voiceRecorder)
     }
     .toast(isPresenting: $showToast, duration: duration) {
       AlertToast(
