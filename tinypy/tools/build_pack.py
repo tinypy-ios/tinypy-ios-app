@@ -120,7 +120,7 @@ def main() -> int:
             raise SystemExit("--grammar-language is required with --grammar-model")
         if grammar_model.suffix != ".gram":
             raise SystemExit(f"grammar model must have .gram suffix: {grammar_model}")
-        shutil.copy2(grammar_model, root / grammar_model.name)
+        shutil.copy2(grammar_model, root / f"{a.grammar_language}.gram")
     # 3. Lua: originals, then the low-memory english_hints.lua on top
     (root / "lua").mkdir(exist_ok=True)
     for f in sorted((cfg / "lua").glob("*.lua")):
