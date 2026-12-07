@@ -40,9 +40,7 @@ public enum TinyPYVoice {
   }
 
   public static func setEnabled(_ enabled: Bool) {
-    write(enabled ? "1
-" : "0
-", "voice_enabled.txt")
+    write(enabled ? "1\n" : "0\n", "voice_enabled.txt")
   }
 
   public static func writeState(_ status: String, message: String? = nil, level: Float = 0) {
