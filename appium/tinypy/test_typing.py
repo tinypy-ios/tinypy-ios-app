@@ -116,6 +116,24 @@ def shown_by_frame(driver: WebDriver, item: WebElement) -> bool:
     )
 
 
+def click_frame(item: WebElement) -> None:
+    # WebDriverAgent drops clicks on elements it believes hidden, so on the Duo
+    # those are tapped at the centre of their frame instead.
+    if item.is_displayed():
+        WEBDRIVER_CLICK(item)
+        return
+    rect = item.rect
+    item.parent.execute_script(
+        "mobile: tap",
+        {"x": rect["x"] + rect["width"] / 2, "y": rect["y"] + rect["height"] / 2},
+    )
+
+
+WEBDRIVER_CLICK = WebElement.click
+if FRAME_VISIBILITY:
+    WebElement.click = click_frame
+
+
 def visible(driver: WebDriver, strategy: str, selector: str) -> list[WebElement]:
     return [
         item

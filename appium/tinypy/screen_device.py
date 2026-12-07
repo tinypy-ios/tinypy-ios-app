@@ -60,7 +60,11 @@ def run(role: str, download: str) -> int:
             )
             (artifacts / "simctl-help.txt").write_text(
                 subprocess.run(
-                    ["xcrun", "simctl", "help"],
+                    [
+                        "sh",
+                        "-c",
+                        "xcrun simctl help; xcrun simctl help ui; xcrun simctl help io",
+                    ],
                     check=False,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
