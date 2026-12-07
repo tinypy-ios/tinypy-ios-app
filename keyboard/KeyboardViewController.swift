@@ -751,9 +751,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     queuedInputEvents.removeAll()
     for event in events {
       switch event {
-      case let .keyPressed(key, code, modifiers):
+      case .keyPressed(let key, let code, let modifiers):
         keyPressed(key, code, modifiers)
-      case let .forwardKey(key, code):
+      case .forwardKey(let key, let code):
         forwardKey(key, code)
       }
     }
