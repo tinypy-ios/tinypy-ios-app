@@ -14,41 +14,69 @@ import Foundation
   }
 #endif
 
+// The app and the keyboard pass voice settings, state and the recognised text through small
+// files in the app group, like the other TinyPY settings. Shared UserDefaults were read stale
+// by the keyboard: switching the key off in the app left it on screen (e2e 47753523376).
 public enum TinyPYVoice {
-  public static let enabledKey = "tinypy.voice.enabled"
   public static let stateChanged = Notification.Name("TinyPYVoiceStateChanged")
 
-  public static var defaults: UserDefaults? {
-    guard
-      let identifier = Bundle.main.object(forInfoDictionaryKey: "TinyPYAppGroupIdentifier")
-        as? String
-    else { return nil }
-    return UserDefaults(suiteName: identifier)
+  private static func file(_ name: String) -> URL {
+    appGroupTmp.appendingPathComponent(name)
+  }
+
+  private static func read(_ name: String) -> String? {
+    guard appGroupAvailable else { return nil }
+    return try? String(contentsOf: file(name), encoding: .utf8)
+  }
+
+  private static func write(_ text: String, _ name: String) {
+    guard appGroupAvailable else { return }
+    try? FileManager.default.createDirectory(at: appGroupTmp, withIntermediateDirectories: true)
+    try? Data(text.utf8).write(to: file(name), options: .atomic)
   }
 
   public static var enabled: Bool {
-    defaults?.object(forKey: enabledKey) as? Bool ?? true
+    read("voice_enabled.txt")?.trimmingCharacters(in: .whitespacesAndNewlines) != "0"
   }
 
   public static func setEnabled(_ enabled: Bool) {
-    defaults?.set(enabled, forKey: enabledKey)
-    defaults?.synchronize()
+    write(enabled ? "1
+" : "0
+", "voice_enabled.txt")
   }
 
   public static func writeState(_ status: String, message: String? = nil, level: Float = 0) {
     var state: [String: Any] = ["status": status, "level": level]
     if let message { state["message"] = message }
-    defaults?.set(state, forKey: "tinypy.voice.state")
-    defaults?.synchronize()
+    if let data = try? JSONSerialization.data(withJSONObject: state),
+      let text = String(data: data, encoding: .utf8)
+    {
+      write(text, "voice_state.json")
+    }
     NotificationCenter.default.post(name: stateChanged, object: nil)
   }
 
   public static func state() -> (status: String, message: String?, level: Float) {
-    let value = defaults?.dictionary(forKey: "tinypy.voice.state") ?? [:]
+    var value: [String: Any] = [:]
+    if let text = read("voice_state.json"),
+      let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+    {
+      value = object
+    }
     return (
       value["status"] as? String ?? "idle",
       value["message"] as? String,
-      value["level"] as? Float ?? (value["level"] as? NSNumber)?.floatValue ?? 0
+      (value["level"] as? NSNumber)?.floatValue ?? 0
     )
+  }
+
+  public static func setResult(_ text: String) {
+    write(text, "voice_result.txt")
+  }
+
+  public static func takeResult() -> String? {
+    guard let text = read("voice_result.txt"), !text.isEmpty else { return nil }
+    try? FileManager.default.removeItem(at: file("voice_result.txt"))
+    return text
   }
 }

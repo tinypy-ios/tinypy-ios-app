@@ -145,7 +145,7 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
       TinyPYVoice.writeState("recognizing")
       do {
         let text = try await VoiceRelayClient.transcribe(audio: Data(contentsOf: url))
-        TinyPYVoice.defaults?.set(text, forKey: "tinypy.voice.result")
+        TinyPYVoice.setResult(text)
         TinyPYVoice.writeState("done")
       } catch VoiceRelayError.network {
         TinyPYVoice.writeState("error", message: "没有网络")

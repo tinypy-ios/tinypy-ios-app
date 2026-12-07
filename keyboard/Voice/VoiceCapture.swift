@@ -24,7 +24,6 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   private var startedAt: Date?
   private var stopping = false
   private var fallbackTimer: Timer?
-  private var seenResult = ""
 
   private override init() {
     super.init()
@@ -268,6 +267,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     routeA = false
     status = "fallback"
     message = "录完后从左上角返回原来的 App"
+    _ = TinyPYVoice.takeResult()
     TinyPYVoice.writeState("fallback", message: message)
     openURL("fcitx://voice/record")
   }
@@ -283,12 +283,8 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       message = state.message ?? (state.status == "recording" ? "正在听…" : "识别中…")
       level = state.level
     }
-    guard let result = TinyPYVoice.defaults?.string(forKey: "tinypy.voice.result"),
-      result != seenResult, !result.isEmpty
-    else { return }
-    seenResult = result
+    guard let result = TinyPYVoice.takeResult() else { return }
     client.commitString(result)
-    TinyPYVoice.defaults?.removeObject(forKey: "tinypy.voice.result")
     reset()
   }
 
