@@ -97,9 +97,30 @@ def wait(driver: WebDriver, seconds: float = 15) -> WebDriverWait:
     )
 
 
+# On the iPhone Duo's cover screen WebDriverAgent's visibility query fails
+# ("Fetching of XC_kAXXCAttributeIsVisible ... failed") and reports rows in plain view
+# as hidden, so there an element counts as shown when its frame lies on the screen.
+FRAME_VISIBILITY = os.environ.get("TINYPY_E2E_DEVICE", "").startswith("iPhone Duo")
+
+
+def shown_by_frame(driver: WebDriver, item: WebElement) -> bool:
+    rect = item.rect
+    size = driver.get_window_size()
+    return (
+        rect["width"] > 0
+        and rect["height"] > 0
+        and rect["x"] >= 0
+        and rect["y"] >= 0
+        and rect["x"] + rect["width"] <= size["width"] + 1
+        and rect["y"] + rect["height"] <= size["height"] + 1
+    )
+
+
 def visible(driver: WebDriver, strategy: str, selector: str) -> list[WebElement]:
     return [
-        item for item in driver.find_elements(strategy, selector) if item.is_displayed()
+        item
+        for item in driver.find_elements(strategy, selector)
+        if item.is_displayed() or (FRAME_VISIBILITY and shown_by_frame(driver, item))
     ]
 
 

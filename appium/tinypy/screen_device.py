@@ -40,10 +40,36 @@ def run(role: str, download: str) -> int:
         and version(item["version"])[:2] <= version(sdk)[:2]
     ]
     assert compatible, f"No installed iOS runtime compatible with SDK {sdk}"
-    types = {
-        item["name"]: item["identifier"]
-        for item in json.loads(simctl("list", "devicetypes", "-j"))["devicetypes"]
-    }
+    device_types = json.loads(simctl("list", "devicetypes", "-j"))["devicetypes"]
+    types = {item["name"]: item["identifier"] for item in device_types}
+    # The device profile names each screen and any fold or posture setting the
+    # simulator offers; simctl's help shows whether a command can change it.
+    for item in device_types:
+        if item["name"] in DEVICES[role] and item.get("bundlePath"):
+            profile = Path(item["bundlePath"]) / "Contents/Resources/profile.plist"
+            (artifacts / "devicetype-profile.txt").write_text(
+                subprocess.run(
+                    ["plutil", "-p", str(profile)],
+                    check=False,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=60,
+                ).stdout,
+                encoding="utf-8",
+            )
+            (artifacts / "simctl-help.txt").write_text(
+                subprocess.run(
+                    ["xcrun", "simctl", "help"],
+                    check=False,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=60,
+                ).stdout,
+                encoding="utf-8",
+            )
+            break
     existing = json.loads(simctl("list", "devices", "available", "-j"))["devices"]
     # Runtimes that already hold simulators first (the one the typing test is proven
     # on), then newest; a runtime may not offer every phone model, so each is tried.
