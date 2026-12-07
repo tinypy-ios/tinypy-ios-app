@@ -38,6 +38,7 @@ struct KeyboardView: View {
   let enterHighlight: Bool
   let hasPreedit: Bool
   let voiceKeyShown: Bool
+  let nextKeyboardKeyShown: Bool
 
   let bubbleX: CGFloat
   let bubbleY: CGFloat
@@ -119,7 +120,7 @@ struct KeyboardView: View {
     // return keys were each a third of the row. Apple's 123 rows keep the letters' bottom row.
     let phoneNumericRows = usesModernPhoneKeycapStyle && numericLayer
     let numericPunctuation = phoneNumericRows && rowIndex == 2 && keys.count == 8
-    let flexes: [CGFloat]
+    var flexes: [CGFloat]
     if phoneNumericRows && rowIndex == 3
       && keys.compactMap({ $0["type"] as? String }) == ["pinyin", "space", "enter"]
     {
@@ -129,6 +130,18 @@ struct KeyboardView: View {
       flexes = [1.4, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.4]
     } else {
       flexes = getFlexes(keys)
+    }
+    if nextKeyboardKeyShown,
+      let space = keys.firstIndex(where: { $0["type"] as? String == "space" }), space > 0
+    {
+      // The keyboard-switch globe goes beside the first key of the bottom row, as on iPad,
+      // and as wide as it; a wide space bar gives up that width, a narrow one keeps its own.
+      let globe = flexes[0]
+      if flexes[space] >= 3 * globe {
+        flexes[space] -= globe
+      }
+      keys.insert(["type": "nextKeyboard"], at: 1)
+      flexes.insert(globe, at: 1)
     }
     let flexSums = flexes.partialSums()
     let unit = rowWidth / flexes.reduce(0, +)
@@ -175,6 +188,8 @@ struct KeyboardView: View {
             BackspaceView(x: x, y: y, width: keyWidth, height: height)
           case "globe":
             GlobeView(x: x, y: y, width: keyWidth, height: height)
+          case "nextKeyboard":
+            NextKeyboardView(x: x, y: y, width: keyWidth, height: height)
           case "enter":
             EnterView(
               x: x, y: y, width: keyWidth, height: height,

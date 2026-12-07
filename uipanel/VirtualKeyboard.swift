@@ -139,10 +139,19 @@ public class ViewModel: ObservableObject {
   // Set by the controller at each appearance. Reading the weak client inside a view body
   // trapped when SwiftUI updated the keyboard while no controller was attached (e2e 47713699001).
   @Published private(set) var voiceKeyShown = false
+  // iOS reports whether it draws its own keyboard-switch globe below the keys. Where it does
+  // not (iPad-style screens such as the unfolded iPhone Duo), the keyboard must draw one.
+  @Published private(set) var nextKeyboardKeyShown = false
 
   var hasPreedit: Bool { !preedit.isEmpty || hasClientPreedit }
   var spaceLabel: String { asciiMode ? "TinyPY English" : "TinyPY 拼音" }
   var isNumberOrSymbolLayer: Bool { mode == .numbers || mode == .symbols }
+
+  public func setNextKeyboardKeyShown(_ shown: Bool) {
+    if nextKeyboardKeyShown != shown {
+      nextKeyboardKeyShown = shown
+    }
+  }
 
   public func refreshVoiceKey(fullAccess: Bool) {
     let shown = VoiceRelayConfig.isConfigured && TinyPYVoice.enabled && fullAccess
@@ -691,6 +700,7 @@ public struct VirtualKeyboardView: View {
               enterHighlight: viewModel.enterHighlight,
               hasPreedit: viewModel.hasPreedit,
               voiceKeyShown: viewModel.voiceKeyShown,
+              nextKeyboardKeyShown: viewModel.nextKeyboardKeyShown,
               bubbleX: viewModel.bubbleX,
               bubbleY: viewModel.bubbleY,
               bubbleWidth: viewModel.bubbleWidth,

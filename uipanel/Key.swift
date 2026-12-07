@@ -307,6 +307,59 @@ struct BackspaceView: View {
   }
 }
 
+/// The controller whose `handleInputModeList(from:with:)` switches keyboards; set by the
+/// keyboard extension when it installs its view.
+@MainActor
+public weak var inputModeSwitchController: UIInputViewController?
+
+/// A transparent button wired to iOS's own keyboard switching: a tap moves to the next
+/// keyboard and a hold lists them all, the same as the system globe below Apple's keyboard.
+private struct InputModeSwitchButton: UIViewRepresentable {
+  func makeUIView(context: Context) -> UIButton {
+    let button = UIButton(type: .custom)
+    button.accessibilityLabel = "Next keyboard"
+    button.accessibilityIdentifier = "TinyPYNextKeyboard"
+    if let controller = inputModeSwitchController {
+      button.addTarget(
+        controller, action: #selector(UIInputViewController.handleInputModeList(from:with:)),
+        for: .allTouchEvents)
+    }
+    return button
+  }
+
+  func updateUIView(_ button: UIButton, context: Context) {}
+}
+
+/// The keyboard-switch key iOS asks for when it draws no globe of its own
+/// (`needsInputModeSwitchKey`).
+struct NextKeyboardView: View {
+  @Environment(\.colorScheme) var colorScheme
+
+  let x: CGFloat
+  let y: CGFloat
+  let width: CGFloat
+  let height: CGFloat
+
+  var body: some View {
+    ZStack {
+      Image(systemName: "globe")
+        .resizable()
+        .aspectRatio(contentMode: .fit)
+        .frame(height: height * 0.45)
+        .keyProperties(
+          x: x, y: y, width: width, height: height,
+          background: getKeyBackground(colorScheme),
+          pressedBackground: getKeyBackground(colorScheme, isPressed: true),
+          foreground: getNormalForeground(colorScheme),
+          shadow: getShadow(colorScheme),
+          action: GestureAction())
+      InputModeSwitchButton()
+        .frame(width: width, height: height)
+        .position(x: x + width / 2, y: y + height / 2)
+    }
+  }
+}
+
 struct GlobeView: View {
   @Environment(\.colorScheme) var colorScheme
   @Environment(\.totalHeight) var totalHeight

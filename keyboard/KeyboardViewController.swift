@@ -797,6 +797,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     hasAppearedForCurrentAppearance = true
+    refreshNextKeyboardKey()
     let now = DispatchTime.now().uptimeNanoseconds
     let delayMilliseconds =
       Double(now - viewWillAppearUptimeNanoseconds) / 1_000_000.0
@@ -891,6 +892,17 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   override func viewWillLayoutSubviews() {
     FCITX_INFO("viewWillLayoutSubviews \(self.uuid)")
     super.viewWillLayoutSubviews()
+    // Unfolding or folding an iPhone Duo lays the keyboard out again, and iOS may start or stop
+    // drawing its own globe below the keys at that point.
+    refreshNextKeyboardKey()
+  }
+
+  /// Shows the keyboard's own switch key where iOS draws no globe below the keys. Read only
+  /// once the view has appeared, like the other host-dependent values read here.
+  private func refreshNextKeyboardKey() {
+    guard hasAppearedForCurrentAppearance, hostingController != nil else { return }
+    inputModeSwitchController = self
+    vm.setNextKeyboardKeyShown(needsInputModeSwitchKey)
   }
 
   override func textWillChange(_ textInput: UITextInput?) {
