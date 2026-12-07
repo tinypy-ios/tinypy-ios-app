@@ -181,8 +181,10 @@ class ScreenRun:
             typing.tap_points(self.driver, [point], hold=0.08, gap=0.4, single=True)
             with suppress(Exception):
                 self.until(
-                    lambda driver: typing.element(driver, identifier).get_attribute("value")
-                    == want,
+                    lambda driver: (
+                        typing.element(driver, identifier).get_attribute("value")
+                        == want
+                    ),
                     f"{identifier} did not change",
                     seconds=3,
                 )
@@ -952,6 +954,9 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
             run.voice_switch()
     finally:
         run.home()
-        if typing.element(driver, "TinyPYHome-VoiceToggle").get_attribute("enabled") == "true":
+        if (
+            typing.element(driver, "TinyPYHome-VoiceToggle").get_attribute("enabled")
+            == "true"
+        ):
             run.set_switch("TinyPYHome-VoiceToggle", True)
     assert not failures, "Screen scenario failures:\n" + "\n".join(failures)
