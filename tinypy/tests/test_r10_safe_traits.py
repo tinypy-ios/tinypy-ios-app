@@ -289,7 +289,8 @@ def test_view_did_appear_records_the_will_appear_gap_publicly() -> None:
 
     assert "viewWillAppearUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds" in source
     assert "event=view_did_appear_gap_ms t_ns=" in did_appear
-    assert "delay_ms=\\(delayMilliseconds, privacy: .public)" in did_appear
+    assert "delay_ms=\\(delayMilliseconds)" in did_appear
+    assert 'notice("\\(gapLine, privacy: .public)")' in did_appear
     assert did_appear.index("super.viewDidAppear(animated)") < did_appear.index(
         "event=view_did_appear_gap_ms"
     )

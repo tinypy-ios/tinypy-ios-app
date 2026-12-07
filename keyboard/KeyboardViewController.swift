@@ -800,10 +800,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     let now = DispatchTime.now().uptimeNanoseconds
     let delayMilliseconds =
       Double(now - viewWillAppearUptimeNanoseconds) / 1_000_000.0
-    latencyLogger.notice(
-      "event=view_did_appear_gap_ms t_ns=\(now, privacy: .public) "
-        + "delay_ms=\(delayMilliseconds, privacy: .public)"
-    )
+    // OSLogMessage cannot be joined with +: build the line first, log it as one public value.
+    let gapLine = "event=view_did_appear_gap_ms t_ns=\(now) delay_ms=\(delayMilliseconds)"
+    latencyLogger.notice("\(gapLine, privacy: .public)")
     logLatency("view_did_appear")
     let documentIdentifier = currentDocumentIdentifier()
     let textBefore = hostTextBefore()
