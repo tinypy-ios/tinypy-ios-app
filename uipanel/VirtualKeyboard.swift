@@ -151,6 +151,7 @@ public class ViewModel: ObservableObject {
     }
     if !shown {
       VoiceRuntime.shared.releaseWebView()
+      VoiceRuntime.shared.clearStatus()
     }
   }
 
@@ -637,29 +638,33 @@ public struct VirtualKeyboardView: View {
           SyncDoneView()
         } else {
           VStack(spacing: 0) {
-            VoiceStatusView()
-            if viewModel.mode == .initial {
-              ToolbarView(width: width)
-            } else if viewModel.mode == .candidates
-              || (viewModel.isNumberOrSymbolLayer && viewModel.hasPreedit)
-            {
-              CandidateBarView(
-                width: width, auxUp: viewModel.auxUp, preedit: viewModel.preedit,
-                caret: viewModel.caret, candidates: viewModel.candidates,
-                inputContext: viewModel.inputContext, revision: viewModel.candidateRevision,
-                highlighted: viewModel.highlighted,
-                rowItemCount: viewModel.rowItemCount,
-                tabActions: viewModel.tabActions,
-                batch: viewModel.batch, scrollEnd: viewModel.scrollEnd,
-                hasPrev: viewModel.hasPrev, hasNext: viewModel.hasNext,
-                enterLabel: viewModel.enterLabel,
-                enterHighlight: viewModel.enterHighlight,
-                hasPreedit: viewModel.hasPreedit,
-                showsLayerBackButton: viewModel.isNumberOrSymbolLayer,
-                expanded: $viewModel.expanded,
-                pendingScroll: $viewModel.pendingScroll)
-            } else if viewModel.isNumberOrSymbolLayer {
-              ToolbarView(width: width, showsBackButton: true)
+            VoiceBarSlot(
+              hasBar: viewModel.mode == .initial || viewModel.mode == .candidates
+                || viewModel.isNumberOrSymbolLayer
+            ) {
+              if viewModel.mode == .initial {
+                ToolbarView(width: width)
+              } else if viewModel.mode == .candidates
+                || (viewModel.isNumberOrSymbolLayer && viewModel.hasPreedit)
+              {
+                CandidateBarView(
+                  width: width, auxUp: viewModel.auxUp, preedit: viewModel.preedit,
+                  caret: viewModel.caret, candidates: viewModel.candidates,
+                  inputContext: viewModel.inputContext, revision: viewModel.candidateRevision,
+                  highlighted: viewModel.highlighted,
+                  rowItemCount: viewModel.rowItemCount,
+                  tabActions: viewModel.tabActions,
+                  batch: viewModel.batch, scrollEnd: viewModel.scrollEnd,
+                  hasPrev: viewModel.hasPrev, hasNext: viewModel.hasNext,
+                  enterLabel: viewModel.enterLabel,
+                  enterHighlight: viewModel.enterHighlight,
+                  hasPreedit: viewModel.hasPreedit,
+                  showsLayerBackButton: viewModel.isNumberOrSymbolLayer,
+                  expanded: $viewModel.expanded,
+                  pendingScroll: $viewModel.pendingScroll)
+              } else if viewModel.isNumberOrSymbolLayer {
+                ToolbarView(width: width, showsBackButton: true)
+              }
             }
             if viewModel.mode == .statusArea {
               StatusAreaView(

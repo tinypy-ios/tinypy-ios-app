@@ -58,11 +58,24 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     pendingStart = false
   }
 
+  var statusShown: Bool { status != "idle" && status != "done" }
+
+  // Clears whatever the status line shows. Called when the key is switched off and at each
+  // appearance after an error, so an old message never outlives the hold it belongs to
+  // (e2e 47779623421: a stale mic-permission error stayed after the key was switched off).
+  func clearStatus() {
+    guard !stopping, status != "recognizing" else { return }
+    pendingStart = false
+    reset()
+  }
+
   func appear() {
     fallbackTimer?.invalidate()
     fallbackTimer = nil
+    if status == "error" { reset() }
     guard vm.voiceKeyShown else {
       releaseWebView()
+      clearStatus()
       return
     }
     fallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -276,8 +289,11 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     guard !routeA, status == "fallback" || status == "recognizing" else { return }
     let state = TinyPYVoice.state()
     if state.status == "error" {
-      status = "error"
-      message = state.message
+      showError(state.message ?? "语音识别没有成功")
+    } else if state.status == "idle" {
+      // The app's recorder was cancelled: nothing will come back.
+      reset()
+      return
     } else if state.status == "recognizing" || state.status == "recording" {
       status = state.status
       message = state.message ?? (state.status == "recording" ? "正在听…" : "识别中…")
@@ -293,6 +309,12 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     status = "error"
     message = text
     level = 0
+    // An error stays readable for 5 s, then the bar comes back.
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 5_000_000_000)
+      guard let self, self.status == "error", self.message == text else { return }
+      self.reset()
+    }
   }
 
   private func reset() {
@@ -391,11 +413,36 @@ struct VoiceKeyView: View {
   }
 }
 
+// The voice status takes the place of the toolbar or candidate bar at the bar's own height, so
+// the keys never move down (e2e 47779623421: a status stacked above the bar pushed the bottom
+// row off the keyboard).
+struct VoiceBarSlot<Bar: View>: View {
+  @ObservedObject private var voice = VoiceRuntime.shared
+  @Environment(\.totalHeight) private var totalHeight
+  let hasBar: Bool
+  let bar: Bar
+
+  init(hasBar: Bool, @ViewBuilder bar: () -> Bar) {
+    self.hasBar = hasBar
+    self.bar = bar()
+  }
+
+  var body: some View {
+    if hasBar, voice.statusShown {
+      VoiceStatusView()
+        .frame(maxWidth: .infinity)
+        .frame(height: getBarHeight(totalHeight))
+    } else {
+      bar
+    }
+  }
+}
+
 struct VoiceStatusView: View {
   @ObservedObject private var voice = VoiceRuntime.shared
 
   var body: some View {
-    if voice.status != "idle", voice.status != "done" {
+    if voice.statusShown {
       HStack(spacing: 8) {
         Text(voice.message ?? (voice.status == "recording" ? "正在听… 松开发送" : "识别中…"))
         if voice.status == "recording" {

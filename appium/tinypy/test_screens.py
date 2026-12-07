@@ -204,6 +204,7 @@ class ScreenRun:
         self.open_tiny()
         voice = typing.element(self.driver, "TinyPYKey-Voice")
         space = typing.element(self.driver, "TinyPYKey-Space")
+        space_y = space.rect["y"]
         assert voice.rect["x"] + voice.rect["width"] <= space.rect["x"] + 1, (
             "Voice key is not immediately left of space"
         )
@@ -234,11 +235,22 @@ class ScreenRun:
         assert typing.by_id(self.driver, "TinyPYKey-Space"), (
             "Keyboard did not survive the voice hold"
         )
+        held_y = typing.element(self.driver, "TinyPYKey-Space").rect["y"]
+        assert abs(held_y - space_y) <= 2, (
+            f"Voice status moved the keys: space y {space_y} -> {held_y}"
+        )
         self.home()
         self.set_switch("TinyPYHome-VoiceToggle", False)
         self.open_tiny()
         assert not typing.by_id(self.driver, "TinyPYKey-Voice"), (
             "Voice key visible when disabled"
+        )
+        assert not typing.by_id(self.driver, "TinyPYVoiceStatus"), (
+            "Voice status still shown after the key was switched off"
+        )
+        off_y = typing.element(self.driver, "TinyPYKey-Space").rect["y"]
+        assert abs(off_y - space_y) <= 2, (
+            f"Keys moved after the voice key was switched off: {space_y} -> {off_y}"
         )
 
     def add_apple(self) -> None:
