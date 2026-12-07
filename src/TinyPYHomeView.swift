@@ -330,7 +330,10 @@ struct TinyPYHomeView: View {
 
   private var brandHeader: some View {
     HStack(alignment: .center, spacing: 12) {
-      Image("TinyPYSeal").resizable().frame(width: 56, height: 56)
+      // Loose PNGs (TinyPYSeal@2x/@3x) in the bundle: SwiftUI's Image(_:) only reads asset
+      // catalogs and drew nothing; UIImage(named:) finds them.
+      Image(uiImage: UIImage(named: "TinyPYSeal") ?? UIImage()).resizable()
+        .frame(width: 56, height: 56)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
         Text(verbatim: "TinyPY").font(.largeTitle.bold())
