@@ -136,10 +136,20 @@ public class ViewModel: ObservableObject {
   @Published var bubbleIndex = 0
   @Published var bubbleHighlight = 0
   @Published var bubbleFontSize: CGFloat? = nil
+  // Set by the controller at each appearance. Reading the weak client inside a view body
+  // trapped when SwiftUI updated the keyboard while no controller was attached (e2e 47713699001).
+  @Published private(set) var voiceKeyShown = false
 
   var hasPreedit: Bool { !preedit.isEmpty || hasClientPreedit }
   var spaceLabel: String { asciiMode ? "TinyPY English" : "TinyPY 拼音" }
   var isNumberOrSymbolLayer: Bool { mode == .numbers || mode == .symbols }
+
+  public func refreshVoiceKey(fullAccess: Bool) {
+    let shown = VoiceRelayConfig.isConfigured && TinyPYVoice.enabled && fullAccess
+    if voiceKeyShown != shown {
+      voiceKeyShown = shown
+    }
+  }
 
   public func setDisplayMode(_ mode: DisplayMode, resetReturnMode: Bool = false) {
     let shouldResetInput = self.mode == .candidates && mode == .numpad
@@ -609,7 +619,7 @@ public struct VirtualKeyboardView: View {
   public var body: some View {
     GeometryReader { geometry in
       ZStack {
-        if VoiceRelayConfig.isConfigured && TinyPYVoice.enabled && client.hasKeyboardFullAccess() {
+        if viewModel.voiceKeyShown {
           VoiceWebView()
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
@@ -672,6 +682,7 @@ public struct VirtualKeyboardView: View {
               textIsEmpty: viewModel.textIsEmpty,
               enterHighlight: viewModel.enterHighlight,
               hasPreedit: viewModel.hasPreedit,
+              voiceKeyShown: viewModel.voiceKeyShown,
               bubbleX: viewModel.bubbleX,
               bubbleY: viewModel.bubbleY,
               bubbleWidth: viewModel.bubbleWidth,

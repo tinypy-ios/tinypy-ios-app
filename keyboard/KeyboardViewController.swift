@@ -769,6 +769,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     acceptsFcitxCommands = false
     SwiftFrontend.setClient(self)
     KeyboardUI.setClient(self)
+    vm.refreshVoiceKey(fullAccess: hasFullAccess)
 
     // If setting the hosted view in viewDidLoad instead, it causes a large layout shift.
     installHostingController()

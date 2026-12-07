@@ -51,7 +51,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   }
 
   func prewarm() {
-    guard TinyPYVoice.enabled, VoiceRelayConfig.isConfigured, client.hasKeyboardFullAccess() else {
+    guard vm.voiceKeyShown else {
       return
     }
     if !loaded {
@@ -60,7 +60,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   }
 
   func start() {
-    guard VoiceRelayConfig.isConfigured, TinyPYVoice.enabled, client.hasKeyboardFullAccess() else {
+    guard vm.voiceKeyShown else {
       showError("语音键需要开启完全访问")
       return
     }
