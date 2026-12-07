@@ -10,6 +10,8 @@ DEVICES = {
     "largest": ("iPhone 18 Pro Max", "iPhone 17 Pro Max"),
     "standard": ("iPhone 17",),
     "smallest": ("iPhone 17e", "iPhone 16e", "iPhone SE (3rd generation)"),
+    # The foldable: a near-square 7.6-inch inner screen and a 5.4-inch cover screen.
+    "duo": ("iPhone Duo",),
 }
 
 

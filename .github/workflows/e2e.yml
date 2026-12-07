@@ -7,6 +7,12 @@ on:
         description: CI run whose simulator build is tested (empty = newest green tinypy build)
         required: false
         default: ''
+      screens_roles:
+        description: >-
+          Run only the screens job on these roles, e.g. ["duo"]; empty = every job and the three
+          usual screen sizes
+        required: false
+        default: ''
   workflow_run:
     workflows: [ci]
     branches: [tinypy]
@@ -23,7 +29,7 @@ concurrency:
 jobs:
   simulator:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.screens_roles == '') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' ||
@@ -139,7 +145,7 @@ jobs:
 
   lifecycle:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.screens_roles == '') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' ||
@@ -240,7 +246,7 @@ jobs:
 
   migration:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.screens_roles == '') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' ||
@@ -361,7 +367,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        role: [largest, standard, smallest]
+        role: ${{ fromJSON(github.event.inputs.screens_roles || '["largest", "standard", "smallest"]') }}
     steps:
       - name: Select the CI artifact and its source revision
         id: ci
