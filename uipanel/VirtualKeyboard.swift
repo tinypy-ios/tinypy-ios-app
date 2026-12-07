@@ -149,6 +149,9 @@ public class ViewModel: ObservableObject {
     if voiceKeyShown != shown {
       voiceKeyShown = shown
     }
+    if !shown {
+      VoiceRuntime.shared.releaseWebView()
+    }
   }
 
   public func setDisplayMode(_ mode: DisplayMode, resetReturnMode: Bool = false) {

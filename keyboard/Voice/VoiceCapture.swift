@@ -14,8 +14,11 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   @Published private(set) var message: String?
   @Published private(set) var level: Float = 0
 
-  let webView: WKWebView
+  // Built on the first hold of the mic key, never while the key is off: a WKWebView made at
+  // every keyboard appearance cost about 5 MiB before any typing (e2e 47731383621).
+  @Published private(set) var webView: WKWebView?
   private var loaded = false
+  private var pendingStart = false
   private var routeA = false
   private var pcm = Data()
   private var startedAt: Date?
@@ -24,22 +27,45 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   private var seenResult = ""
 
   private override init() {
+    super.init()
+  }
+
+  private func loadWebView() {
+    if let webView {
+      if !loaded {
+        webView.loadHTMLString(Self.html, baseURL: URL(string: "https://tinypy.local/"))
+      }
+      return
+    }
     let controller = WKUserContentController()
     let configuration = WKWebViewConfiguration()
     configuration.userContentController = controller
-    webView = WKWebView(frame: .zero, configuration: configuration)
-    super.init()
+    let view = WKWebView(frame: .zero, configuration: configuration)
     controller.add(self, name: "voice")
-    webView.navigationDelegate = self
-    webView.uiDelegate = self
-    webView.isOpaque = false
-    webView.backgroundColor = .clear
-    webView.loadHTMLString(Self.html, baseURL: URL(string: "https://tinypy.local/"))
+    view.navigationDelegate = self
+    view.uiDelegate = self
+    view.isOpaque = false
+    view.backgroundColor = .clear
+    webView = view
+    view.loadHTMLString(Self.html, baseURL: URL(string: "https://tinypy.local/"))
+  }
+
+  func releaseWebView() {
+    guard let webView else { return }
+    webView.stopLoading()
+    webView.configuration.userContentController.removeScriptMessageHandler(forName: "voice")
+    self.webView = nil
+    loaded = false
+    pendingStart = false
   }
 
   func appear() {
-    prewarm()
     fallbackTimer?.invalidate()
+    fallbackTimer = nil
+    guard vm.voiceKeyShown else {
+      releaseWebView()
+      return
+    }
     fallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
       Task { @MainActor in self?.refreshFallbackState() }
     }
@@ -48,15 +74,6 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   func disappear() {
     fallbackTimer?.invalidate()
     fallbackTimer = nil
-  }
-
-  func prewarm() {
-    guard vm.voiceKeyShown else {
-      return
-    }
-    if !loaded {
-      webView.loadHTMLString(Self.html, baseURL: URL(string: "https://tinypy.local/"))
-    }
   }
 
   func start() {
@@ -69,6 +86,26 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       return
     }
     guard loaded else {
+      // First hold in this keyboard session: build the page, start when it reports ready.
+      pendingStart = true
+      startedAt = Date()
+      status = "recording"
+      message = "正在准备…"
+      level = 0
+      loadWebView()
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        guard let self, self.pendingStart else { return }
+        self.pendingStart = false
+        self.useFallback()
+      }
+      return
+    }
+    beginCapture()
+  }
+
+  private func beginCapture() {
+    guard let webView else {
       useFallback()
       return
     }
@@ -91,8 +128,13 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   }
 
   func cancel() {
+    if pendingStart {
+      pendingStart = false
+      reset()
+      return
+    }
     if routeA {
-      webView.evaluateJavaScript("cancelCapture()")
+      webView?.evaluateJavaScript("cancelCapture()")
     } else {
       openURL("fcitx://voice/cancel")
     }
@@ -101,6 +143,11 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
   func finish() {
     guard status == "recording" else { return }
+    if pendingStart {
+      pendingStart = false
+      showError("等出现“正在听”再说话")
+      return
+    }
     if let startedAt, Date().timeIntervalSince(startedAt) < 0.3 {
       cancel()
       return
@@ -109,7 +156,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       stopping = true
       status = "recognizing"
       message = "识别中…"
-      webView.evaluateJavaScript("stopCapture()")
+      webView?.evaluateJavaScript("stopCapture()")
     } else {
       openURL("fcitx://voice/stop")
     }
@@ -122,7 +169,12 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       return
     }
     switch event {
-    case "ready": loaded = true
+    case "ready":
+      loaded = true
+      if pendingStart {
+        pendingStart = false
+        beginCapture()
+      }
     case "started":
       routeA = true
       status = "recording"
@@ -173,6 +225,13 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
     loaded = false
+    failPending()
+  }
+
+  private func failPending() {
+    guard pendingStart else { return }
+    pendingStart = false
+    useFallback()
   }
 
   func webView(
@@ -180,6 +239,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     withError error: Error
   ) {
     loaded = false
+    failPending()
   }
 
   private func transcribe() {
@@ -291,8 +351,19 @@ extension FixedWidthInteger {
   fileprivate var littleEndianBytes: [UInt8] { withUnsafeBytes(of: littleEndian) { Array($0) } }
 }
 
-struct VoiceWebView: UIViewRepresentable {
-  func makeUIView(context: Context) -> WKWebView { VoiceRuntime.shared.webView }
+struct VoiceWebView: View {
+  @ObservedObject private var voice = VoiceRuntime.shared
+
+  var body: some View {
+    if let webView = voice.webView {
+      VoiceWebViewHost(webView: webView)
+    }
+  }
+}
+
+private struct VoiceWebViewHost: UIViewRepresentable {
+  let webView: WKWebView
+  func makeUIView(context: Context) -> WKWebView { webView }
   func updateUIView(_ webView: WKWebView, context: Context) {}
 }
 

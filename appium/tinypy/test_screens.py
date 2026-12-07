@@ -160,6 +160,35 @@ class ScreenRun:
         typing.calibrate_keyboard(self.driver)
         typing.expect_commit(self.driver, "")
 
+    def set_switch(self, identifier: str, on: bool) -> None:
+        # A SwiftUI Toggle reports its whole row as the switch, and a tap at the row's
+        # centre lands on the label, which does not flip it (e2e 47731383621). Tap the
+        # switch at the right end of the row and wait until the value changes.
+        want = "1" if on else "0"
+        for _ in range(3):
+            toggle = typing.element(self.driver, identifier)
+            if toggle.get_attribute("value") == want:
+                return
+            with suppress(Exception):
+                self.driver.execute_script(
+                    "mobile: scroll", {"elementId": toggle.id, "toVisible": True}
+                )
+            rect = typing.element(self.driver, identifier).rect
+            point = (
+                int(rect["x"] + rect["width"] - 40),
+                int(rect["y"] + rect["height"] / 2),
+            )
+            typing.tap_points(self.driver, [point], hold=0.08, gap=0.4, single=True)
+            with suppress(Exception):
+                self.until(
+                    lambda driver: typing.element(driver, identifier).get_attribute("value")
+                    == want,
+                    f"{identifier} did not change",
+                    seconds=3,
+                )
+        value = typing.element(self.driver, identifier).get_attribute("value")
+        assert value == want, f"{identifier} is {value!r}, wanted {want!r}"
+
     def voice_switch(self) -> None:
         self.home()
         toggle = typing.element(self.driver, "TinyPYHome-VoiceToggle")
@@ -169,8 +198,7 @@ class ScreenRun:
                 "Voice key visible without relay configuration"
             )
             return
-        if toggle.get_attribute("value") != "1":
-            toggle.click()
+        self.set_switch("TinyPYHome-VoiceToggle", True)
         self.open_tiny()
         voice = typing.element(self.driver, "TinyPYKey-Voice")
         space = typing.element(self.driver, "TinyPYKey-Space")
@@ -190,13 +218,22 @@ class ScreenRun:
         )
         assert any(
             phrase in status_text
-            for phrase in ("正在听", "识别中", "没有", "无法", "先在", "语音")
+            for phrase in (
+                "正在听",
+                "正在准备",
+                "识别中",
+                "没有",
+                "无法",
+                "先在",
+                "语音",
+                "等出现",
+            )
         ), f"Unexpected voice status: {status_text!r}"
         assert typing.by_id(self.driver, "TinyPYKey-Space"), (
             "Keyboard did not survive the voice hold"
         )
         self.home()
-        typing.element(self.driver, "TinyPYHome-VoiceToggle").click()
+        self.set_switch("TinyPYHome-VoiceToggle", False)
         self.open_tiny()
         assert not typing.by_id(self.driver, "TinyPYKey-Voice"), (
             "Voice key visible when disabled"
@@ -915,7 +952,6 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
             run.voice_switch()
     finally:
         run.home()
-        toggle = typing.element(driver, "TinyPYHome-VoiceToggle")
-        if toggle.get_attribute("value") != "1":
-            toggle.click()
+        if typing.element(driver, "TinyPYHome-VoiceToggle").get_attribute("enabled") == "true":
+            run.set_switch("TinyPYHome-VoiceToggle", True)
     assert not failures, "Screen scenario failures:\n" + "\n".join(failures)
