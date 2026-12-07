@@ -39,6 +39,57 @@ def simctl(*arguments: str, timeout: int = 60) -> str:
     return result.stdout.strip()
 
 
+def png_size(path: Path) -> tuple[int, int]:
+    header = path.read_bytes()[16:24]
+    return int.from_bytes(header[:4], "big"), int.from_bytes(header[4:], "big")
+
+
+def choose_duo_screen(udid: str, artifacts: Path) -> None:
+    """Show the iPhone Duo's inner (unfolded) screen, or the cover screen when asked.
+
+    The Duo simulator boots on its 5.4-inch cover screen. simctl lists both internal
+    screens and can power each on or off; the larger screenshot is the inner screen.
+    Every step is written to duo-screens.txt and none is fatal: the test then runs on
+    whichever screen is on.
+    """
+    wanted = os.environ.get("TINYPY_E2E_DUO_SCREEN", "inner")
+    notes = [f"wanted: {wanted}"]
+
+    def attempt(*arguments: str) -> str | None:
+        try:
+            output = simctl("io", udid, *arguments, timeout=120)
+            notes.append(f"ok: io {' '.join(arguments)}")
+            return output
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            notes.append(f"failed: io {' '.join(arguments)}: {error}")
+            return None
+
+    listing = attempt("enumerate") or ""
+    notes.append(listing)
+    names = list(dict.fromkeys(re.findall(r"Internal-\d+", listing)))
+    names = names or ["Internal-1", "Internal-2", "1", "2", "3"]
+    sizes: dict[str, tuple[int, int]] = {}
+    for name in names:
+        attempt("screenConfig", f"--display={name}", "power", "on")
+        time.sleep(3)
+        shot = artifacts / f"duo-screen-{name}.png"
+        if attempt("screenshot", f"--display={name}", str(shot)) is not None:
+            with suppress(OSError):
+                sizes[name] = png_size(shot)
+    notes.append(f"screens: {sizes}")
+    if len(set(sizes.values())) > 1:
+        ordered = sorted(sizes, key=lambda name: sizes[name][0] * sizes[name][1])
+        keep = ordered[-1] if wanted == "inner" else ordered[0]
+        for name in sizes:
+            if name != keep:
+                attempt("screenConfig", f"--display={name}", "power", "off")
+        notes.append(f"kept on: {keep} {sizes[keep]}")
+        time.sleep(5)
+    (artifacts / "duo-screens.txt").write_text(
+        "\n".join(notes) + "\n", encoding="utf-8"
+    )
+
+
 def wait_for_boot(udid: str, pause: float = 10) -> None:
     """Block until the simulator has booted.
 
@@ -284,6 +335,8 @@ def boot_simulator(app: Path, artifacts: Path) -> Generator[Simulator, None, Non
     try:
         simctl("boot", udid)
         wait_for_boot(udid)
+        if DEVICE_NAME.startswith("iPhone Duo"):
+            choose_duo_screen(udid, artifacts)
         simctl("install", udid, str(app), timeout=600)
         installed = Path(
             simctl("get_app_container", udid, bundle_id, "app", timeout=300)
