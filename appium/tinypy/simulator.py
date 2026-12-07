@@ -250,7 +250,14 @@ def boot_simulator(app: Path, artifacts: Path) -> Generator[Simulator, None, Non
     assert runtimes, f"No installed runtime has a {DEVICE_NAME} simulator"
 
     def version(value: str) -> tuple[int, ...]:
-        return tuple(map(int, value.split(".iOS-")[1].split("-")))
+        # Device-specific runtimes carry a suffix: iOS-27-2-iPhone19-4 (the iPhone Duo's).
+        parts = value.split(".iOS-")[1].split("-")
+        numbers = []
+        for part in parts:
+            if not part.isdigit():
+                break
+            numbers.append(int(part))
+        return tuple(numbers)
 
     # WebDriverAgent is built with the active Xcode, which cannot target a runtime
     # newer than its own SDK (Xcode 27.1 refuses an iOS 27.2 simulator).
