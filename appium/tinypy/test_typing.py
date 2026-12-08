@@ -160,6 +160,13 @@ def keyboard_setting(driver: WebDriver) -> WebElement:
         '(type == "XCUIElementTypeCell" OR type == "XCUIElementTypeStaticText") '
         f'AND label BEGINSWITH "{KEYBOARD_NAME}"'
     )
+    if FRAME_VISIBILITY:
+        # On the Duo cover screen a cell's text reports a frame relative to the
+        # cell (TinyPY's label at y=82 while its cell was at y=1265), so only the
+        # cell's own frame says where the row is.
+        predicate = (
+            f'type == "XCUIElementTypeCell" AND label BEGINSWITH "{KEYBOARD_NAME}"'
+        )
     for _ in range(12):
         matches = visible(driver, AppiumBy.IOS_PREDICATE, predicate)
         if matches:
@@ -216,6 +223,25 @@ def add_tinypy(driver: WebDriver) -> None:
     fields = visible(
         driver, AppiumBy.IOS_PREDICATE, 'type == "XCUIElementTypeSearchField"'
     )
+    if not fields and FRAME_VISIBILITY:
+        # The Duo cover screen folds the search field into a Search button in the
+        # sheet's side column; tapping it opens the field.
+        buttons = visible(
+            driver,
+            AppiumBy.IOS_PREDICATE,
+            'type == "XCUIElementTypeButton" AND name == "Search"',
+        )
+        if buttons:
+            with suppress(Exception):
+                buttons[0].click()
+                fields = wait(driver, 10).until(
+                    lambda _: visible(
+                        driver,
+                        AppiumBy.IOS_PREDICATE,
+                        'type == "XCUIElementTypeSearchField"',
+                    )
+                )
+            dump_step(driver, "3-add-search-button")
     if fields:
         with suppress(Exception):
             fields[0].click()

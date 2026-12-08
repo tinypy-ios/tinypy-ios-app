@@ -69,12 +69,14 @@ def png_size(path: Path) -> tuple[int, int]:
 
 
 def choose_duo_screen(udid: str, artifacts: Path) -> None:
-    """Show the iPhone Duo's inner (unfolded) screen, or the cover screen when asked.
+    """Give the iPhone Duo's primary screen the inner screen's size, unless asked not to.
 
-    The Duo simulator boots on its 5.4-inch cover screen. simctl lists both internal
-    screens and can power each on or off; the larger screenshot is the inner screen.
-    Every step is written to duo-screens.txt and none is fatal: the test then runs on
-    whichever screen is on.
+    The Duo simulator boots on its 466 x 678 pt cover screen. simctl lists the
+    inner screen too (2007 x 2853 px, 669 x 951 pt), but powering it on left it
+    black and powering the cover screen off hung for two minutes: iOS stays on the
+    cover screen. So the inner screen is stood in for by resizing the primary screen
+    to the inner screen's pixel size. TINYPY_E2E_DUO_SCREEN=cover keeps the cover
+    screen. Every step is written to duo-screens.txt and none is fatal.
     """
     wanted = os.environ.get("TINYPY_E2E_DUO_SCREEN", "inner")
     notes = [f"wanted: {wanted}"]
@@ -88,27 +90,33 @@ def choose_duo_screen(udid: str, artifacts: Path) -> None:
             notes.append(f"failed: io {' '.join(arguments)}: {error}")
             return None
 
+    def primary_size(label: str) -> tuple[int, int] | None:
+        shot = artifacts / f"duo-screen-{label}.png"
+        if attempt("screenshot", "--display=1", str(shot)) is None:
+            return None
+        with suppress(OSError):
+            return png_size(shot)
+        return None
+
     listing = attempt("enumerate") or ""
-    notes.append(listing)
-    names = list(dict.fromkeys(re.findall(r"Internal-\d+", listing)))
-    names = names or ["Internal-1", "Internal-2", "1", "2", "3"]
     sizes: dict[str, tuple[int, int]] = {}
-    for name in names:
-        attempt("screenConfig", f"--display={name}", "power", "on")
-        time.sleep(3)
-        shot = artifacts / f"duo-screen-{name}.png"
-        if attempt("screenshot", f"--display={name}", str(shot)) is not None:
-            with suppress(OSError):
-                sizes[name] = png_size(shot)
-    notes.append(f"screens: {sizes}")
-    if len(set(sizes.values())) > 1:
-        ordered = sorted(sizes, key=lambda name: sizes[name][0] * sizes[name][1])
-        keep = ordered[-1] if wanted == "inner" else ordered[0]
-        for name in sizes:
-            if name != keep:
-                attempt("screenConfig", f"--display={name}", "power", "off")
-        notes.append(f"kept on: {keep} {sizes[keep]}")
-        time.sleep(5)
+    for block in listing.split("Screen ID: ")[1:]:
+        size = re.search(r"Pixel Size: \{(\d+), (\d+)\}", block)
+        if "Screen Type: Integrated" in block and size:
+            sizes[block.split()[0]] = (int(size.group(1)), int(size.group(2)))
+    notes.append(f"integrated screens: {sizes}")
+    before = primary_size("before")
+    notes.append(f"primary before: {before}")
+    inner = max(sizes.values(), key=lambda size: size[0] * size[1], default=None)
+    if wanted == "inner" and inner and before and inner != before:
+        width, height = inner
+        for geometry in (f"{width}x{height}@3", f"{width // 3}x{height // 3}@3"):
+            attempt("screenConfig", "--display=1", "geometry", geometry)
+            time.sleep(5)
+            after = primary_size("after")
+            notes.append(f"primary after {geometry}: {after}")
+            if after and after != before:
+                break
     (artifacts / "duo-screens.txt").write_text(
         "\n".join(notes) + "\n", encoding="utf-8"
     )
