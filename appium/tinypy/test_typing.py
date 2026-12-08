@@ -223,25 +223,10 @@ def add_tinypy(driver: WebDriver) -> None:
     fields = visible(
         driver, AppiumBy.IOS_PREDICATE, 'type == "XCUIElementTypeSearchField"'
     )
-    if not fields and FRAME_VISIBILITY:
-        # The Duo cover screen folds the search field into a Search button in the
-        # sheet's side column; tapping it opens the field.
-        buttons = visible(
-            driver,
-            AppiumBy.IOS_PREDICATE,
-            'type == "XCUIElementTypeButton" AND name == "Search"',
-        )
-        if buttons:
-            with suppress(Exception):
-                buttons[0].click()
-                fields = wait(driver, 10).until(
-                    lambda _: visible(
-                        driver,
-                        AppiumBy.IOS_PREDICATE,
-                        'type == "XCUIElementTypeSearchField"',
-                    )
-                )
-            dump_step(driver, "3-add-search-button")
+    if FRAME_VISIBILITY:
+        # The Duo cover screen's search (behind a Search button) finds languages
+        # only, not third-party keyboards, so the list is scrolled instead.
+        fields = []
     if fields:
         with suppress(Exception):
             fields[0].click()
