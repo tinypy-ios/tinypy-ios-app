@@ -39,6 +39,30 @@ def simctl(*arguments: str, timeout: int = 60) -> str:
     return result.stdout.strip()
 
 
+def collect_keyboard_logs(udid: str, artifacts: Path) -> None:
+    """Copy the keyboard's own log (its stderr, log.txt in its data folder) off the simulator.
+
+    The lines starting with "layout" give the screen the keyboard measured, the main screen,
+    the keyboard view's size and whether iOS drew its globe; they go to keyboard-layout.txt.
+    """
+    containers = (
+        Path.home()
+        / "Library/Developer/CoreSimulator/Devices"
+        / udid
+        / "data/Containers"
+    )
+    layout = []
+    for number, log in enumerate(sorted(containers.rglob("log.txt"))):
+        text = log.read_bytes()[-1_000_000:].decode("utf-8", "replace")
+        (artifacts / f"keyboard-log-{number}.txt").write_text(
+            f"{log}\n{text}", encoding="utf-8"
+        )
+        layout += [line for line in text.splitlines() if "layout screen=" in line]
+    (artifacts / "keyboard-layout.txt").write_text(
+        "\n".join(layout) + "\n", encoding="utf-8"
+    )
+
+
 def png_size(path: Path) -> tuple[int, int]:
     header = path.read_bytes()[16:24]
     return int.from_bytes(header[:4], "big"), int.from_bytes(header[4:], "big")
@@ -349,6 +373,8 @@ def boot_simulator(app: Path, artifacts: Path) -> Generator[Simulator, None, Non
             installed / "PlugIns/Rime.appex" / extension["CFBundleExecutable"],
         )
     finally:
+        with suppress(OSError):
+            collect_keyboard_logs(udid, artifacts)
         with (artifacts / "simulator-cleanup.txt").open("w", encoding="utf-8") as log:
             for action in ("shutdown", "delete"):
                 try:

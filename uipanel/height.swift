@@ -20,6 +20,23 @@ enum KeyboardState {
 @MainActor
 private var isFloating = false
 
+/// Bounds of the screen the keyboard is shown on, from the keyboard's own window. `UIScreen.main`
+/// is the device's built-in screen; on the foldable iPhone Duo it need not be the screen in use,
+/// and a keyboard on the inner screen measured against the cover screen was taken for a phone
+/// on its side.
+@MainActor
+private var keyboardScreenBounds: CGRect = .zero
+
+@MainActor
+public func setKeyboardScreenBounds(_ bounds: CGRect?) {
+  keyboardScreenBounds = bounds ?? .zero
+}
+
+@MainActor
+var screenBounds: CGRect {
+  keyboardScreenBounds.width > 0 ? keyboardScreenBounds : UIScreen.main.bounds
+}
+
 /// Width of the keyboard view at its last layout; 0 before the first one.
 @MainActor
 private var keyboardWidth: CGFloat = 0
@@ -28,8 +45,8 @@ private var keyboardWidth: CGFloat = 0
 func setFloating(_ width: CGFloat) {
   keyboardWidth = width
   isFloating =
-    (UIScreen.main.bounds.width >= 1000 || UIScreen.main.bounds.height > 1000)
-    && width < UIScreen.main.bounds.width && width < UIScreen.main.bounds.height
+    (screenBounds.width >= 1000 || screenBounds.height > 1000)
+    && width < screenBounds.width && width < screenBounds.height
 }
 
 @MainActor
@@ -37,7 +54,7 @@ func getKeyboardState() -> KeyboardState {
   if isFloating {
     return .floating
   }
-  let screen = UIScreen.main.bounds
+  let screen = screenBounds
   // On the iOS 27 simulators the keyboard extension's screen bounds stayed portrait after the
   // phone turned: the landscape keyboard was drawn with the portrait bar and rows (247 pt on
   // iPhone 17 and 17e, 256 pt on 18 Pro Max, beside Apple's 204 pt). The keyboard view's own
@@ -88,7 +105,7 @@ var usesModernPhoneLandscapeLayout: Bool {
 /// Classified by the portrait width so a phone keeps its size class when it turns sideways.
 @MainActor
 var usesWidePhoneLayout: Bool {
-  min(UIScreen.main.bounds.width, UIScreen.main.bounds.height) >= 414
+  min(screenBounds.width, screenBounds.height) >= 414
 }
 
 @MainActor
@@ -98,19 +115,19 @@ private var modernPhoneRowHeight: CGFloat { usesWidePhoneLayout ? 56 : 54 }
 func getDefaultTotalHeight() -> CGFloat {
   switch getKeyboardState() {
   case .portrait:
-    let height = UIScreen.main.bounds.height
+    let height = screenBounds.height
     if usesModernPhoneLayout {
       let bottomTrim: CGFloat = usesWidePhoneLayout ? 4 : 5
       return modernPhoneBarHeight + 4 * modernPhoneRowHeight - bottomTrim
     }
     if height < 1000 {
       // The 414 × 896 phones share the larger keyboard with Plus and Pro Max models.
-      return UIScreen.main.bounds.width >= 414 ? 270 : 260
+      return screenBounds.width >= 414 ? 270 : 260
     } else if height < 1150 {
       return 260
     } else if height < 1200 {
       // Older 11-inch Pros are shorter than 1200 pt but keep the Pro keyboard size.
-      return UIScreen.main.bounds.width >= 834 ? 260 : 255
+      return screenBounds.width >= 834 ? 260 : 255
     } else if height < 1300 {
       return 260
     }
@@ -119,14 +136,14 @@ func getDefaultTotalHeight() -> CGFloat {
     if usesModernPhoneKeycapStyle {
       return phoneLandscapeBarHeight + 4 * phoneLandscapeRowHeight - phoneLandscapeBottomTrim
     }
-    let height = UIScreen.main.bounds.width
+    let height = screenBounds.width
     if height < 1000 {
       return 198
     } else if height < 1150 {
       // The 10.5-inch Air uses the compact landscape keyboard.
-      return UIScreen.main.bounds.height >= 834 ? 342 : 348
+      return screenBounds.height >= 834 ? 342 : 348
     } else if height < 1200 {
-      return UIScreen.main.bounds.height >= 834 ? 348 : 342
+      return screenBounds.height >= 834 ? 348 : 342
     } else if height < 1300 {
       return 348
     }

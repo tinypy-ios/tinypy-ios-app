@@ -891,6 +891,23 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   override func viewWillLayoutSubviews() {
     FCITX_INFO("viewWillLayoutSubviews \(self.uuid)")
+    // Size the keyboard by the screen it is on: on an iPhone Duo `UIScreen.main` can be the
+    // folded cover screen while the keyboard is on the inner one.
+    let screen = view.window?.windowScene?.screen.bounds
+    setKeyboardScreenBounds(screen)
+    if screen != lastLoggedScreen || view.bounds.width != lastLoggedWidth {
+      lastLoggedScreen = screen
+      lastLoggedWidth = view.bounds.width
+      let main = UIScreen.main.bounds
+      let shown = screen.map { "\($0.width)x\($0.height)" } ?? "none"
+      // needsInputModeSwitchKey is read only once the view has appeared.
+      let globe = hasAppearedForCurrentAppearance ? "\(!needsInputModeSwitchKey)" : "unread"
+      FCITX_INFO(
+        "layout screen=\(shown) main=\(main.width)x\(main.height)"
+          + " view=\(view.bounds.width)x\(view.bounds.height)"
+          + " systemGlobe=\(globe)"
+      )
+    }
     super.viewWillLayoutSubviews()
     // Unfolding or folding an iPhone Duo lays the keyboard out again, and iOS may start or stop
     // drawing its own globe below the keys at that point.
@@ -899,6 +916,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   /// Shows the keyboard's own switch key where iOS draws no globe below the keys. Read only
   /// once the view has appeared, like the other host-dependent values read here.
+  private var lastLoggedScreen: CGRect?
+  private var lastLoggedWidth: CGFloat = -1
+
   private func refreshNextKeyboardKey() {
     guard hasAppearedForCurrentAppearance, hostingController != nil else { return }
     inputModeSwitchController = self
