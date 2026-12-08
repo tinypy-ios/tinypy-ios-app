@@ -143,6 +143,16 @@ def visible(driver: WebDriver, strategy: str, selector: str) -> list[WebElement]
 
 
 def by_id(driver: WebDriver, identifier: str) -> list[WebElement]:
+    if identifier == NEXT_KEYBOARD:
+        # On the iPhone Duo the system globe key is named "emoji" and only its
+        # label reads "Next keyboard".
+        return visible(
+            driver,
+            AppiumBy.IOS_PREDICATE,
+            'type == "XCUIElementTypeButton" '
+            f'AND (name == "{NEXT_KEYBOARD}" OR label == "{NEXT_KEYBOARD}") '
+            'AND NOT (name BEGINSWITH "TinyPY")',
+        )
     return visible(driver, AppiumBy.ACCESSIBILITY_ID, identifier)
 
 
