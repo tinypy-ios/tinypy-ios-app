@@ -321,7 +321,9 @@ class ScreenRun:
 
     def main_visible(self) -> bool:
         return any(
-            shown(node) and named(node, "TinyPY")
+            # The Duo cover screen reports every node hidden; its frame says more.
+            (shown(node) or (typing.FRAME_VISIBILITY and frame(node) is not None))
+            and named(node, "TinyPY")
             for node in self.source().iter("XCUIElementTypeNavigationBar")
         ) and not typing.by_id(self.driver, typing.HOST_FIELD)
 
