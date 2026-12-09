@@ -175,6 +175,12 @@ def reveal(driver: WebDriver, identifier: str) -> None:
     if by_id(driver, identifier):
         return
     screen = driver.get_window_size()
+    present = driver.find_elements(AppiumBy.ACCESSIBILITY_ID, identifier)
+    # A row above the top (the page was scrolled down for a lower row) is brought
+    # back by scrolling to the top, which also brings back the large title; a row
+    # not built yet is below the fold.
+    upward = bool(present) and present[0].rect["y"] < 0
+    start, end = (0.35, 0.70) if upward else (0.70, 0.35)
     for _ in range(4):
         # Drag on the left quarter, where rows hold labels, not switches.
         driver.execute_script(
@@ -182,13 +188,14 @@ def reveal(driver: WebDriver, identifier: str) -> None:
             {
                 "duration": 0.6,
                 "fromX": screen["width"] / 4,
-                "fromY": screen["height"] * 0.70,
+                "fromY": screen["height"] * start,
                 "toX": screen["width"] / 4,
-                "toY": screen["height"] * 0.35,
+                "toY": screen["height"] * end,
             },
         )
-        if by_id(driver, identifier):
+        if not upward and by_id(driver, identifier):
             return
+    # Scrolling to the top runs all four drags: past the top the page only bounces.
 
 
 def element(driver: WebDriver, identifier: str, seconds: float = 15) -> WebElement:
