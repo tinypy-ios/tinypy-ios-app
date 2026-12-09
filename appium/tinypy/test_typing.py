@@ -145,18 +145,53 @@ def visible(driver: WebDriver, strategy: str, selector: str) -> list[WebElement]
 def by_id(driver: WebDriver, identifier: str) -> list[WebElement]:
     if identifier == NEXT_KEYBOARD:
         # On the iPhone Duo the system globe key is named "emoji" and only its
-        # label reads "Next keyboard".
-        return visible(
+        # label reads "Next keyboard"; with TinyPY up there is no system globe
+        # and TinyPY's own globe key (TinyPYNextKeyboard) is the one to use.
+        globes = visible(
             driver,
             AppiumBy.IOS_PREDICATE,
             'type == "XCUIElementTypeButton" '
-            f'AND (name == "{NEXT_KEYBOARD}" OR label == "{NEXT_KEYBOARD}") '
-            'AND NOT (name BEGINSWITH "TinyPY")',
+            f'AND (name == "{NEXT_KEYBOARD}" OR label == "{NEXT_KEYBOARD}")',
         )
+        system = [
+            item
+            for item in globes
+            if item.get_attribute("name") != "TinyPYNextKeyboard"
+        ]
+        return system or globes
     return visible(driver, AppiumBy.ACCESSIBILITY_ID, identifier)
 
 
+def reveal(driver: WebDriver, identifier: str) -> None:
+    """On the Duo cover screen, scroll an element that is below the fold into view.
+
+    Elsewhere XCUITest scrolls for us; on the 678 pt cover screen a row further down
+    the app's home page (the voice switch) is present but off screen.
+    """
+    if not FRAME_VISIBILITY or by_id(driver, identifier):
+        return
+    if not driver.find_elements(AppiumBy.ACCESSIBILITY_ID, identifier):
+        return
+    screen = driver.get_window_size()
+    for _ in range(4):
+        # Drag on the left quarter, where rows hold labels, not switches.
+        driver.execute_script(
+            "mobile: dragFromToForDuration",
+            {
+                "duration": 0.6,
+                "fromX": screen["width"] / 4,
+                "fromY": screen["height"] * 0.70,
+                "toX": screen["width"] / 4,
+                "toY": screen["height"] * 0.35,
+            },
+        )
+        if by_id(driver, identifier):
+            return
+
+
 def element(driver: WebDriver, identifier: str, seconds: float = 15) -> WebElement:
+    with suppress(WebDriverException):
+        reveal(driver, identifier)
     return wait(driver, seconds).until(
         lambda _: next(iter(by_id(driver, identifier)), False),
         message=f"Missing visible accessibility element {identifier!r}",

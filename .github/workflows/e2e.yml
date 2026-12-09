@@ -367,7 +367,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        role: ${{ fromJSON(github.event.inputs.screens_roles || '["largest", "standard", "smallest"]') }}
+        role: ${{ fromJSON(github.event.inputs.screens_roles || '["largest", "standard", "smallest", "duo"]') }}
     steps:
       - name: Select the CI artifact and its source revision
         id: ci
