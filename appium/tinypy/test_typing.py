@@ -166,11 +166,13 @@ def reveal(driver: WebDriver, identifier: str) -> None:
     """On the Duo cover screen, scroll an element that is below the fold into view.
 
     Elsewhere XCUITest scrolls for us; on the 678 pt cover screen a row further down
-    the app's home page (the voice switch) is present but off screen.
+    the app's home page (the voice switch) is off screen and not yet in the tree.
     """
-    if not FRAME_VISIBILITY or by_id(driver, identifier):
+    # Only the app's home page: SwiftUI leaves rows below the fold out of the
+    # accessibility tree, and a drag elsewhere could land on the keyboard.
+    if not FRAME_VISIBILITY or not identifier.startswith("TinyPYHome-"):
         return
-    if not driver.find_elements(AppiumBy.ACCESSIBILITY_ID, identifier):
+    if by_id(driver, identifier):
         return
     screen = driver.get_window_size()
     for _ in range(4):
