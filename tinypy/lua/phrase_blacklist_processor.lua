@@ -283,9 +283,11 @@ function M.func(key, env)
     end
 
     local code = candidate_code(cand, ctx)
+    local recorded = false
     if code ~= "" then
         -- 1. 写入共享黑名单（可屏蔽系统内置词与用户词，并清零恢复计数）
-        if store.add(code, cand.text) then
+        recorded = store.add(code, cand.text)
+        if recorded then
             append_migration_event("D", store.normalize_code(code), cand.text, 0)
         end
     end
@@ -298,6 +300,10 @@ function M.func(key, env)
     -- 3. 立即刷新候选菜单，使该词当下消失
     if ctx.refresh_non_confirmed_composition then
         pcall(function() ctx:refresh_non_confirmed_composition() end)
+    end
+    -- iOS asks for a result when it sends the same key from the candidate menu.
+    if recorded and ctx.get_property and ctx:get_property("_tinypy_delete_result") == "pending" then
+        ctx:set_property("_tinypy_delete_result", "applied")
     end
     return kAccepted
 end

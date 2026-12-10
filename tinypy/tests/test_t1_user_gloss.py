@@ -6,7 +6,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-
 from test_gloss_formatter import swift_tool
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -91,6 +90,8 @@ for input in ["hello", "zhong1", "chóng qìng", "重庆", "xing!", "_xing", "xi
 
 def test_swift_import_limits_apply_to_merged_table(run_swift):
     run_swift(r'''
+check(UserGlossTable.maxEntries == 5_000, "unexpected entry limit")
+check(UserGlossTable.maxBytes == 256 * 1024, "unexpected byte limit")
 var existing = UserGlossTable(Data((0..<UserGlossTable.maxEntries).map {
   "词\($0)\t*\told\n"
 }.joined().utf8))
@@ -98,7 +99,7 @@ let duplicates = String(repeating: "词0\t*\tnew\n", count: UserGlossTable.maxEn
 _ = existing.merge(UserGlossTable(Data(duplicates.utf8), preservingOtherLines: false))
 check(existing.dataForImport != nil, "exact entry limit or duplicate input refused")
 _ = existing.merge(UserGlossTable(Data("额外\t*\textra\n".utf8)))
-check(existing.dataForImport == nil, "allowed 20,001 entries")
+check(existing.dataForImport == nil, "allowed more than the entry limit")
 
 let overhead = "词\t*\t\n".utf8.count
 let gloss = String(repeating: "x", count: UserGlossTable.maxBytes - overhead)

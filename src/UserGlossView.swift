@@ -18,13 +18,14 @@ private final class UserGlossModel: ObservableObject {
       switch self {
       case .readFailed: "读不到释义表，稍后再试"
       case .writeFailed: "没存好，再试一次"
-      case .importLimit: "导入后不能超过 20,000 条或 1 MiB"
+      case .importLimit: "释义表最多 5,000 条、256 KiB。这次没有保存。"
       }
     }
   }
 
   @Published private(set) var entries: [UserGlossEntry] = []
   @Published private(set) var storeError: StoreError?
+  @Published private(set) var storedLimitExceeded = false
   @Published private(set) var importMessage: String?
   @Published private(set) var inboxCount: Int?
   @Published private(set) var inboxRenameFailed = false
@@ -38,6 +39,9 @@ private final class UserGlossModel: ObservableObject {
         try self.readTable(at: self.tableURL(in: root))
       }
       if entries != table.entries { entries = table.entries }
+      storedLimitExceeded =
+        table.entries.count > UserGlossTable.maxEntries
+        || table.sourceByteCount > UserGlossTable.maxBytes
       storeError = nil
     } catch {
       FCITX_ERROR("Failed to read TinyPY personal glosses: \(error)")
@@ -70,7 +74,7 @@ private final class UserGlossModel: ObservableObject {
   func delete(_ removed: [UserGlossEntry], allowed: Bool) -> Bool {
     guard allowed, appGroupAvailable else { return false }
     let ids = Set(removed.map(\.id))
-    return update { table in
+    return update(enforcingLimit: false) { table in
       table.entries.removeAll { ids.contains($0.id) }
       return true
     } ?? false
@@ -156,7 +160,7 @@ private final class UserGlossModel: ObservableObject {
     if source.entries.isEmpty {
       result = UserGlossImportResult(imported: 0, replaced: 0, skipped: source.skipped)
     } else {
-      guard let merged = update(importing: true, { $0.merge(source) }) else { return false }
+      guard let merged = update(change: { $0.merge(source) }) else { return false }
       result = merged
     }
     importMessage = "导入 \(result.imported) 条，替换 \(result.replaced) 条，跳过 \(result.skipped) 行"
@@ -177,17 +181,17 @@ private final class UserGlossModel: ObservableObject {
     }
   }
 
-  private func update<T>(importing: Bool = false, _ change: @escaping (inout UserGlossTable) -> T)
-    -> T?
-  {
+  private func update<T>(
+    enforcingLimit: Bool = true, change: @escaping (inout UserGlossTable) -> T
+  ) -> T? {
     do {
       // Data Manager and keyboard migration coordinate on the App Group root as well.
-      let (updated, value) = try Self.coordinated(appGroup, writing: true) { root in
+      let (updated, byteCount, value) = try Self.coordinated(appGroup, writing: true) { root in
         let file = self.tableURL(in: root)
         var table = try self.readTable(at: file)
         let value = change(&table)
         let data: Data
-        if importing {
+        if enforcingLimit {
           guard let accepted = table.dataForImport else { throw StoreError.importLimit }
           data = accepted
         } else {
@@ -206,9 +210,11 @@ private final class UserGlossModel: ObservableObject {
             at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
           try data.write(to: file, options: .atomic)
         }
-        return (table.entries, value)
+        return (table.entries, data.count, value)
       }
       entries = updated
+      storedLimitExceeded =
+        updated.count > UserGlossTable.maxEntries || byteCount > UserGlossTable.maxBytes
       storeError = nil
       return value
     } catch let error as StoreError {
@@ -308,6 +314,10 @@ struct UserGlossView: View {
         }
         if let error = model.storeError {
           Text(error.message).font(.footnote).foregroundStyle(.secondary)
+        }
+        if model.storedLimitExceeded {
+          Text("这份表超过上限，键盘暂时只用内置释义。删到 5,000 条、256 KiB 以内就能再用。")
+            .font(.footnote).foregroundStyle(.secondary)
         }
         if !canEdit {
           TinyPYSharedControlNote(fullAccess: fullAccess, canEdit: canEdit)

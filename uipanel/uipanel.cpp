@@ -10,6 +10,7 @@
 
 #include "../common/rime-mode.h"
 #include "../common/util.h"
+#include "../engines/tinypy-delete-candidate.h"
 #include "keyboardui-swift.h"
 #include "uipanel-public.h"
 #include "uipanel.h"
@@ -359,10 +360,22 @@ static bool offersCandidateAction(const fcitx::ActionableCandidateList &list,
                        [id](const auto &action) { return action.id() == id; });
 }
 
-static CandidateActionOutcome performCandidateAction(const std::string &token,
-                                                     uint64_t revision,
-                                                     int index, int id,
-                                                     const std::string &text) {
+static bool runCandidateAction(fcitx::ActionableCandidateList &list,
+                               const fcitx::CandidateWord &candidate, int id,
+                               bool deletesWord) {
+    if (deletesWord) {
+        auto *deletion =
+            dynamic_cast<fcitx::TinyPYDeleteCandidateList *>(&list);
+        return deletion && id == fcitx::tinyPyDeleteActionId &&
+               deletion->deleteTinyPYWord(candidate);
+    }
+    list.triggerAction(candidate, id);
+    return true;
+}
+
+static CandidateActionOutcome
+performCandidateAction(const std::string &token, uint64_t revision, int index,
+                       int id, const std::string &text, bool deletesWord) {
     auto *ic = fcitx::findInputContext(instance.get(), token);
     if (!ic || !ic->hasFocus()) {
         return {"failed", "no_focus"};
@@ -390,7 +403,9 @@ static CandidateActionOutcome performCandidateAction(const std::string &token,
         if (!offersCandidateAction(*actionableList, candidate, id)) {
             return {"failed", "no_action"};
         }
-        actionableList->triggerAction(candidate, id);
+        if (!runCandidateAction(*actionableList, candidate, id, deletesWord)) {
+            return {"failed", "delete_not_applied"};
+        }
         return {"applied"};
     }
 
@@ -415,7 +430,10 @@ static CandidateActionOutcome performCandidateAction(const std::string &token,
         }
         foundText = true;
         if (offersCandidateAction(*actionableList, *candidate, id)) {
-            actionableList->triggerAction(*candidate, id);
+            if (!runCandidateAction(*actionableList, *candidate, id,
+                                    deletesWord)) {
+                return {"failed", "delete_not_applied"};
+            }
             return {"applied_by_text"};
         }
     }
@@ -424,20 +442,21 @@ static CandidateActionOutcome performCandidateAction(const std::string &token,
 
 void activateCandidateAction(const char *inputContext, uint64_t revision,
                              int index, int id, const char *candidateText,
-                             std::size_t candidateTextSize,
+                             std::size_t candidateTextSize, bool deletesWord,
                              uint64_t noticeGeneration) {
     dispatcher->schedule([token = std::string(inputContext),
                           text = std::string(candidateText, candidateTextSize),
-                          revision, index, id, noticeGeneration] {
+                          revision, index, id, deletesWord, noticeGeneration] {
         CandidateActionOutcome outcome;
         try {
-            outcome = performCandidateAction(token, revision, index, id, text);
+            outcome = performCandidateAction(token, revision, index, id, text,
+                                             deletesWord);
         } catch (...) {
             outcome = {"failed", "exception"};
         }
-        KeyboardUI::reportCandidateAction(noticeGeneration,
-                                          std::string(outcome.result),
-                                          std::string(outcome.reason));
+        KeyboardUI::reportCandidateAction(
+            noticeGeneration, std::string(outcome.result),
+            std::string(outcome.reason), deletesWord ? text : std::string());
     });
 }
 

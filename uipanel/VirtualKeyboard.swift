@@ -1,3 +1,4 @@
+import Darwin
 import Fcitx
 import FcitxIpc
 import FcitxProtocol
@@ -54,6 +55,11 @@ public func setClient(_ cli: FcitxProtocol) {
 @MainActor
 public let vm = ViewModel()
 
+enum CandidateActionNotice {
+  case deleted(String)
+  case failed
+}
+
 @MainActor
 public class ViewModel: ObservableObject {
   private struct OrderedKeyPress {
@@ -70,7 +76,15 @@ public class ViewModel: ObservableObject {
   private var orderedKeyPressOrder = [Int]()
   private var shiftPresses = [Int: ShiftPress]()
 
-  @Published var mode: DisplayMode = .initial
+  private var inputLayerRevision: UInt64 = 0
+
+  @Published var mode: DisplayMode = .initial {
+    didSet {
+      if mode != oldValue {
+        inputLayerRevision &+= 1
+      }
+    }
+  }
   @Published var returnMode: DisplayMode = .initial  // or .candidates
   @Published var symbolLocked = false
 
@@ -96,6 +110,7 @@ public class ViewModel: ObservableObject {
   @Published var documentInfo: DocumentInfo? = nil
   @Published var inputMethods = [InputMethod]()
   @Published var enterLabel = ""
+  @Published private(set) var showsInputLayout = true
   @Published private(set) var asciiMode = false
   @Published var enterHighlight = false
   @Published var textIsEmpty = false
@@ -105,7 +120,13 @@ public class ViewModel: ObservableObject {
   @Published var clipboardEntries = [ClipboardEntry]()
   @Published var clipboardError: String?
   @Published private(set) var clipboardSuggestionText: String?
-  @Published var layer = "default"
+  @Published var layer = "default" {
+    didSet {
+      if displayedLayer(oldValue) != displayedLayer(layer) {
+        inputLayerRevision &+= 1
+      }
+    }
+  }
   @Published var lock = false
   var keyPressTracker = KeyPressTracker()
 
@@ -122,7 +143,7 @@ public class ViewModel: ObservableObject {
   @Published var showMenu = false
   @Published var showOpenURLFullAccessDialog = false
   @Published public var showPrivateRimeDataNotice = false
-  @Published private(set) var showsCandidateActionFailure = false
+  @Published private(set) var candidateActionNotice: CandidateActionNotice?
   private var candidateActionNoticeGeneration: UInt64 = 0
 
   @Published var bubbleX: CGFloat = 0
@@ -139,6 +160,7 @@ public class ViewModel: ObservableObject {
   // Set by the controller at each appearance. Reading the weak client inside a view body
   // trapped when SwiftUI updated the keyboard while no controller was attached (e2e 47713699001).
   @Published private(set) var voiceKeyShown = false
+  private var voiceSettingToken: Int32?
   // iOS reports whether it draws its own keyboard-switch globe below the keys. Where it does
   // not (iPad-style screens such as the unfolded iPhone Duo), the keyboard must draw one.
   @Published private(set) var nextKeyboardKeyShown = false
@@ -153,6 +175,30 @@ public class ViewModel: ObservableObject {
     }
   }
 
+  func observeVoiceSetting() {
+    guard voiceSettingToken == nil else { return }
+    var token: Int32 = 0
+    let status = notify_register_dispatch(TinyPYVoice.enabledSettingChanged, &token, .main) {
+      [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, self.voiceSettingToken != nil, let client else { return }
+        let wasShown = self.voiceKeyShown
+        self.refreshVoiceKey(fullAccess: client.hasKeyboardFullAccess())
+        if !wasShown && self.voiceKeyShown {
+          VoiceRuntime.shared.appear()
+        }
+      }
+    }
+    if status == 0 { voiceSettingToken = token }
+    if let client { refreshVoiceKey(fullAccess: client.hasKeyboardFullAccess()) }
+  }
+
+  func stopObservingVoiceSetting() {
+    guard let token = voiceSettingToken else { return }
+    voiceSettingToken = nil
+    _ = notify_cancel(token)
+  }
+
   public func refreshVoiceKey(fullAccess: Bool) {
     let shown = VoiceRelayConfig.isConfigured && TinyPYVoice.enabled && fullAccess
     if voiceKeyShown != shown {
@@ -161,6 +207,18 @@ public class ViewModel: ObservableObject {
     if !shown {
       VoiceRuntime.shared.releaseWebView()
       VoiceRuntime.shared.clearStatus()
+    }
+  }
+
+  public var inputLayerSnapshot: (mode: DisplayMode, layer: String, revision: UInt64) {
+    (mode, displayedLayer(layer), inputLayerRevision)
+  }
+
+  private func displayedLayer(_ letterLayer: String) -> String {
+    switch mode {
+    case .numpad, .numbers: return "numpad"
+    case .symbols: return "symbol"
+    default: return letterLayer
     }
   }
 
@@ -213,18 +271,22 @@ public class ViewModel: ObservableObject {
 
   public func dismissCandidateActionNotice() {
     candidateActionNoticeGeneration &+= 1
-    if showsCandidateActionFailure {
-      showsCandidateActionFailure = false
+    if candidateActionNotice != nil {
+      candidateActionNotice = nil
     }
   }
 
-  func showCandidateActionFailure(for generation: UInt64) {
-    // No focus can be the failure, so invalidate by key press and view disappearance.
+  func showCandidateActionNotice(_ notice: CandidateActionNotice, for generation: UInt64) {
     guard generation == candidateActionNoticeGeneration else { return }
-    showsCandidateActionFailure = true
-    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+    candidateActionNotice = notice
+    let duration: TimeInterval
+    switch notice {
+    case .deleted: duration = 1.2
+    case .failed: duration = 3
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
       guard let self, generation == self.candidateActionNoticeGeneration else { return }
-      self.showsCandidateActionFailure = false
+      self.candidateActionNotice = nil
     }
   }
 
@@ -270,6 +332,7 @@ public class ViewModel: ObservableObject {
   }
 
   public func clearInputPanel() {
+    dismissCandidateActionNotice()
     setCandidates("", "", "", 0, [], 0, -1, false, false, [], false, false, false)
   }
 
@@ -472,6 +535,17 @@ public class ViewModel: ObservableObject {
     }
   }
 
+  public func setInputLayoutShown(_ shown: Bool) {
+    if showsInputLayout != shown {
+      showsInputLayout = shown
+    }
+  }
+
+  public func setNeutralReturnKey() {
+    enterLabel = ""
+    enterHighlight = false
+  }
+
   public func setReturnKeyType(_ type: UIReturnKeyType?) {
     enterHighlight = true
     switch type {
@@ -624,6 +698,7 @@ public class ViewModel: ObservableObject {
 }
 
 public struct VirtualKeyboardView: View {
+  @Environment(\.colorScheme) private var colorScheme
   @ObservedObject var viewModel = vm
   @State private var loggedFirstFrame = false
 
@@ -647,10 +722,10 @@ public struct VirtualKeyboardView: View {
           SyncDoneView()
         } else {
           VStack(spacing: 0) {
-            VoiceBarSlot(
-              hasBar: viewModel.mode == .initial || viewModel.mode == .candidates
-                || viewModel.isNumberOrSymbolLayer
-            ) {
+            let hasBar =
+              viewModel.mode == .initial || viewModel.mode == .candidates
+              || viewModel.isNumberOrSymbolLayer
+            VoiceBarSlot(hasBar: hasBar && viewModel.voiceKeyShown) {
               if viewModel.mode == .initial {
                 ToolbarView(width: width)
               } else if viewModel.mode == .candidates
@@ -673,6 +748,19 @@ public struct VirtualKeyboardView: View {
                   pendingScroll: $viewModel.pendingScroll)
               } else if viewModel.isNumberOrSymbolLayer {
                 ToolbarView(width: width, showsBackButton: true)
+              }
+            }
+            .overlay(alignment: .top) {
+              if hasBar, case .deleted(let word)? = viewModel.candidateActionNotice {
+                Text("已删除「\(word)」")
+                  .font(.system(size: candidateFontSize))
+                  .lineLimit(1)
+                  .padding(.horizontal, 12)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .frame(height: getBarHeight(viewModel.totalHeight))
+                  .background(getBackground(colorScheme))
+                  .accessibilityIdentifier("TinyPYDeleteConfirmation")
+                  .allowsHitTesting(false)
               }
             }
             if viewModel.mode == .statusArea {
@@ -731,6 +819,7 @@ public struct VirtualKeyboardView: View {
         viewModel.showMenu = false
         viewModel.showOpenURLFullAccessDialog = false
         viewModel.dismissCandidateActionNotice()
+        viewModel.stopObservingVoiceSetting()
         VoiceRuntime.shared.disappear()
       }.onAppear {
         if !loggedFirstFrame {
@@ -738,6 +827,7 @@ public struct VirtualKeyboardView: View {
           logLatency("keyboard_view_first_frame")
         }
         updateSize(geometry.size.width)
+        viewModel.observeVoiceSetting()
         VoiceRuntime.shared.appear()
       }.onChange(of: geometry.size.width) { newWidth in
         // Floating has variable width before stable.
@@ -751,7 +841,7 @@ public struct VirtualKeyboardView: View {
             message: NSLocalizedString(
               "Full access is required to open the main app.", comment: ""),
             onDismiss: { viewModel.showOpenURLFullAccessDialog = false })
-        } else if viewModel.showsCandidateActionFailure {
+        } else if case .failed? = viewModel.candidateActionNotice {
           ToastView(message: "没删掉，请再长按一次", actionTitle: nil, action: {})
             .frame(maxHeight: .infinity, alignment: .top)
             .allowsHitTesting(false)
@@ -764,6 +854,9 @@ public struct VirtualKeyboardView: View {
       }
       .environment(\.totalHeight, viewModel.totalHeight)
       .hidesScrollEdgeEffects()
+      .opacity(viewModel.showsInputLayout ? 1 : 0)
+      .allowsHitTesting(viewModel.showsInputLayout)
+      .accessibilityHidden(!viewModel.showsInputLayout)
   }
 
   private func updateSize(_ width: CGFloat) {

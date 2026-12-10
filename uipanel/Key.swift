@@ -120,8 +120,7 @@ struct KeyView: View {
           onOrderedKeyPress: {
             return {
               logKeyTouch()
-              vm.resetLayerIfNotLocked()
-              if forward && vm.isNumberOrSymbolLayer {
+              if forward && vm.isNumberOrSymbolLayer && !vm.inputContext.isEmpty {
                 commitCandidatesThenInsert(vm.inputContext, key)
               } else if forward {
                 client.resetInput()
@@ -129,6 +128,7 @@ struct KeyView: View {
               } else {
                 client.keyPressed(key, code)
               }
+              vm.resetLayerIfNotLocked()
             }
           },
           // No cells (most keys of the number and symbol layers): nil, so a held key still
@@ -199,13 +199,13 @@ struct SpaceView: View {
       action: GestureAction(
         onTap: {
           logKeyTouch()
-          vm.resetLayerIfNotLocked()
           if forward {
             client.resetInput()
             client.forwardKey(" ", "")
           } else {
             client.keyPressed(" ", "")
           }
+          vm.resetLayerIfNotLocked()
         },
         onSlide: { step in
           if step > 0 {
@@ -251,8 +251,8 @@ struct BackspaceView: View {
       Task { @MainActor in
         // Ignore repeats queued before sliding, release, or a new press stopped this session.
         guard deleteSession == session else { return }
-        vm.resetLayerIfNotLocked()
         client.keyPressed("", "Backspace")
+        vm.resetLayerIfNotLocked()
       }
     }
   }
@@ -280,8 +280,8 @@ struct BackspaceView: View {
         action: GestureAction(
           onTap: {
             logKeyTouch()
-            vm.resetLayerIfNotLocked()
             client.keyPressed("", "Backspace")
+            vm.resetLayerIfNotLocked()
           },
           onLongPress: { _ in
             startDelete()
@@ -422,7 +422,7 @@ struct EnterView: View {
 
   var body: some View {
     let returnLabel = "换行"
-    let hasReturnLongPress = !cr && label != returnLabel
+    let hasReturnLongPress = !cr && !label.isEmpty && label != returnLabel
     let returnFontSize = labelFontSize(returnLabel)
     VStack {
       if cr || label == returnLabel {
@@ -452,8 +452,8 @@ struct EnterView: View {
           // When !cr && disable, still allow key press, because text empty detection is not
           // reliable. For example, WeChat can have an empty first line with text below it,
           // it says text is empty but should be sendable.
-          vm.resetLayerIfNotLocked()
           client.keyPressed("\r", "Enter")
+          vm.resetLayerIfNotLocked()
         },
         // WeChat has send type (\n) but supports newline, so provide a way to input \r.
         onLongPress: hasReturnLongPress

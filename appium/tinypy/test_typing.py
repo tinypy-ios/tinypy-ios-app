@@ -245,7 +245,7 @@ def dump_step(driver: WebDriver, name: str) -> None:
         )
 
 
-def settings_cell(driver: WebDriver, *names: str) -> WebElement:
+def settings_cell(driver: WebDriver, *names: str, swipes: int = 6) -> WebElement:
     # Rows are matched as cells: on iOS 27 the Keyboard page is itself titled
     # "Keyboards", so a bare accessibility id finds the title, not the row.
     match = " OR ".join(
@@ -253,7 +253,7 @@ def settings_cell(driver: WebDriver, *names: str) -> WebElement:
         for name in names
     )
     predicate = f'type == "XCUIElementTypeCell" AND ({match})'
-    for _ in range(6):
+    for _ in range(swipes):
         matches = visible(driver, AppiumBy.IOS_PREDICATE, predicate)
         if matches:
             return matches[0]
@@ -590,10 +590,27 @@ def pick_tinypy_from_globe_menu(driver: WebDriver, globe: WebElement) -> bool:
     return bool(by_id(driver, f"{KEY_PREFIX}p"))
 
 
-def kill_keyboard(simulator: Simulator) -> None:
+def kill_keyboard(simulator: Simulator) -> int:
     pid = simulator.keyboard_pid()
     os.kill(pid, signal.SIGKILL)
     time.sleep(0.5)
+    return pid
+
+
+def wait_for_keyboard_pid(
+    driver: WebDriver, simulator: Simulator, *, previous: int | None = None
+) -> int:
+    def find(_) -> int | bool:
+        with suppress(AssertionError):
+            pid = simulator.keyboard_pid()
+            if pid != previous:
+                return pid
+        return False
+
+    return wait(driver, 30).until(
+        find,
+        message=f"TinyPY keyboard process did not appear (previous PID {previous})",
+    )
 
 
 def save_trace_if_missing(simulator: Simulator, artifacts: Path) -> None:
@@ -1974,3 +1991,13 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
                 reason + "\n", encoding="utf-8"
             )
             print(f"FIRST INPUT not measured: {reason}")
+
+    if os.environ.get("TINYPY_POPULATED_GLOSS") == "1":
+        from tinypy import personal_gloss
+
+        trials = memory["populated_gloss"] = {}
+        for rows in (5_000, 20_000):
+            trial = trials[str(rows)] = {"requested_rows": rows}
+            personal_gloss.measure_trial(
+                driver, simulator, artifacts, trial, save_memory, typing
+            )

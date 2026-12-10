@@ -29,7 +29,9 @@ def test_first_overflow_starts_the_grid_at_its_original_index():
     grid = body(bar, "private func expandedGrid(")
     assert "let index = first + row * columns + column" in grid
     assert "candidate: candidates[index], inputContext: inputContext, revision: revision" in grid
-    assert "index: index, highlighted: highlighted, height: 44" in grid
+    assert "index: index, highlighted: highlighted, height: expandedRowHeight" in grid
+    assert "private let expandedRowHeight: CGFloat = 50" in bar
+    assert ".padding(.bottom, 6)" in grid
     candidate = (UI / "Candidate.swift").read_text(encoding="utf-8")
     assert "ceil(gloss * candidateGlossMinimumScale)" in candidate
     assert "options: .byWords" in candidate and 'return prefix + "…"' in candidate

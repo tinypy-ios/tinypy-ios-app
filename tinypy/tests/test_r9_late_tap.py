@@ -106,7 +106,8 @@ def test_every_long_press_action_in_key_swift_is_accounted_for() -> None:
         "SymbolsKeyView": "longPressShowsBrowser",
         "NumpadKeyView": "longPressShowsBrowser",
     }
-    assert source.count("GestureAction(") == len(views) == 10
+    assert all(view(source, name).count("GestureAction(") == 1 for name in views)
+    assert source.count("GestureAction(") == len(views)
 
 
 # A short tap the timer overtook

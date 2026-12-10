@@ -58,6 +58,15 @@ void processKey(const char *p, const char *d, const char *k, const char *c,
     });
 }
 
+void forwardQueuedKey(const char *p, const char *d, const char *k,
+                      const char *c) {
+    std::string program = p, documentIdentifier = d, key = k, code = c;
+    dispatcher->schedule([=] {
+        frontend->resetInput(program, documentIdentifier);
+        frontend->forwardKey(program, documentIdentifier, key, code);
+    });
+}
+
 void resetInput(const char *p, const char *d) {
     std::string program = p, documentIdentifier = d;
     dispatcher->schedule(

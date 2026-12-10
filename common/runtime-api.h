@@ -15,6 +15,8 @@ void processKey(const char *program, const char *documentIdentifier,
                 const char *key, const char *code, unsigned int modifiers,
                 const char *surroundingText, unsigned int cursor,
                 unsigned int anchor, bool reset);
+void forwardQueuedKey(const char *program, const char *documentIdentifier,
+                      const char *key, const char *code);
 void resetInput(const char *program, const char *documentIdentifier);
 void triggerUnicode(const char *program, const char *documentIdentifier);
 void triggerQuickPhrase(const char *program, const char *documentIdentifier);

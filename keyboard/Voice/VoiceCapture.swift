@@ -24,6 +24,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   private var startedAt: Date?
   private var stopping = false
   private var fallbackTimer: Timer?
+  private var recognitionTask: Task<Void, Never>?
 
   private override init() {
     super.init()
@@ -60,11 +61,11 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
   var statusShown: Bool { status != "idle" && status != "done" }
 
-  // Clears whatever the status line shows. Called when the key is switched off and at each
-  // appearance after an error, so an old message never outlives the hold it belongs to
-  // (e2e 47779623421: a stale mic-permission error stayed after the key was switched off).
+  // A setting change can arrive while recognition or an app fallback is in flight.
   func clearStatus() {
-    guard !stopping, status != "recognizing" else { return }
+    disappear()
+    recognitionTask?.cancel()
+    recognitionTask = nil
     pendingStart = false
     reset()
   }
@@ -89,10 +90,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   }
 
   func start() {
-    guard vm.voiceKeyShown else {
-      showError("语音键需要开启完全访问")
-      return
-    }
+    guard vm.voiceKeyShown else { return }
     guard AVAudioSession.sharedInstance().recordPermission == .granted else {
       showError("先在 TinyPY App 里允许麦克风")
       return
@@ -100,14 +98,15 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     guard loaded else {
       // First hold in this keyboard session: build the page, start when it reports ready.
       pendingStart = true
-      startedAt = Date()
+      let holdStartedAt = Date()
+      startedAt = holdStartedAt
       status = "recording"
       message = "正在准备…"
       level = 0
       loadWebView()
       Task { @MainActor [weak self] in
         try? await Task.sleep(nanoseconds: 3_000_000_000)
-        guard let self, self.pendingStart else { return }
+        guard let self, self.startedAt == holdStartedAt, self.pendingStart else { return }
         self.pendingStart = false
         self.useFallback()
       }
@@ -124,17 +123,23 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     pcm.removeAll(keepingCapacity: true)
     routeA = true
     stopping = false
-    startedAt = Date()
+    let holdStartedAt = Date()
+    startedAt = holdStartedAt
     status = "recording"
     message = "正在听… 松开发送"
     level = 0
     webView.evaluateJavaScript("startCapture(); true") { [weak self] _, error in
       guard let self, error != nil else { return }
-      Task { @MainActor in self.useFallback() }
+      Task { @MainActor in
+        guard self.startedAt == holdStartedAt else { return }
+        self.useFallback()
+      }
     }
     Task { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: 2_000_000_000)
-      guard let self, self.routeA, self.pcm.isEmpty, self.status == "recording" else { return }
+      guard let self, self.startedAt == holdStartedAt, self.routeA, self.pcm.isEmpty,
+        self.status == "recording"
+      else { return }
       self.useFallback()
     }
   }
@@ -177,9 +182,10 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   func userContentController(
     _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
   ) {
-    guard let body = message.body as? [String: Any], let event = body["event"] as? String else {
-      return
-    }
+    guard vm.voiceKeyShown, let webView,
+      userContentController === webView.configuration.userContentController,
+      let body = message.body as? [String: Any], let event = body["event"] as? String
+    else { return }
     switch event {
     case "ready":
       loaded = true
@@ -260,23 +266,33 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       return
     }
     let audio = Self.wav(pcm)
-    Task {
+    recognitionTask?.cancel()
+    recognitionTask = Task {
+      defer {
+        if !Task.isCancelled { recognitionTask = nil }
+      }
       do {
         let text = try await VoiceRelayClient.transcribe(audio: audio)
+        guard !Task.isCancelled, vm.voiceKeyShown else { return }
         guard !text.isEmpty else { throw VoiceRelayError.invalidResponse }
         client.commitString(text)
         reset()
-      } catch VoiceRelayError.network {
-        showError("没有网络")
-      } catch VoiceRelayError.refused(_, let status, let hasLimit) {
-        showError(status == 429 || hasLimit ? "每日语音额度已用完" : "语音中继拒绝了请求")
       } catch {
-        showError("语音识别没有成功")
+        guard !Task.isCancelled, vm.voiceKeyShown else { return }
+        switch error as? VoiceRelayError {
+        case .network?:
+          showError("没有网络")
+        case .refused(_, let status, let hasLimit)?:
+          showError(status == 429 || hasLimit ? "每日语音额度已用完" : "语音中继拒绝了请求")
+        default:
+          showError("语音识别没有成功")
+        }
       }
     }
   }
 
   private func useFallback() {
+    guard vm.voiceKeyShown else { return }
     routeA = false
     status = "fallback"
     message = "录完后从左上角返回原来的 App"
@@ -286,7 +302,9 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   }
 
   private func refreshFallbackState() {
-    guard !routeA, status == "fallback" || status == "recognizing" else { return }
+    guard vm.voiceKeyShown, !routeA, status == "fallback" || status == "recognizing" else {
+      return
+    }
     let state = TinyPYVoice.state()
     if state.status == "error" {
       showError(state.message ?? "语音识别没有成功")
@@ -305,6 +323,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   }
 
   private func showError(_ text: String) {
+    guard vm.voiceKeyShown else { return }
     routeA = false
     status = "error"
     message = text

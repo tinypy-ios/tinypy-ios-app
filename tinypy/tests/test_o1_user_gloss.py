@@ -21,7 +21,7 @@ OURS = TINYPY / "lua" / "english_hints.lua"
 UPSTREAM = TINYPY / "rime-config" / "lua" / "english_hints.lua"
 sys.path.insert(0, str(TINYPY / "tools"))
 
-from build_gloss_buckets import build  # noqa: E402
+from build_gloss_buckets import build
 
 USER_FILE = "user_english_gloss.tsv"
 
@@ -54,23 +54,21 @@ CANDIDATES = [
     ("bun", "", "bun"),
 ]
 
-OVERRIDES = "\n".join(
-    [
-        "# 个人释义：词<TAB>读音或 *<TAB>释义",
-        "苹果\t*\tmy apple",
-        "行\thang\tn. line / v. rank",
-        "你好\t*\t-",
-        "花\thua\tv. spend money",
-        "en\tHello\tint. 哈喽",
-        "EN\tapple\t",
-        "包子\tbao zi\tNONE",
-        "",
-        "   ",
-        "bun\t*",
-        "bun\ttoo\tmany\tcolumns",
-        "\t*\tno word",
-        "#en\tbun\tcommented out",
-    ]
+OVERRIDES = (
+    "# 个人释义：词<TAB>读音或 *<TAB>释义\n"
+    "苹果\t*\tmy apple\n"
+    "行\thang\tn. line / v. rank\n"
+    "你好\t*\t-\n"
+    "花\thua\tv. spend money\n"
+    "en\tHello\tint. 哈喽\n"
+    "EN\tapple\t\n"
+    "包子\tbao zi\tNONE\n"
+    "\n"
+    "   \n"
+    "bun\t*\n"
+    "bun\ttoo\tmany\tcolumns\n"
+    "\t*\tno word\n"
+    "#en\tbun\tcommented out"
 )
 OVERRIDDEN = {
     "苹果": "my apple",
@@ -229,6 +227,26 @@ def test_edits_reach_a_running_keyboard(tables, tmp_path):
     state.checked = None
     assert lua.comments()["苹果"] == "n. apple"
     assert state.zh is None and state.en is None
+
+
+def test_oversized_saved_glosses_fall_back_and_resume_after_trimming(tables, tmp_path):
+    keyboard = Filter(OURS, tables, tmp_path)
+    apple = "苹果\t*\tmy apple"
+    others = [f"词{index}\t*\tgloss" for index in range(4_999)]
+    at_entry_limit = "\n".join([apple, *others])
+    duplicate = "苹果\t*\tlast apple"
+    exact_bytes = apple + "\n#" + "x" * (256 * 1024 - len(apple.encode()) - 3)
+    for text, expected in [
+        (at_entry_limit, "my apple"),
+        (at_entry_limit + "\n" + duplicate, "last apple"),
+        (at_entry_limit + "\nextra\t*\tx", "n. apple"),
+        (exact_bytes, "my apple"),
+        (exact_bytes + "x", "n. apple"),
+        (apple, "my apple"),
+    ]:
+        write_user(tmp_path, text)
+        keyboard.module._user_gloss.checked = None
+        assert keyboard.comments()["苹果"] == expected
 
 
 def test_flower_collocation_applies_like_upstream(tables, tmp_path):

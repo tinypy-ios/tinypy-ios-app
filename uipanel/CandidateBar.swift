@@ -8,6 +8,7 @@ let expandIconRatio = 0.3
 let expandButtonRatio = 0.8
 private let expandWidth: CGFloat = 44
 private let stripTrailingGap: CGFloat = 4
+private let expandedRowHeight: CGFloat = 50
 
 private enum CandidateCoordinateSpace: Hashable {
   case grid, strip
@@ -183,7 +184,7 @@ struct CandidateBarView: View {
               if index < candidates.count {
                 CandidateView(
                   candidate: candidates[index], inputContext: inputContext, revision: revision,
-                  index: index, highlighted: highlighted, height: 44, expanded: true,
+                  index: index, highlighted: highlighted, height: expandedRowHeight, expanded: true,
                   cellWidth: cellWidth
                 )
                 .id(revision)
@@ -205,6 +206,7 @@ struct CandidateBarView: View {
           }
         }
       }
+      .padding(.bottom, 6)
       .background {
         GeometryReader { geometry in
           let rect = geometry.frame(in: .named(CandidateCoordinateSpace.grid))
@@ -313,7 +315,7 @@ struct CandidateBarView: View {
     let rows = (candidates.count - widths.count + columns - 1) / columns
     let pageRows = candidatePageRows(
       offset: -gridContent.minY, contentHeight: gridContent.height, viewportHeight: keyboardHeight,
-      rowPitch: 44, rowCount: rows)
+      rowPitch: expandedRowHeight, rowCount: rows)
 
     return ScrollViewReader { proxy in
       VStack(spacing: 0) {

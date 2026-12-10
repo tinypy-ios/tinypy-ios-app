@@ -184,17 +184,7 @@ def test_view_will_appear_does_not_read_the_traits() -> None:
     for name in ("readInputTraits", "refreshInputTraits", "TinyPYSafeInputTraits"):
         assert name not in code, name
     assert not re.search(r"textDocumentProxy\.(returnKeyType|keyboardType)", code)
-    # Nothing that shows a return key or a layer runs before super either.
-    for name in (
-        "readInputTraits",
-        "refreshInputTraits",
-        "applyReturnKeyType",
-        "updateDisplayModeForInputTraits",
-        "TinyPYSafeInputTraits",
-        "setReturnKeyType",
-    ):
-        assert name not in code[:after_super], name
-    assert "applyCachedInputTraits()" in code
+    assert code.index("applyCachedInputTraits()") < after_super
     assert "vm.clearInputPanel()" in code
     assert "startDocumentPolling()" not in code
     assert "answerFullAccessProbe(" not in code
@@ -209,12 +199,12 @@ def test_the_rest_of_view_will_appear_keeps_its_order() -> None:
     steps = [
         "acceptsFcitxCommands = false",
         "SwiftFrontend.setClient(self)",
+        "applyCachedInputTraits()",
+        "vm.clearInputPanel()",
         "installHostingController()",
         "noteStorageModeChange()",
         "Task { await vm.refreshClipboard() }",
         "super.viewWillAppear(animated)",
-        "applyCachedInputTraits()",
-        "vm.clearInputPanel()",
         'removeFile(appGroupTmp.appendingPathComponent("\\(Self.keyboard).reload"))',
         'logLatency("view_will_appear_finished")',
     ]
@@ -227,16 +217,18 @@ def test_the_rest_of_view_will_appear_keeps_its_order() -> None:
         "super.viewDidAppear(animated)",
         "hasAppearedForCurrentAppearance = true",
         "currentDocumentIdentifier()",
-        "refreshInputTraits()",
+        "refreshInputTraits(for:",
         "startDocumentPolling()",
         "answerFullAccessProbe(hostTextBefore())",
         "startClipboardMonitoring()",
-        "replayQueuedInputEvents()",
+        "replayQueuedInputEvents(for:",
     ):
         assert step in shown
-    assert shown.index("refreshInputTraits()") < shown.index("startDocumentPolling()")
+    assert shown.index("refreshInputTraits(for:") < shown.index(
+        "startDocumentPolling()"
+    )
     assert shown.index("answerFullAccessProbe(hostTextBefore())") < shown.index(
-        "replayQueuedInputEvents()"
+        "replayQueuedInputEvents(for:"
     )
 
 
@@ -244,24 +236,20 @@ def test_the_traits_are_read_again_once_shown_and_after_a_failure() -> None:
     source = controller()
 
     refresh = swift_function(source, "  private func refreshInputTraits(")
-    assert (
-        refresh.index("let traits = readInputTraits()")
-        < refresh.index("applyReturnKeyType(traits)")
-        < refresh.index("updateDisplayModeForInputTraits(traits)")
+    assert refresh.index("if let read = readInputTraits()") < refresh.index(
+        "vm.setReturnKeyType(traits.returnKeyType)"
     )
     did_appear = swift_function(source, "  override func viewDidAppear(")
     assert did_appear.index("super.viewDidAppear(animated)") < did_appear.index(
-        "refreshInputTraits()"
+        "refreshInputTraits(for:"
     )
     changed = swift_function(source, "  override func textDidChange(")
-    assert "guard hasAppearedForCurrentAppearance else { return }" in changed
-    # Only after a failure: a read at every text change would add exposure, not remove it.
+    assert "guard hasAppearedForCurrentAppearance else {" in changed
     retry = (
-        "if hostingController != nil, "
-        "inputTraitsReadFailed || inputTraitsState?.wasRead == false {\n"
-        "      refreshInputTraits()"
+        "if acceptsFcitxCommands, inputTraitsReadFailed {\n"
+        "      refreshInputTraits(for: currentDocumentIdentifier())"
     )
-    assert retry in changed and changed.count("refreshInputTraits()") == 1
+    assert retry in changed and changed.count("refreshInputTraits(") == 1
     # A new appearance logs its own failure.
     disappear = swift_function(source, "  override func viewWillDisappear(")
     assert "inputTraitsReadFailed = false" in disappear
@@ -273,21 +261,24 @@ def test_first_frame_events_wait_for_view_did_appear_and_replay() -> None:
     key = swift_function(source, "  public func keyPressed(")
     forward = swift_function(source, "  public func forwardKey(")
 
-    assert "private enum QueuedInputEvent" in source
+    assert "private struct QueuedInputEvent" in source
     assert "queuedInputEvents = [QueuedInputEvent]()" in source
-    assert "queuedInputEvents.append(.keyPressed(key, code, modifiers))" in key
-    assert "queuedInputEvents.append(.forwardKey(key, code))" in forward
-    assert "replayQueuedInputEvents()" in did_appear
-    assert did_appear.index("answerFullAccessProbe(hostTextBefore())") < did_appear.index(
-        "replayQueuedInputEvents()"
-    )
+    assert "enqueueInputEvent(.keyPressed(key, code, modifiers))" in key
+    assert "enqueueInputEvent(.forwardKey(key, code))" in forward
+    assert "replayQueuedInputEvents(for:" in did_appear
+    assert did_appear.index(
+        "answerFullAccessProbe(hostTextBefore())"
+    ) < did_appear.index("replayQueuedInputEvents(for:")
 
 
 def test_view_did_appear_records_the_will_appear_gap_publicly() -> None:
     source = controller()
     did_appear = swift_function(source, "  override func viewDidAppear(")
 
-    assert "viewWillAppearUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds" in source
+    assert (
+        "viewWillAppearUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds"
+        in source
+    )
     assert "event=view_did_appear_gap_ms t_ns=" in did_appear
     assert "delay_ms=\\(delayMilliseconds)" in did_appear
     assert 'notice("\\(gapLine, privacy: .public)")' in did_appear
@@ -299,32 +290,18 @@ def test_view_did_appear_records_the_will_appear_gap_publicly() -> None:
 def test_a_failed_read_keeps_what_is_known() -> None:
     source = controller()
 
-    apply = swift_function(source, "  private func applyReturnKeyType(")
-    failed = apply[
-        apply.index("guard let traits else {") : apply.index("return\n    }")
-    ]
-    assert "if !Self.returnKeyTypeShown {" in failed
-    assert "vm.setReturnKeyType(UIReturnKeyType.default)" in failed
+    refresh = swift_function(source, "  private func refreshInputTraits(")
     assert (
-        "vm.setReturnKeyType(traits.hasReturnKeyType ? traits.returnKeyType : nil)"
-        in apply
+        refresh.index("if let read = readInputTraits()")
+        < refresh.index("cacheInputTraits(snapshot, for: documentIdentifier)")
+        < refresh.index("traits = cachedInputTraits(for: documentIdentifier)")
+        < refresh.index("vm.setReturnKeyType(traits.returnKeyType)")
     )
-    assert source.count("vm.setReturnKeyType(") == 3
+    # Preserve a user-selected layer when the verified layout has the same base mode.
+    assert "let resetMode = newDocument || mode != traitsDisplayMode" in refresh
+    assert "if resetMode {\n        vm.setDisplayMode(" in refresh
+    assert "vm.setNeutralReturnKey()" in refresh
 
-    mode = swift_function(source, "  private func updateDisplayModeForInputTraits(")
-    assert "if traits == nil && sameDocument { return }" in mode
-    assert "keyboardType: knownKeyboardType(traits)," in mode
-    assert "wasRead: traits != nil)" in mode
-    # A correction switches to the numpad, but never resets the mode to the initial one.
-    assert (
-        mode.index(
-            "let correctsFailedRead = sameDocument && previous?.wasRead == false"
-        )
-        < mode.index(
-            "if correctsFailedRead && state.keyboardType != .numbersAndPunctuation { return }"
-        )
-        < mode.index("vm.setDisplayMode(")
-    )
     known = swift_function(source, "  private func knownKeyboardType(")
     assert "guard let traits, traits.hasKeyboardType else { return nil }" in known
     # The diagnostic sheet shows "nil" for a type that could not be read.

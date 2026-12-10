@@ -507,7 +507,10 @@ struct TinyPYHomeView: View {
       )
       .disabled(!appGroupAvailable || !VoiceRelayConfig.isConfigured)
       .accessibilityIdentifier("TinyPYHome-VoiceToggle")
-      Text("按住键盘上的麦克风说话，松开出字；声音发到 Falconshire 服务器用 Google 识别，不保存。")
+      Text("空格键左边是 TinyPY 的麦克风，右下角是苹果听写。")
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+      Text("按住语音键说话，松开后由 Google 识别。录音经 Falconshire 服务器发送。")
         .font(.footnote)
         .foregroundStyle(.secondary)
       HStack {

@@ -125,10 +125,12 @@ def test_without_marked_text_a_settling_key_press_is_not_reset() -> None:
 
 def test_a_key_press_asks_about_the_press_before_it() -> None:
     source = controller()
-    pressed = swift_function(source, "  public func keyPressed(")
+    entry = swift_function(source, "  public func keyPressed(")
+    assert "submitKey(key, code, modifiers)" in entry
+    pressed = swift_function(source, "  private func submitKey(")
 
     assert (
-        pressed.index("surroundingTextForInputEvent()")
+        pressed.index("surroundingTextForInputEvent(")
         < pressed.index("lastKeyPressUptime = DispatchTime.now().uptimeNanoseconds")
         < pressed.index("Fcitx.processKey(")
     )

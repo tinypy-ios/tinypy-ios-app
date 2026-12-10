@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 #if TINYPY_VOICE_RELAY
@@ -19,6 +20,7 @@ import Foundation
 // by the keyboard: switching the key off in the app left it on screen (e2e 47753523376).
 public enum TinyPYVoice {
   public static let stateChanged = Notification.Name("TinyPYVoiceStateChanged")
+  public static let enabledSettingChanged = "app.tinypy.ios.voice-enabled"
 
   private static func file(_ name: String) -> URL {
     appGroupTmp.appendingPathComponent(name)
@@ -41,6 +43,7 @@ public enum TinyPYVoice {
 
   public static func setEnabled(_ enabled: Bool) {
     write(enabled ? "1\n" : "0\n", "voice_enabled.txt")
+    _ = notify_post(enabledSettingChanged)
   }
 
   public static func writeState(_ status: String, message: String? = nil, level: Float = 0) {

@@ -275,9 +275,11 @@ end
 -- 释义为 "-"、"NONE" 或空即隐藏该词释义；空行、# 开头的行和列数不是 3 的行忽略；同一个词后写的行优先。
 -- 显示时与内置释义同样处理：关闭词性时去掉 "n. " 等前缀，过长时按同一规则缩短。
 -- 2.1.4 只在加载词表时读一次。iOS 键盘进程常驻，而 TinyPY App 随时会改这个文件，所以打字时
--- 最多每秒读一次文件，内容变了才重新解析；表只有用户自己写的几行，内存可忽略。
+-- 最多每秒读一次文件，内容变了才重新解析。超出 iOS 上限的旧表保留在手机上，键盘先用内置释义。
 
 local USER_GLOSS_FILE = "user_english_gloss.tsv"
+local USER_GLOSS_MAX_ENTRIES = 5000
+local USER_GLOSS_MAX_BYTES = 256 * 1024
 
 local user = {
     zh = nil,      -- ["词|ping_guo"] 或 ["词|*"] = 释义
@@ -289,7 +291,7 @@ local user = {
 local function parse_user_gloss(text)
     -- exact 存原样的词，lower 存小写别名。2.1.4 把两者放在同一张表里，后写的行会用小写别名覆盖
     -- 另一行原样写的词（先 hello 后 Hello，打 hello 得到 Hello 的释义）；分开存后与行序无关。
-    local zh, en, any = {}, { exact = {}, lower = {} }, false
+    local zh, en, count = {}, { exact = {}, lower = {} }, 0
     for line in text:gmatch("[^\n]+") do
         line = line:gsub("\r$", "")
         if line ~= "" and line:sub(1, 1) ~= "#" then
@@ -297,18 +299,20 @@ local function parse_user_gloss(text)
             if c1 and c2 then
                 c1, c2, c3 = trim(c1), trim(c2), trim(c3 or "")
                 if ascii_lower(c1) == "en" and c2 ~= "" then
+                    if en.exact[c2] == nil then count = count + 1 end
                     en.exact[c2] = c3
                     en.lower[ascii_lower(c2)] = c3
-                    any = true
                 elseif c1 ~= "" and c2 ~= "" then
                     local rk = (c2 == "*") and "*" or (ascii_lower(c2):gsub(WS, "_"))
-                    zh[c1 .. "|" .. rk] = c3
-                    any = true
+                    local key = c1 .. "|" .. rk
+                    if zh[key] == nil then count = count + 1 end
+                    zh[key] = c3
                 end
+                if count > USER_GLOSS_MAX_ENTRIES then return nil, nil end
             end
         end
     end
-    if any then return zh, en end
+    if count > 0 then return zh, en end
     return nil, nil
 end
 
@@ -320,9 +324,10 @@ local function read_user_gloss_file()
             if ok and type(dir) == "string" and dir ~= "" then
                 local fh = io.open((dir .. "/" .. USER_GLOSS_FILE):gsub("/", sep), "rb")
                 if fh then
-                    local text = fh:read("*a")
+                    local text = fh:read(USER_GLOSS_MAX_BYTES + 1) or ""
                     fh:close()
-                    return text or ""
+                    if #text > USER_GLOSS_MAX_BYTES then return false end
+                    return text
                 end
             end
         end

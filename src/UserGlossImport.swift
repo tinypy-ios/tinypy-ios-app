@@ -37,17 +37,21 @@ struct UserGlossImportResult: Equatable {
 }
 
 struct UserGlossTable: Sendable {
-  static let maxEntries = 20_000
-  static let maxBytes = 1024 * 1024
+  // A 17,000-row increase cost 5.4 MiB. Keep a 5,000-row table near 1.6 MiB
+  // on that estimate, and cap the bytes separately for unusually long glosses.
+  static let maxEntries = 5_000
+  static let maxBytes = 256 * 1024
 
   var entries: [UserGlossEntry] = []
   private(set) var skipped = 0
   private(set) var invalidUTF8 = false
+  let sourceByteCount: Int
   private var otherLines: [String] = []
 
   private static let blanks = CharacterSet(charactersIn: " \t\r\n\u{0B}\u{0C}")
 
   init(_ data: Data = Data(), preservingOtherLines: Bool = true) {
+    sourceByteCount = data.count
     let bom: [UInt8] = [0xef, 0xbb, 0xbf]
     var lines = data.starts(with: bom) ? data.dropFirst(bom.count) : data[...]
     var latest: [Data: (line: Int, entry: UserGlossEntry)] = [:]

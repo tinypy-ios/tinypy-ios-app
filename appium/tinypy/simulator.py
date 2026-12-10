@@ -269,6 +269,25 @@ class Simulator:
     extension_id: str
     extension_path: Path
 
+    def app_group(self) -> Path:
+        identifier = read_plist(self.extension_path.parent / "Info.plist")[
+            "TinyPYAppGroupIdentifier"
+        ]
+        root = (
+            Path.home()
+            / "Library/Developer/CoreSimulator/Devices"
+            / self.udid
+            / "data/Containers/Shared/AppGroup"
+        )
+        for metadata in root.glob(
+            "*/.com.apple.mobile_container_manager.metadata.plist"
+        ):
+            if read_plist(metadata).get("MCMMetadataIdentifier") == identifier:
+                return metadata.parent
+        raise FileNotFoundError(
+            f"Simulator App Group container not found for {identifier}"
+        )
+
     def keyboard_pid(self) -> int:
         output = subprocess.check_output(
             ["ps", "axww", "-o", "pid=,command="], text=True

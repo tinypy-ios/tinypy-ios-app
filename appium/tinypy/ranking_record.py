@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from time import sleep
+
+from tinypy.simulator import Simulator
 
 RANKING_INPUTS = (
     "pingguo",
@@ -19,6 +22,11 @@ RANKING_INPUTS = (
 )
 GRAMMAR_LOG_TEXT = "TinyPY shared RIME grammar"
 GRAMMAR_STATUS_LOG_TEXT = "TinyPY grammar status "
+GRAMMAR_LOADING = re.compile(r"\bgram_db\.cc\b.*?loading gram db:\s*(.+)")
+GRAMMAR_SELECTED = re.compile(r"\boctagram\.cc\b.*?use grammar:\s*(\S+)")
+GRAMMAR_FAILED = re.compile(
+    r"\boctagram\.cc\b.*?failed to load grammar database:\s*(\S+)"
+)
 GRAMMAR_PROBES = {
     "woxiangqumaidongxi": {
         "expected": "买",
@@ -119,9 +127,35 @@ def _grammar_status(simulator: object) -> dict[str, object]:
         return {"loaded": False, "evidence": [], "status": {}}
 
 
+def _grammar_from_keyboard_log(log: Path) -> dict[str, object]:
+    evidence: list[str] = []
+    databases: set[str] = set()
+    name = line = None
+    selected = False
+    with log.open(encoding="utf-8", errors="replace") as source:
+        for raw in source:
+            entry = raw.strip()
+            if match := GRAMMAR_SELECTED.search(entry):
+                name, line, selected = match[1], entry, True
+            elif match := GRAMMAR_LOADING.search(entry):
+                database = Path(match[1].strip('"')).stem
+                databases.add(database)
+                if not selected:
+                    name, line = database, entry
+            elif match := GRAMMAR_FAILED.search(entry):
+                databases.discard(match[1])
+            else:
+                continue
+            evidence.append(entry)
+    # Octagram logs the selected name before opening the database. A failed open
+    # has both INFO lines as well, followed by a separate ERROR from Octagram.
+    loaded = selected and name in databases
+    return {"loaded": loaded, "name": name, "line": line, "evidence": evidence}
+
+
 def record_ranking(
     driver: object,
-    simulator: object,
+    simulator: Simulator,
     artifacts: Path,
     type_pinyin: Callable[[str], None],
     clear_composition: Callable[[str, str], None],
@@ -181,12 +215,20 @@ def record_ranking(
                             "clear_error": f"{type(error).__name__}: {error}",
                         }
                     )
+        grammar = {"loaded": False, "name": None, "line": None, "evidence": []}
+        try:
+            grammar = _grammar_from_keyboard_log(simulator.app_group() / "log.txt")
+        except (OSError, ValueError, KeyError) as error:
+            grammar["log_error"] = f"{type(error).__name__}: {error}"
         status = _grammar_status(simulator)
+        evidence = status["evidence"]
         if status["status"]:
-            record["grammar"] = status
+            grammar["status"] = status["status"]
         else:
-            evidence, loaded = _grammar_evidence(simulator)
-            record["grammar"] = {"loaded": loaded, "evidence": evidence}
+            legacy_evidence, _ = _grammar_evidence(simulator)
+            evidence = [*evidence, *legacy_evidence]
+        grammar["evidence"] = [*grammar["evidence"], *evidence]
+        record["grammar"] = grammar
     except Exception as error:  # noqa: BLE001
         errors.append({"fatal": f"{type(error).__name__}: {error}"})
     finally:

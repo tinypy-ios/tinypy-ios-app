@@ -58,12 +58,12 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
         TinyPYVoice.writeState("idle")
         return
       }
+      let url = appGroupTmp.appendingPathComponent("tinypy-voice.wav")
       do {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
         try session.setPreferredSampleRate(16_000)
         try session.setActive(true, options: .notifyOthersOnDeactivation)
-        let url = appGroupTmp.appendingPathComponent("tinypy-voice.wav")
         let settings: [String: Any] = [
           AVFormatIDKey: kAudioFormatLinearPCM,
           AVSampleRateKey: 16_000,
@@ -84,6 +84,7 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
           stop()
         }
       } catch {
+        try? FileManager.default.removeItem(at: url)
         TinyPYVoice.writeState("error", message: "无法打开麦克风")
         presenting = false
       }
@@ -135,6 +136,7 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
         return
       }
       guard flag else {
+        try? FileManager.default.removeItem(at: url)
         TinyPYVoice.writeState("error", message: "没有录到声音")
         self.recorder = nil
         self.presenting = false

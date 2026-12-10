@@ -1,7 +1,7 @@
 import json
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from functools import partial
 from pathlib import Path
@@ -9,6 +9,7 @@ from string import ascii_lowercase
 from xml.etree import ElementTree
 
 import pytest
+from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import TimeoutException, WebDriverException
 
 from tinypy import retries
@@ -149,13 +150,16 @@ class ScreenRun:
             single=single,
         )
 
-    def open_tiny(self) -> None:
+    def close_editor(self) -> None:
         if typing.by_id(self.driver, typing.HOST_FIELD):
             typing.element(self.driver, "Cancel").click()
             self.until(
                 lambda driver: not typing.by_id(driver, typing.HOST_FIELD),
                 "Editor did not close",
             )
+
+    def open_tiny(self) -> None:
+        self.close_editor()
         typing.open_editor(self.driver, self.simulator)
         typing.calibrate_keyboard(self.driver)
         typing.expect_commit(self.driver, "")
@@ -318,6 +322,54 @@ class ScreenRun:
             lambda _: self.main_visible(),
             "Missing visible TinyPY navigation title, or editor is still visible",
         )
+
+    def capture_home_icon(self) -> None:
+        driver = self.driver
+        springboard = "com.apple.springboard"
+        driver.execute_script("mobile: pressButton", {"name": "home"})
+        driver.update_settings({"defaultActiveApplication": springboard})
+        try:
+            self.until(
+                lambda _: (
+                    driver.execute_script("mobile: activeAppInfo").get("bundleId")
+                    == springboard
+                ),
+                "Home button did not show SpringBoard",
+            )
+            icon = 'type == "XCUIElementTypeIcon"'
+            self.until(
+                lambda _: typing.visible(driver, AppiumBy.IOS_PREDICATE, icon),
+                "No app icons appeared on SpringBoard",
+            )
+            predicate = f'{icon} AND (name == "TinyPY" OR label == "TinyPY")'
+            for page in range(6):
+                if typing.by_id(driver, "App Library"):
+                    break
+                if typing.visible(driver, AppiumBy.IOS_PREDICATE, predicate):
+                    self.save_icon("home-screen-light")
+                    return
+                if page < 5:
+                    driver.execute_script("mobile: swipe", {"direction": "left"})
+            raise AssertionError("TinyPY icon was not visible on a Home Screen page")
+        finally:
+            driver.update_settings({"defaultActiveApplication": "auto"})
+
+    def capture_settings_icon(self) -> None:
+        driver = self.driver
+        typing.bring_to_front(driver, typing.SETTINGS)
+        # Keyboard setup previously left Settings several pages deep.
+        for _ in range(6):
+            back = typing.by_id(driver, "BackButton")
+            if not back:
+                break
+            back[0].click()
+        typing.press(lambda: typing.settings_cell(driver, "Apps", swipes=16))
+        typing.settings_cell(driver, "TinyPY", swipes=16)
+        self.save_icon("settings-light")
+
+    def save_icon(self, name: str) -> None:
+        self.save(name)
+        assert (self.destination / f"{name}.png").is_file(), f"Missing {name}.png"
 
     def main_visible(self) -> bool:
         return any(
@@ -666,7 +718,7 @@ class ScreenRun:
             and "apple" in (match.get_attribute("value") or "").casefold()
         )
 
-    def set_gloss(self, enabled: bool) -> None:
+    def set_gloss(self, enabled: bool) -> bool:
         driver = self.driver
         item = "打开英文释义" if enabled else "关闭英文释义"
         other = "关闭英文释义" if enabled else "打开英文释义"
@@ -688,42 +740,61 @@ class ScreenRun:
         )
         if typing.by_id(driver, item):
             self.tap(item)
+            return True
+        return False
 
     def check_gloss_switch(self) -> None:
         driver = self.driver
-        gloss_enabled = False
-        with self.step("tinypy-gloss-switch"):
-            try:
-                self.set_gloss(False)
-                gloss_enabled = False
+        restored = False
+
+        def hidden_gloss(current) -> bool:
+            match = typing.candidate(current, typing.APPLE)
+            return (
+                match is not None and not (match.get_attribute("value") or "").strip()
+            )
+
+        try:
+            with self.step("tinypy-gloss-off"):
+                assert self.set_gloss(False), "英文释义在重启测试前已经关闭"
                 self.type_pinyin(PINYIN)
-
-                def hidden_gloss(current) -> bool:
-                    match = typing.candidate(current, typing.APPLE)
-                    return (
-                        match is not None
-                        and "n. apple"
-                        not in (match.get_attribute("value") or "").casefold()
-                    )
-
-                self.until(
-                    hidden_gloss, "关闭英文释义后 苹果仍显示 n. apple", seconds=60
+                self.until(hidden_gloss, "关闭英文释义后 苹果仍显示释义", seconds=60)
+            typing.clear_composition(driver, "")
+            with self.step("tinypy-gloss-off-after-restart"):
+                self.close_editor()
+                killed = typing.kill_keyboard(self.simulator)
+                restart = self.destination / "tinypy-gloss-restart.json"
+                restart.write_text(
+                    json.dumps({"killed_pid": killed, "new_pid": None}, indent=2)
+                    + "\n",
+                    encoding="utf-8",
                 )
-                typing.clear_composition(driver, "")
-                self.set_gloss(True)
-                gloss_enabled = True
+                self.open_tiny()
+                new = typing.wait_for_keyboard_pid(
+                    driver, self.simulator, previous=killed
+                )
+                restart.write_text(
+                    json.dumps({"killed_pid": killed, "new_pid": new}, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                self.type_pinyin(PINYIN)
+                self.until(hidden_gloss, "键盘重启后 苹果又显示释义", seconds=60)
+            typing.clear_composition(driver, "")
+            with self.step("tinypy-gloss-switch"):
+                assert self.set_gloss(True), "重启测试后找不到打开英文释义的菜单项"
                 self.type_pinyin(PINYIN)
                 self.until(
                     lambda current: self.gloss_visible(),
                     "打开英文释义后 苹果没有恢复英文释义",
                     seconds=60,
                 )
-            finally:
+                restored = True
+        finally:
+            with suppress(*STEP_ERRORS):
+                typing.clear_composition(driver, "")
+            if not restored:
                 with suppress(*STEP_ERRORS):
-                    typing.clear_composition(driver, "")
-                if not gloss_enabled:
-                    with suppress(*STEP_ERRORS):
-                        self.set_gloss(True)
+                    self.open_tiny()
+                    self.set_gloss(True)
 
     def check_delete(self) -> None:
         driver = self.driver
@@ -927,6 +998,8 @@ class ScreenRun:
 def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -> None:
     simulator, driver = session
     run = ScreenRun(simulator, driver, artifacts)
+    set_appearance(simulator.udid, "light")
+    run.destination = artifacts / DEVICE_NAME / "light"
     with run.step("steps/tinypy-enabled"):
         typing.enable_keyboard(driver)
     failures = []
@@ -939,10 +1012,35 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
             return False
         return True
 
+    def capture_icon(name: str, capture: Callable[[], None]) -> None:
+        try:
+            capture()
+        except STEP_ERRORS:
+            with suppress(*STEP_ERRORS):
+                run.save(f"{name}-failed")
+            raise
+
+    def voice_switch() -> None:
+        with run.step("steps/tinypy-voice-switch"):
+            run.voice_switch()
+
+    def restore_voice() -> None:
+        run.home()
+        if (
+            typing.element(driver, "TinyPYHome-VoiceToggle").get_attribute("enabled")
+            == "true"
+        ):
+            run.set_switch("TinyPYHome-VoiceToggle", True)
+
     apple_enabled = False
     with suppress(*STEP_ERRORS):
         run.add_apple()
         apple_enabled = True
+
+    run.destination = artifacts / DEVICE_NAME / "icon"
+    attempt(partial(capture_icon, "home-screen-light", run.capture_home_icon))
+    attempt(partial(capture_icon, "settings-light", run.capture_settings_icon))
+
     ready = False
     for appearance in ("light", "dark"):
         run.destination = artifacts / DEVICE_NAME / appearance
@@ -962,15 +1060,7 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
             attempt(partial(run.capture_landscape, apple=apple_enabled))
             # Separate so the dark pass starts in portrait even after a landscape failure.
             attempt(run.restore_portrait)
-    try:
-        run.destination = artifacts / DEVICE_NAME / "light"
-        with run.step("steps/tinypy-voice-switch"):
-            run.voice_switch()
-    finally:
-        run.home()
-        if (
-            typing.element(driver, "TinyPYHome-VoiceToggle").get_attribute("enabled")
-            == "true"
-        ):
-            run.set_switch("TinyPYHome-VoiceToggle", True)
+        else:
+            attempt(voice_switch)
+            attempt(restore_voice)
     assert not failures, "Screen scenario failures:\n" + "\n".join(failures)

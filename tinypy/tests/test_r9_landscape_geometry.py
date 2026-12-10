@@ -165,7 +165,7 @@ def test_what_sits_in_the_landscape_height_fits(metrics: dict[str, float]) -> No
     assert "let stripHeight = hasAuxPreedit ? barHeight - preeditHeight : barHeight" in bar
     assert "height: keyboardHeight, first: widths.count" in bar
     assert "keyHeight: keyboardHeight / 4" in bar
-    assert "rowPitch: 44, rowCount: rows" in bar
+    assert "rowPitch: expandedRowHeight, rowCount: rows" in bar
     for preedit in (0, 11, metrics["bar"] * 0.32):
         assert preedit + (metrics["bar"] - preedit) + keyboard == pytest.approx(total)
     assert metrics["bar"] + 4 * (keyboard / 4) == total

@@ -9,7 +9,7 @@ index d8fd713..fd12c94 100644
  project(fcitx5-rime VERSION 5.1.17)
  
 diff --git a/src/rimecandidate.cpp b/src/rimecandidate.cpp
-index e339241..555699f 100644
+index e339241..01afa9a 100644
 --- a/src/rimecandidate.cpp
 +++ b/src/rimecandidate.cpp
 @@ -8,6 +8,7 @@
@@ -27,7 +27,7 @@ index e339241..555699f 100644
 +#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
 +namespace {
 +
-+constexpr int tinyPyDeleteActionId = 1;
++constexpr char tinyPyDeleteResult[] = "_tinypy_delete_result";
 +
 +bool supportsTinyPyDelete(RimeEngine *engine, RimeState *state) {
 +    auto *api = engine->api();
@@ -104,7 +104,7 @@ index e339241..555699f 100644
  RimeCandidateWord::RimeCandidateWord(RimeEngine *engine,
                                       const RimeCandidate &candidate, int idx)
      : engine_(engine), idx_(idx) {
-@@ -135,15 +213,32 @@ const CandidateWord &RimeCandidateList::candidateFromAll(int idx) const {
+@@ -135,22 +213,78 @@ const CandidateWord &RimeCandidateList::candidateFromAll(int idx) const {
  
  int RimeCandidateList::totalSize() const { return -1; }
  
@@ -140,38 +140,72 @@ index e339241..555699f 100644
      action.setId(0);
      action.setText(_("Forget word"));
      actions.push_back(std::move(action));
-@@ -151,6 +246,31 @@ RimeCandidateList::candidateActions(const CandidateWord & /*candidate*/) const {
+     return actions;
  }
  
++#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
++bool RimeCandidateList::deleteTinyPYWord(const CandidateWord &candidate) {
++    auto *state = engine_->state(ic_);
++    if (!supportsTinyPyDelete(engine_, state) ||
++        !canDeleteTinyPyWord(candidate)) {
++        return false;
++    }
++    auto *api = engine_->api();
++    const auto session = state->session(false);
++    for (size_t index = 0; index < globalCandidateWords_.size(); ++index) {
++        if (globalCandidateWords_[index].get() != &candidate) {
++            continue;
++        }
++        if (!highlightTinyPyWord(api, session, index, candidate)) {
++            state->updateUI(ic_);
++            return false;
++        }
++        api->set_property(session, tinyPyDeleteResult, "pending");
++        KeyEvent event(ic_, Key(FcitxKey_Delete,
++                                KeyStates{KeyState::Ctrl, KeyState::Shift}));
++        state->keyEvent(event);
++        char result[16]{};
++        const bool applied =
++            api->get_property(session, tinyPyDeleteResult, result,
++                              sizeof(result)) &&
++            std::strcmp(result, "applied") == 0;
++        api->set_property(session, tinyPyDeleteResult, "");
++        return applied;
++    }
++    return false;
++}
++#endif
++
  void RimeCandidateList::triggerAction(const CandidateWord &candidate, int id) {
 +#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
 +    if (id == tinyPyDeleteActionId) {
-+        auto *state = engine_->state(ic_);
-+        if (!supportsTinyPyDelete(engine_, state) ||
-+            !canDeleteTinyPyWord(candidate)) {
-+            return;
-+        }
-+        auto *api = engine_->api();
-+        const auto session = state->session(false);
-+        for (size_t index = 0; index < globalCandidateWords_.size(); ++index) {
-+            if (globalCandidateWords_[index].get() == &candidate) {
-+                if (highlightTinyPyWord(api, session, index, candidate)) {
-+                    KeyEvent event(
-+                        ic_, Key(FcitxKey_Delete,
-+                                 KeyStates{KeyState::Ctrl, KeyState::Shift}));
-+                    state->keyEvent(event);
-+                } else {
-+                    state->updateUI(ic_);
-+                }
-+                return;
-+            }
-+        }
++        deleteTinyPYWord(candidate);
 +        return;
 +    }
 +#endif
      if (id != 0) {
          return;
      }
+diff --git a/src/rimecandidate.h b/src/rimecandidate.h
+index f3bc112..56fff80 100644
+--- a/src/rimecandidate.h
++++ b/src/rimecandidate.h
+@@ -9,2 +9,3 @@
+ #include "rimeengine.h"
++#include "../../tinypy-delete-candidate.h"
+ #include "rimestate.h"
+@@ -50,3 +51,4 @@ class RimeCandidateList final : public CandidateList,
+     ,
+-                                public BulkCursorCandidateList
++                                public BulkCursorCandidateList,
++                                public TinyPYDeleteCandidateList
+ #endif
+@@ -100,2 +102,5 @@ public:
+     candidateActions(const CandidateWord &candidate) const override;
++#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
++    bool deleteTinyPYWord(const CandidateWord &candidate) override;
++#endif
+     void triggerAction(const CandidateWord &candidate, int id) override;
 diff --git a/src/rimeengine.cpp b/src/rimeengine.cpp
 index c762aa1..c7c4471 100644
 --- a/src/rimeengine.cpp

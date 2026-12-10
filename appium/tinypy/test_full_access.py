@@ -565,6 +565,10 @@ def home_screen(driver: WebDriver, simulator: Simulator) -> None:
 
 
 def open_user_gloss(driver: WebDriver) -> None:
+    if typing.FRAME_VISIBILITY:
+        typing.element(driver, USER_GLOSS_ID).click()
+        typing.element(driver, GLOSS_ADD_ID)
+        return
     for _ in range(5):
         links = typing.by_id(driver, USER_GLOSS_ID)
         if links:
@@ -638,7 +642,7 @@ def delete_user_gloss(driver: WebDriver, simulator: Simulator, folder: Path) -> 
     return {"word": typing.APPLE, "deleted": True}
 
 
-def import_inbox_glosses(driver: WebDriver, simulator: Simulator, folder: Path) -> dict:
+def gloss_inbox(simulator: Simulator) -> Path:
     # simctl resolves the app's data container directly. The migration helper has to
     # scan metadata for the App Group and extension, which simctl cannot resolve.
     app_data = Path(
@@ -646,8 +650,12 @@ def import_inbox_glosses(driver: WebDriver, simulator: Simulator, folder: Path) 
     )
     documents = app_data / "Documents"
     documents.mkdir(exist_ok=True)
-    inbox = documents / "user_english_gloss.tsv"
-    archive = documents / "user_english_gloss.imported.tsv"
+    return documents / "user_english_gloss.tsv"
+
+
+def import_inbox_glosses(driver: WebDriver, simulator: Simulator, folder: Path) -> dict:
+    inbox = gloss_inbox(simulator)
+    archive = inbox.with_suffix(".imported.tsv")
     lines = [
         f"{word}\t{reading}\t{gloss}" if reading else f"en\t{word}\t{gloss}"
         for word, reading, gloss in IMPORT_GLOSSES

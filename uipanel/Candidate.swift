@@ -4,14 +4,15 @@ import SwiftUtil
 import UIKit
 import UIPanel
 
-public func reportCandidateAction(_ noticeGeneration: UInt64, _ result: String, _ reason: String) {
-  if result == "failed" {
-    logLatency("candidate_action", fields: "result=failed reason=\(reason)")
-    DispatchQueue.main.async {
-      vm.showCandidateActionFailure(for: noticeGeneration)
-    }
-  } else {
-    logLatency("candidate_action", fields: "result=\(result)")
+public func reportCandidateAction(
+  _ noticeGeneration: UInt64, _ result: String, _ reason: String, _ deleteWord: String
+) {
+  let failed = result == "failed"
+  let fields = failed ? "result=failed reason=\(reason)" : "result=\(result)"
+  logLatency("candidate_action", fields: fields)
+  guard !deleteWord.isEmpty else { return }
+  DispatchQueue.main.async {
+    vm.showCandidateActionNotice(failed ? .failed : .deleted(deleteWord), for: noticeGeneration)
   }
 }
 
@@ -156,6 +157,7 @@ struct CandidateView: View {
         }
       }
       .lineLimit(1)
+      .padding(.bottom, 4)
       .padding(.leading, 12)
       .frame(width: cellWidth, height: height, alignment: .leading)
     } else if comment.isEmpty {
@@ -215,7 +217,7 @@ struct CandidateView: View {
                 let noticeGeneration = vm.beginCandidateAction()
                 activateCandidateAction(
                   inputContext, revision, Int32(index), action.id, candidate.text,
-                  candidate.text.utf8.count, noticeGeneration)
+                  candidate.text.utf8.count, deletesWord, noticeGeneration)
               })
           }
         })
