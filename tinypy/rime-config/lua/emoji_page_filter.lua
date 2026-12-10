@@ -35,6 +35,8 @@ local function is_emoji(text)
             or (codepoint >= 0x2600 and codepoint <= 0x27BF)
             or (codepoint >= 0x2300 and codepoint <= 0x23FF)
             or (codepoint >= 0x2B00 and codepoint <= 0x2BFF)
+            or codepoint == 0xFE0F -- Emoji presentation, including Ⓜ️ outside those ranges.
+            or codepoint == 0x20E3 -- Keycap sequence without a presentation selector.
         ) then return true end
     end
     return false
