@@ -677,7 +677,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       traits = cachedInputTraits(for: documentIdentifier)
     }
 
-    let newDocument = traitsDocumentIdentifier != nil
+    let newDocument =
+      traitsDocumentIdentifier != nil
       && traitsDocumentIdentifier != documentIdentifier
     traitsDocumentIdentifier = documentIdentifier
     lastDocumentIdentifier = documentIdentifier.isEmpty ? nil : documentIdentifier
