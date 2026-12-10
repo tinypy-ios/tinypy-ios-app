@@ -355,6 +355,15 @@ class ScreenRun:
             driver.update_settings({"defaultActiveApplication": "auto"})
 
     def capture_settings_icon(self) -> None:
+        # Evidence only: a Settings layout change must not fail the screen scenario.
+        try:
+            self.capture_settings_icon_once()
+        except Exception as error:  # noqa: BLE001
+            (self.destination / "icon-settings-error.txt").write_text(
+                f"{type(error).__name__}: {error}"[:2000] + "\n", encoding="utf-8"
+            )
+
+    def capture_settings_icon_once(self) -> None:
         driver = self.driver
         typing.bring_to_front(driver, typing.SETTINGS)
         # Keyboard setup previously left Settings several pages deep.
@@ -665,7 +674,8 @@ class ScreenRun:
                 driver, f"{typing.CANDIDATE_PREFIX}{first_overflow}"
             )
             assert overflow.rect["y"] >= first.rect["y"] + first.rect["height"] - 1
-            assert abs(overflow.rect["height"] - 44) <= 1, overflow.rect
+            # Expanded rows are 50 pt since round 12 (room for the gloss line).
+        assert abs(overflow.rect["height"] - 50) <= 1, overflow.rect
         with self.step("tinypy-delete-menu"):
             source = self.source()
             expand = next(
@@ -740,6 +750,19 @@ class ScreenRun:
         )
         if typing.by_id(driver, item):
             self.tap(item)
+            # Typing while the menu was still closing committed the first syllable
+            # (品 for "pin") in 3801 and in this build's first run; a person reads the
+            # strip before typing again, so wait for the menu to go and the strip to settle.
+            with suppress(TimeoutException):
+                self.until(
+                    lambda current: (
+                        not typing.by_id(current, item)
+                        and not typing.by_id(current, other)
+                    ),
+                    "The English gloss menu stayed open",
+                    seconds=5,
+                )
+            time.sleep(1.0)
             return True
         return False
 
