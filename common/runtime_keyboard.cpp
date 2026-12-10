@@ -135,6 +135,13 @@ std::string filterClipboardEntry(const char *text) {
     });
 }
 
+const char *filterClipboardEntryCString(const char *text) {
+    // Swift copies the result at once; the next call on this thread reuses it.
+    thread_local std::string filtered;
+    filtered = filterClipboardEntry(text);
+    return filtered.c_str();
+}
+
 void reload() {
     dispatcher->schedule([] {
         instance->reloadConfig();

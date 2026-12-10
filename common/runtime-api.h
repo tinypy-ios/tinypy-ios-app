@@ -27,6 +27,8 @@ bool isClipboardMaskSensitiveEnabled();
 bool isClipboardSuggestionEnabled();
 int getClipboardSuggestionTimeout();
 std::string filterClipboardEntry(const char *text);
+// The same as a C string, valid until the next call on this thread.
+const char *filterClipboardEntryCString(const char *text);
 void reload();
 void toggle();
 

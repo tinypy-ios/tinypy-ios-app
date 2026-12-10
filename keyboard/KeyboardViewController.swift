@@ -1,4 +1,3 @@
-import CxxStdlib
 import Darwin
 import Fcitx
 import FcitxProtocol
@@ -1380,7 +1379,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       // works, which is misleading.
       UIPasteboard.general.string = text
     }
-    let filteredText = String(filterClipboardEntry(text))
+    let filteredText = String(cString: filterClipboardEntryCString(text))
     KeyboardViewController.clipboardText = filteredText
     vm.addClipboardEntry(filteredText)
   }
@@ -1413,7 +1412,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     guard let text = pasteboard.string else { return }
     let sensitive = pasteboard.types.contains(concealedPasteboardType)
 
-    let filteredText = String(filterClipboardEntry(text))
+    let filteredText = String(cString: filterClipboardEntryCString(text))
     KeyboardViewController.clipboardText = filteredText
     vm.addClipboardEntry(filteredText, sensitive: sensitive)
   }
