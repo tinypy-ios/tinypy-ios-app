@@ -160,7 +160,7 @@ public class ViewModel: ObservableObject {
   // Set by the controller at each appearance. Reading the weak client inside a view body
   // trapped when SwiftUI updated the keyboard while no controller was attached (e2e 47713699001).
   @Published private(set) var voiceKeyShown = false
-  private var voiceSettingToken: Int32?
+  private var voiceSettingToken: NSObjectProtocol?
   // iOS reports whether it draws its own keyboard-switch globe below the keys. Where it does
   // not (iPad-style screens such as the unfolded iPhone Duo), the keyboard must draw one.
   @Published private(set) var nextKeyboardKeyShown = false
@@ -177,9 +177,10 @@ public class ViewModel: ObservableObject {
 
   func observeVoiceSetting() {
     guard voiceSettingToken == nil else { return }
-    var token: Int32 = 0
-    let status = notify_register_dispatch(TinyPYVoice.enabledSettingChanged, &token, .main) {
-      [weak self] _ in
+    _ = TinyPYVoice.forwardEnabledSettingChanges
+    voiceSettingToken = NotificationCenter.default.addObserver(
+      forName: TinyPYVoice.enabledSettingChangedHere, object: nil, queue: .main
+    ) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self, self.voiceSettingToken != nil, let client else { return }
         let wasShown = self.voiceKeyShown
@@ -189,14 +190,13 @@ public class ViewModel: ObservableObject {
         }
       }
     }
-    if status == 0 { voiceSettingToken = token }
     if let client { refreshVoiceKey(fullAccess: client.hasKeyboardFullAccess()) }
   }
 
   func stopObservingVoiceSetting() {
     guard let token = voiceSettingToken else { return }
     voiceSettingToken = nil
-    _ = notify_cancel(token)
+    NotificationCenter.default.removeObserver(token)
   }
 
   public func refreshVoiceKey(fullAccess: Bool) {

@@ -1,4 +1,4 @@
-import Darwin
+import CoreFoundation
 import Foundation
 
 #if TINYPY_VOICE_RELAY
@@ -21,6 +21,27 @@ import Foundation
 public enum TinyPYVoice {
   public static let stateChanged = Notification.Name("TinyPYVoiceStateChanged")
   public static let enabledSettingChanged = "app.tinypy.ios.voice-enabled"
+  /// Posted in this process when the app changes the voice switch (a Darwin notification from
+  /// the app is forwarded here once `forwardEnabledSettingChanges` has been touched).
+  public static let enabledSettingChangedHere = Notification.Name("TinyPYVoiceEnabledChanged")
+
+  private final class DarwinObserver: Sendable {}
+  private static let darwinObserver = DarwinObserver()
+
+  /// Starts forwarding the app's Darwin notification to `enabledSettingChangedHere`; touching it
+  /// more than once does nothing (a static let runs its initializer once).
+  public static let forwardEnabledSettingChanges: Void = {
+    CFNotificationCenterAddObserver(
+      CFNotificationCenterGetDarwinNotifyCenter(),
+      Unmanaged.passUnretained(darwinObserver).toOpaque(),
+      { _, _, _, _, _ in
+        NotificationCenter.default.post(name: TinyPYVoice.enabledSettingChangedHere, object: nil)
+      },
+      enabledSettingChanged as CFString,
+      nil,
+      .deliverImmediately
+    )
+  }()
 
   private static func file(_ name: String) -> URL {
     appGroupTmp.appendingPathComponent(name)
@@ -43,7 +64,13 @@ public enum TinyPYVoice {
 
   public static func setEnabled(_ enabled: Bool) {
     write(enabled ? "1\n" : "0\n", "voice_enabled.txt")
-    _ = notify_post(enabledSettingChanged)
+    CFNotificationCenterPostNotification(
+      CFNotificationCenterGetDarwinNotifyCenter(),
+      CFNotificationName(enabledSettingChanged as CFString),
+      nil,
+      nil,
+      true
+    )
   }
 
   public static func writeState(_ status: String, message: String? = nil, level: Float = 0) {
