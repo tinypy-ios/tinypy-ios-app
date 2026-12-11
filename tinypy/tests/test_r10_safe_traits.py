@@ -184,7 +184,7 @@ def test_view_will_appear_does_not_read_the_traits() -> None:
     for name in ("readInputTraits", "refreshInputTraits", "TinyPYSafeInputTraits"):
         assert name not in code, name
     assert not re.search(r"textDocumentProxy\.(returnKeyType|keyboardType)", code)
-    assert code.index("applyCachedInputTraits()") < after_super
+    assert code.index("applyNeutralInputTraits()") < after_super
     assert "vm.clearInputPanel()" in code
     assert "startDocumentPolling()" not in code
     assert "answerFullAccessProbe(" not in code
@@ -199,7 +199,7 @@ def test_the_rest_of_view_will_appear_keeps_its_order() -> None:
     steps = [
         "acceptsFcitxCommands = false",
         "SwiftFrontend.setClient(self)",
-        "applyCachedInputTraits()",
+        "applyNeutralInputTraits()",
         "vm.clearInputPanel()",
         "installHostingController()",
         "noteStorageModeChange()",
@@ -245,11 +245,9 @@ def test_the_traits_are_read_again_once_shown_and_after_a_failure() -> None:
     )
     changed = swift_function(source, "  override func textDidChange(")
     assert "guard hasAppearedForCurrentAppearance else {" in changed
-    retry = (
-        "if acceptsFcitxCommands, inputTraitsReadFailed {\n"
-        "      refreshInputTraits(for: currentDocumentIdentifier())"
-    )
-    assert retry in changed and changed.count("refreshInputTraits(") == 1
+    assert "updateInputDocument(currentDocumentIdentifier())" in changed
+    retry = swift_function(source, "  private func updateInputDocument(")
+    assert retry.index("inputTraitsReadFailed") < retry.index("refreshInputTraits(for:")
     # A new appearance logs its own failure.
     disappear = swift_function(source, "  override func viewWillDisappear(")
     assert "inputTraitsReadFailed = false" in disappear
@@ -261,7 +259,7 @@ def test_first_frame_events_wait_for_view_did_appear_and_replay() -> None:
     key = swift_function(source, "  public func keyPressed(")
     forward = swift_function(source, "  public func forwardKey(")
 
-    assert "private struct QueuedInputEvent" in source
+    assert "private enum QueuedInputEvent" in source
     assert "queuedInputEvents = [QueuedInputEvent]()" in source
     assert "enqueueInputEvent(.keyPressed(key, code, modifiers))" in key
     assert "enqueueInputEvent(.forwardKey(key, code))" in forward
@@ -293,8 +291,8 @@ def test_a_failed_read_keeps_what_is_known() -> None:
     refresh = swift_function(source, "  private func refreshInputTraits(")
     assert (
         refresh.index("if let read = readInputTraits()")
-        < refresh.index("cacheInputTraits(snapshot, for: documentIdentifier)")
-        < refresh.index("traits = cachedInputTraits(for: documentIdentifier)")
+        < refresh.index("traits = sameDocument ? verifiedInputTraits : nil")
+        < refresh.index("verifiedInputTraits = traits")
         < refresh.index("vm.setReturnKeyType(traits.returnKeyType)")
     )
     # Preserve a user-selected layer when the verified layout has the same base mode.

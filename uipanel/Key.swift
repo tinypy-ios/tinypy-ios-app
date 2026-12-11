@@ -157,6 +157,38 @@ struct KeyView: View {
   }
 }
 
+// Lay out the accessibility element over the keycap using the same margins as KeyModifier.
+private struct KeycapAccessibility: View {
+  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
+  let x: CGFloat
+  let y: CGFloat
+  let width: CGFloat
+  let height: CGFloat
+  var hMargin: CGFloat? = nil
+  var vMargin: CGFloat? = nil
+  let identifier: String
+  let label: String
+  var value = ""
+  let activate: @MainActor () -> Void
+
+  var body: some View {
+    let horizontalGap = hMargin ?? (modernPhoneKeycaps ? modernPhoneKeyColumnGap : columnGap)
+    let verticalGap = vMargin ?? (modernPhoneKeycaps ? modernPhoneKeyRowGap : rowGap)
+    Color.clear
+      .frame(width: max(0, width - horizontalGap), height: max(0, height - verticalGap))
+      .contentShape(Rectangle())
+      .accessibilityElement(children: .ignore)
+      .accessibilityIdentifier(identifier)
+      .accessibilityLabel(Text(verbatim: label))
+      .accessibilityValue(Text(verbatim: value))
+      .accessibilityAddTraits(.isKeyboardKey)
+      .accessibilityRespondsToUserInteraction(true)
+      .accessibilityAction { activate() }
+      .allowsHitTesting(false)
+      .position(x: x + width / 2, y: y + height / 2)
+  }
+}
+
 struct SpaceView: View {
   @Environment(\.colorScheme) var colorScheme
   let x: CGFloat
@@ -181,18 +213,11 @@ struct SpaceView: View {
     }
     .lineLimit(1)
     .minimumScaleFactor(0.5)
-    // Fade the text colour, not the view: a view at opacity 0 drops out of the accessibility
-    // tree and takes the space key's identifier with it.
     .foregroundStyle(
       modernSpaceLegendColor(colorScheme).opacity(viewModel.hasPreedit ? 0 : labelOpacity)
     )
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     .allowsHitTesting(false)
-    // One element the size of the key: while composing, the faded legend alone collapsed
-    // to a 0x0 node, so VoiceOver and tests lost the space key.
-    .accessibilityElement(children: .ignore)
-    .accessibilityIdentifier("TinyPYKey-Space")
-    .accessibilityLabel(Text(verbatim: label.isEmpty ? "空格" : "空格 \(label)"))
     .keyProperties(
       x: x, y: y, width: width, height: height,
       background: getKeyBackground(colorScheme),
@@ -200,16 +225,7 @@ struct SpaceView: View {
       foreground: getNormalForeground(colorScheme),
       shadow: getShadow(colorScheme),
       action: GestureAction(
-        onTap: {
-          logKeyTouch()
-          if forward {
-            client.resetInput()
-            client.forwardKey(" ", "")
-          } else {
-            client.keyPressed(" ", "")
-          }
-          vm.resetLayerIfNotLocked()
-        },
+        onTap: { activate() },
         onSlide: { step in
           if step > 0 {
             for _ in 0..<step {
@@ -223,12 +239,30 @@ struct SpaceView: View {
         }
       )
     )
+    .accessibilityHidden(true)
+    .overlay {
+      KeycapAccessibility(
+        x: x, y: y, width: width, height: height,
+        identifier: "TinyPYKey-Space", label: "空格", value: label, activate: activate
+      )
+    }
     .onAppear {
       labelOpacity = 1
       withAnimation(.easeIn(duration: 0.5).delay(2.5)) {
         labelOpacity = 0.55
       }
     }
+  }
+
+  private func activate() {
+    logKeyTouch()
+    if forward {
+      client.resetInput()
+      client.forwardKey(" ", "")
+    } else {
+      client.keyPressed(" ", "")
+    }
+    vm.resetLayerIfNotLocked()
   }
 }
 
@@ -271,8 +305,6 @@ struct BackspaceView: View {
       .resizable()
       .aspectRatio(contentMode: .fit)
       .frame(height: height * iconScale)
-      .accessibilityLabel(Text("退格"))
-      .accessibilityIdentifier("TinyPYKey-Backspace")
       .keyProperties(
         x: x, y: y, width: width, height: height,
         hMargin: hMargin, vMargin: vMargin, radius: radius,
@@ -281,11 +313,7 @@ struct BackspaceView: View {
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
-          onTap: {
-            logKeyTouch()
-            client.keyPressed("", "Backspace")
-            vm.resetLayerIfNotLocked()
-          },
+          onTap: { activate() },
           onLongPress: { _ in
             startDelete()
           },
@@ -304,9 +332,22 @@ struct BackspaceView: View {
           .aspectRatio(contentMode: .fit)
           .frame(height: height * iconScale)
       )
+      .accessibilityHidden(true)
+      .overlay {
+        KeycapAccessibility(
+          x: x, y: y, width: width, height: height, hMargin: hMargin, vMargin: vMargin,
+          identifier: "TinyPYKey-Backspace", label: "删除", activate: activate
+        )
+      }
       .onDisappear {
         stopDelete()
       }
+  }
+
+  private func activate() {
+    logKeyTouch()
+    client.keyPressed("", "Backspace")
+    vm.resetLayerIfNotLocked()
   }
 }
 
@@ -318,10 +359,34 @@ public weak var inputModeSwitchController: UIInputViewController?
 /// A transparent button wired to iOS's own keyboard switching: a tap moves to the next
 /// keyboard and a hold lists them all, the same as the system globe below Apple's keyboard.
 private struct InputModeSwitchButton: UIViewRepresentable {
-  func makeUIView(context: Context) -> UIButton {
-    let button = UIButton(type: .custom)
-    button.accessibilityLabel = "Next keyboard"
+  let horizontalGap: CGFloat
+  let verticalGap: CGFloat
+
+  final class SwitchControl: UIButton {
+    var horizontalGap: CGFloat = 0
+    var verticalGap: CGFloat = 0
+
+    override var accessibilityFrame: CGRect {
+      get {
+        let keycap = bounds.insetBy(dx: horizontalGap / 2, dy: verticalGap / 2)
+        return UIAccessibility.convertToScreenCoordinates(keycap, in: self)
+      }
+      set { super.accessibilityFrame = newValue }
+    }
+
+    override func accessibilityActivate() -> Bool {
+      guard let controller = inputModeSwitchController else { return false }
+      controller.advanceToNextInputMode()
+      return true
+    }
+  }
+
+  func makeUIView(context: Context) -> SwitchControl {
+    let button = SwitchControl(type: .custom)
+    button.isAccessibilityElement = true
+    button.accessibilityLabel = "下一个输入法"
     button.accessibilityIdentifier = "TinyPYNextKeyboard"
+    button.accessibilityTraits.insert(.keyboardKey)
     if let controller = inputModeSwitchController {
       button.addTarget(
         controller, action: #selector(UIInputViewController.handleInputModeList(from:with:)),
@@ -330,13 +395,17 @@ private struct InputModeSwitchButton: UIViewRepresentable {
     return button
   }
 
-  func updateUIView(_ button: UIButton, context: Context) {}
+  func updateUIView(_ button: SwitchControl, context: Context) {
+    button.horizontalGap = horizontalGap
+    button.verticalGap = verticalGap
+  }
 }
 
 /// The keyboard-switch key iOS asks for when it draws no globe of its own
 /// (`needsInputModeSwitchKey`).
 struct NextKeyboardView: View {
   @Environment(\.colorScheme) var colorScheme
+  @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
 
   let x: CGFloat
   let y: CGFloat
@@ -355,8 +424,13 @@ struct NextKeyboardView: View {
           pressedBackground: getKeyBackground(colorScheme, isPressed: true),
           foreground: getNormalForeground(colorScheme),
           shadow: getShadow(colorScheme),
-          action: GestureAction())
-      InputModeSwitchButton()
+          action: GestureAction()
+        )
+        .accessibilityHidden(true)
+      InputModeSwitchButton(
+        horizontalGap: modernPhoneKeycaps ? modernPhoneKeyColumnGap : columnGap,
+        verticalGap: modernPhoneKeycaps ? modernPhoneKeyRowGap : rowGap
+      )
         .frame(width: width, height: height)
         .position(x: x + width / 2, y: y + height / 2)
     }
@@ -384,11 +458,7 @@ struct GlobeView: View {
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
-          onTap: {
-            logKeyTouch()
-            vm.resetLayerIfNotLocked()
-            client.globe()
-          },
+          onTap: { activate() },
           onLongPress: { _ in
             let items = vm.inputMethods.map { inputMethod in
               MenuItem(
@@ -406,6 +476,19 @@ struct GlobeView: View {
           }
         )
       )
+      .accessibilityHidden(true)
+      .overlay {
+        KeycapAccessibility(
+          x: x, y: y, width: width, height: height,
+          identifier: "TinyPYKey-Globe", label: "下一个输入法", activate: activate
+        )
+      }
+  }
+
+  private func activate() {
+    logKeyTouch()
+    vm.resetLayerIfNotLocked()
+    client.globe()
   }
 }
 
@@ -433,12 +516,10 @@ struct EnterView: View {
           .resizable()
           .aspectRatio(contentMode: .fit)
           .frame(height: modernPhoneKeycaps ? 17 : height * iconScale)
-          .accessibilityLabel(Text(verbatim: returnLabel))
       } else {
         Text(label).font(.system(size: labelFontSize(label)))
       }
     }
-    .accessibilityIdentifier("TinyPYKey-Return")
     .keyProperties(
       x: x, y: y, width: width, height: height,
       background: !cr && !disable && highlight
@@ -450,14 +531,7 @@ struct EnterView: View {
         : (!cr && highlight ? highlightForeground : getNormalForeground(colorScheme)),
       shadow: getShadow(colorScheme),
       action: GestureAction(
-        onTap: {
-          logKeyTouch()
-          // When !cr && disable, still allow key press, because text empty detection is not
-          // reliable. For example, WeChat can have an empty first line with text below it,
-          // it says text is empty but should be sendable.
-          client.keyPressed("\r", "Enter")
-          vm.resetLayerIfNotLocked()
-        },
+        onTap: { activate() },
         // WeChat has send type (\n) but supports newline, so provide a way to input \r.
         onLongPress: hasReturnLongPress
           ? { _ in
@@ -473,6 +547,20 @@ struct EnterView: View {
       bubbleBackground: hasReturnLongPress ? getKeyBackground(colorScheme) : nil,
       bubbleFontSize: hasReturnLongPress ? returnFontSize : nil
     )
+    .accessibilityHidden(true)
+    .overlay {
+      KeycapAccessibility(
+        x: x, y: y, width: width, height: height, identifier: "TinyPYKey-Return",
+        label: cr || label.isEmpty ? returnLabel : label, activate: activate
+      )
+    }
+  }
+
+  private func activate() {
+    logKeyTouch()
+    // WeChat can have an empty first line with sendable text below the caret.
+    client.keyPressed("\r", "Enter")
+    vm.resetLayerIfNotLocked()
   }
 
   private func labelFontSize(_ text: String) -> CGFloat {
