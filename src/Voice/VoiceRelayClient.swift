@@ -115,7 +115,9 @@ private enum VoiceRelayStore: Sendable {
 
   private static func fallbackDirectory() throws -> URL {
     guard appGroupAvailable else { throw VoiceRelayError.unavailable }
-    var directory = appGroup.appendingPathComponent("voice-relay-auth", isDirectory: true)
+    // `appGroup` alone would name the VoiceRelayStore case here.
+    let root = SwiftUtil.appGroup
+    var directory = root.appendingPathComponent("voice-relay-auth", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     var values = URLResourceValues()
     values.isExcludedFromBackup = true
