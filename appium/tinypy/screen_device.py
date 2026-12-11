@@ -12,6 +12,7 @@ DEVICES = {
     "smallest": ("iPhone 17e", "iPhone 16e", "iPhone SE (3rd generation)"),
     # The foldable: a near-square 7.6-inch inner screen and a 5.4-inch cover screen.
     "duo": ("iPhone Duo",),
+    "duo-inner": ("iPhone Duo",),
 }
 
 
@@ -111,7 +112,14 @@ def run(role: str, download: str) -> int:
         try:
             return subprocess.run(
                 [sys.executable, str(Path(__file__).with_name("run_ci.py")), download],
-                env={**os.environ, "TINYPY_E2E_DEVICE": name},
+                env={
+                    **os.environ,
+                    "TINYPY_E2E_DEVICE": name,
+                    "TINYPY_E2E_SCREEN_ROLE": role,
+                    "TINYPY_E2E_DUO_SCREEN": "inner"
+                    if role == "duo-inner"
+                    else "cover",
+                },
                 check=False,
             ).returncode
         finally:

@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import time
 from collections.abc import Callable, Iterator
@@ -14,6 +15,8 @@ from selenium.common.exceptions import TimeoutException, WebDriverException
 
 from tinypy import retries
 from tinypy import test_typing as typing
+from tinypy.duo_screen import DUO_DISPLAYS
+from tinypy.screen_checks import check_grid_last_row, check_key_frames, crop_points
 from tinypy.screen_geometry import (
     LETTERS,
     NUMBERS,
@@ -53,6 +56,11 @@ LANG, SPACE, NUM, SYM, ABC = (
 )
 # Light-appearance captures with the simulator turned sideways, next to light/ and dark/.
 LANDSCAPE = "landscape"
+SCREEN_ROLE = os.environ.get("TINYPY_E2E_SCREEN_ROLE")
+SCREEN_NAME = f"{DEVICE_NAME} inner" if SCREEN_ROLE == "duo-inner" else DEVICE_NAME
+DELETE_NOTICE = "TinyPYDeleteConfirmation"
+DELETE_LABEL = "已删除「苹果」"
+DELETE_WINDOW = 1.2
 
 
 class ScreenRun:
@@ -62,6 +70,7 @@ class ScreenRun:
         self.folder = folder
         self.destination = folder / "setup"
         self.profile = typing.TAP_PROFILES[0][1:]
+        self.first_overflow = None
 
     def save(self, relative: str) -> None:
         target = self.destination / relative
@@ -355,13 +364,13 @@ class ScreenRun:
             driver.update_settings({"defaultActiveApplication": "auto"})
 
     def capture_settings_icon(self) -> None:
-        # Evidence only: a Settings layout change must not fail the screen scenario.
         try:
             self.capture_settings_icon_once()
-        except (Exception, pytest.fail.Exception) as error:  # noqa: BLE001
+        except STEP_ERRORS as error:
             (self.destination / "icon-settings-error.txt").write_text(
                 f"{type(error).__name__}: {error}"[:2000] + "\n", encoding="utf-8"
             )
+            raise
 
     def capture_settings_icon_once(self) -> None:
         driver = self.driver
@@ -372,9 +381,68 @@ class ScreenRun:
             if not back:
                 break
             back[0].click()
-        typing.press(lambda: typing.settings_cell(driver, "Apps", swipes=16))
-        typing.settings_cell(driver, "TinyPY", swipes=16)
+        # iOS 27's Settings app exposes the Apps list as a button.
+        row_types = '(type == "XCUIElementTypeButton" OR type == "XCUIElementTypeCell")'
+        apps = f'{row_types} AND (name == "com.apple.settings.apps" OR label == "Apps")'
+        tinypy = f'{row_types} AND (name == "TinyPY" OR label == "TinyPY")'
+
+        def scroll_to(predicate: str, direction: str, pages: int):
+            for page in range(pages + 1):
+                matches = typing.visible(driver, AppiumBy.IOS_PREDICATE, predicate)
+                if matches:
+                    return matches[0]
+                if page < pages:
+                    driver.execute_script("mobile: swipe", {"direction": direction})
+            return None
+
+        entry = scroll_to(apps, "up", 12)
+        row = None
+        route = "apps-list"
+        if entry is not None:
+            entry.click()
+            row = scroll_to(tinypy, "up", 12)
+        if row is None:
+            route = "settings-search"
+            if entry is not None:
+                driver.back()
+            field = scroll_to('type == "XCUIElementTypeSearchField"', "down", 14)
+            assert field is not None, "Missing search field at the top of Settings"
+            field.click()
+            field.send_keys("TinyPY")
+            row = self.until(
+                lambda _: next(
+                    iter(typing.visible(driver, AppiumBy.IOS_PREDICATE, tinypy)), None
+                ),
+                "Settings search did not return the TinyPY app row",
+            )
+        rect = row.rect
+        bounds = tuple(round(rect[axis]) for axis in ("x", "y", "width", "height"))
+        assert bounds[2] >= 100 and bounds[3] >= 24, (
+            f"TinyPY match is not a full row: {bounds}"
+        )
         self.save_icon("settings-light")
+        source = ElementTree.parse(self.destination / "settings-light.xml").getroot()
+        screen = screen_size(source)
+        assert screen is not None, "Missing Settings viewport"
+        crop_points(
+            self.destination / "settings-light.png",
+            self.destination / "settings-light-row.png",
+            bounds,
+            screen,
+        )
+        (self.destination / "settings-light-row.json").write_text(
+            json.dumps(
+                {
+                    "route": route,
+                    "row_pt": bounds,
+                    "viewport_pt": screen,
+                    "screenshot": "settings-light-row.png",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
 
     def save_icon(self, name: str) -> None:
         self.save(name)
@@ -429,10 +497,8 @@ class ScreenRun:
         with self.step("steps/apple-globe-menu"):
 
             def globe() -> tuple[int, int]:
-                rect = typing.element(self.driver, typing.NEXT_KEYBOARD).rect
-                return (
-                    round(rect["x"] + rect["width"] / 2),
-                    round(rect["y"] + rect["height"] / 2),
+                return typing.globe_center(
+                    typing.element(self.driver, typing.NEXT_KEYBOARD)
                 )
 
             def keyboard_list() -> ElementTree.Element | None:
@@ -496,12 +562,10 @@ class ScreenRun:
                 globe = typing.element(self.driver, typing.NEXT_KEYBOARD)
                 target = globe.get_attribute("value") or ""
                 targets.append(target)
-                rect = globe.rect
-                point = (
-                    round(rect["x"] + rect["width"] / 2),
-                    round(rect["y"] + rect["height"] / 2),
-                )
+                point = typing.globe_center(globe)
                 typing.tap_points(self.driver, [point], hold=0.09, gap=0.2, single=True)
+                if apple_state_verified(self.source(), "idle"):
+                    return
                 self.until(
                     lambda driver, previous=target: any(
                         (item.get_attribute("value") or "") != previous
@@ -626,6 +690,7 @@ class ScreenRun:
 
     def capture_tiny(self, *, delete: bool) -> None:
         driver = self.driver
+        self.first_overflow = None
         with self.step("tinypy-idle"):
             self.open_tiny()
             if typing.element(driver, LANG).get_attribute("label") == ENGLISH_MODE:
@@ -666,6 +731,7 @@ class ScreenRun:
             )
         with self.step("tinypy-strip-pingguo"):
             first_overflow = self.check_compact_strip_end()
+            self.first_overflow = first_overflow
         with self.step("tinypy-expanded"):
             self.tap(typing.EXPAND)
             typing.element(driver, typing.NEXT_PAGE)
@@ -818,10 +884,64 @@ class ScreenRun:
                     self.open_tiny()
                     self.set_gloss(True)
 
+    def capture_delete_notice(self) -> dict:
+        driver = self.driver
+        button = typing.element(driver, typing.DELETE_WORD_ID)
+        point = typing.center(button)
+        source = self.source()
+        anchor = next(
+            (node for node in source.iter() if node.get("name") == typing.EXPAND), None
+        )
+        screen = screen_size(source)
+        bar = frame(anchor) if anchor is not None else None
+        assert bar is not None and screen is not None, (
+            "Missing candidate strip viewport"
+        )
+        raw = self.destination / "steps/tinypy-delete-confirmation.png"
+        predicate = f'name == "{DELETE_NOTICE}" AND label == "{DELETE_LABEL}"' + (
+            "" if typing.FRAME_VISIBILITY else " AND visible == true"
+        )
+        evidence = {
+            "expected": DELETE_LABEL,
+            "deadline_ms": DELETE_WINDOW * 1000,
+            "predicate": predicate,
+        }
+        idle_timeout = driver.get_settings()["waitForIdleTimeout"]
+        driver.update_settings({"waitForIdleTimeout": 0})
+        try:
+            # Use the request start as the earliest possible delete and capture
+            # immediately after AX sees the exact notice.
+            started = time.monotonic()
+            typing.tap_points_fingers(driver, [point], hold=0.04, interval=0.04)
+            evidence["tap_response_ms"] = round(1000 * (time.monotonic() - started), 1)
+            matched = False
+            while not matched and time.monotonic() - started < DELETE_WINDOW:
+                matched = bool(driver.find_elements(AppiumBy.IOS_PREDICATE, predicate))
+            evidence["observed"] = DELETE_LABEL if matched else None
+            evidence["label_query_ms"] = round(1000 * (time.monotonic() - started), 1)
+            self.simulator.capture_display(raw, timeout=8)
+            evidence["capture_ms"] = round(1000 * (time.monotonic() - started), 1)
+            origin = extension_offset(source, anchor) if anchor is not None else None
+            assert origin is not None, "Missing keyboard origin for delete strip crop"
+            strip = (origin[0], origin[1] + bar[1], screen[0] - origin[0], bar[3])
+            crop_points(
+                raw,
+                raw.with_name("tinypy-delete-confirmation-strip.png"),
+                strip,
+                screen,
+            )
+            return evidence
+        finally:
+            driver.update_settings({"waitForIdleTimeout": idle_timeout})
+            raw.with_suffix(".json").write_text(
+                json.dumps(evidence, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+
     def check_delete(self) -> None:
         driver = self.driver
         with self.step("steps/tinypy-after-delete"):
-            self.tap(typing.DELETE_WORD_ID)
+            evidence = self.capture_delete_notice()
             self.until(
                 lambda _: (
                     not typing.by_id(driver, typing.DELETE_WORD_ID)
@@ -837,16 +957,27 @@ class ScreenRun:
         with self.step("steps/tinypy-space-after-delete"):
             self.tap(SPACE)
             typing.expect_commit(driver, first)
+        assert (
+            evidence["observed"] == DELETE_LABEL
+            and max(evidence["capture_ms"], evidence["label_query_ms"])
+            <= evidence["deadline_ms"]
+        ), f"Delete confirmation missed its 1.2 s window: {evidence}"
 
     def legends(self, language: str, space: str) -> None:
-        for identifier, expected in ((LANG, language), (SPACE, space)):
-            self.until(
-                lambda driver, key_id=identifier, label=expected: any(
-                    key.get_attribute("label") == label
-                    for key in typing.by_id(driver, key_id)
-                ),
-                f"{identifier} did not show label {expected!r}",
-            )
+        self.until(
+            lambda driver: any(
+                key.get_attribute("label") == language
+                for key in typing.by_id(driver, LANG)
+            ),
+            f"{LANG} did not show label {language!r}",
+        )
+        self.until(
+            lambda driver: any(
+                f"{key.get_attribute('label')} {key.get_attribute('value')}" == space
+                for key in typing.by_id(driver, SPACE)
+            ),
+            f"{SPACE} did not expose {space!r} as label and value",
+        )
 
     def english_and_punctuation(self) -> None:
         driver = self.driver
@@ -1020,8 +1151,16 @@ class ScreenRun:
 def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -> None:
     simulator, driver = session
     run = ScreenRun(simulator, driver, artifacts)
+    expected_pixels = (
+        DUO_DISPLAYS["inner" if SCREEN_ROLE == "duo-inner" else "cover"][1]
+        if simulator.display_id is not None
+        else None
+    )
     set_appearance(simulator.udid, "light")
-    run.destination = artifacts / DEVICE_NAME / "light"
+    run.destination = artifacts / SCREEN_NAME / "light"
+    if SCREEN_ROLE == "duo-inner":
+        typing.bring_to_front(driver, simulator.bundle_id)
+        run.rotate("PORTRAIT")
     with run.step("steps/tinypy-enabled"):
         typing.enable_keyboard(driver)
     failures = []
@@ -1059,13 +1198,13 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
         run.add_apple()
         apple_enabled = True
 
-    run.destination = artifacts / DEVICE_NAME / "icon"
+    run.destination = artifacts / SCREEN_NAME / "icon"
     attempt(partial(capture_icon, "home-screen-light", run.capture_home_icon))
     attempt(partial(capture_icon, "settings-light", run.capture_settings_icon))
 
     ready = False
     for appearance in ("light", "dark"):
-        run.destination = artifacts / DEVICE_NAME / appearance
+        run.destination = artifacts / SCREEN_NAME / appearance
         with run.step("tinypy-app"):
             set_appearance(simulator.udid, appearance)
             run.home()
@@ -1077,6 +1216,18 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
             with suppress(*STEP_ERRORS):
                 run.capture_apple()
         attempt(partial(run.capture_tiny, delete=appearance == "dark"))
+        for state in ("idle", "composing"):
+            attempt(
+                partial(
+                    check_key_frames,
+                    run.destination,
+                    state,
+                    frame_visibility=typing.FRAME_VISIBILITY,
+                    expected_pixels=expected_pixels,
+                )
+            )
+        if SCREEN_ROLE in ("smallest", "standard"):
+            attempt(partial(check_grid_last_row, run.destination, run.first_overflow))
         attempt(run.english_and_punctuation)
         if appearance == "light":
             attempt(partial(run.capture_landscape, apple=apple_enabled))

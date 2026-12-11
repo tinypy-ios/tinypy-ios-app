@@ -9,8 +9,7 @@ on:
         default: ''
       screens_roles:
         description: >-
-          Run only the screens job on these roles, e.g. ["duo"]; empty = every job and the three
-          usual screen sizes
+          Run only these screen roles, e.g. ["duo","duo-inner"]; empty = all jobs and displays
         required: false
         default: ''
   workflow_run:
@@ -41,9 +40,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Three fresh simulators, each on its own runner, so they run side by side
-        # instead of one after another.
-        attempt: [1, 2, 3]
+        # Three baseline typing scenarios plus a separate runner for the populated
+        # 300-character workload and early-key probes.
+        attempt: [1, 2, 3, wave13]
     steps:
       - name: Select the CI artifact and its source revision
         id: ci
@@ -118,7 +117,7 @@ jobs:
       - name: Run the typing scenario on a fresh simulator
         env:
           TINYPY_E2E_RUNS: '1'
-          TINYPY_POPULATED_GLOSS: ${{ matrix.attempt == 1 && '1' || '0' }}
+          TINYPY_E2E_TEST: ${{ matrix.attempt == 'wave13' && 'test_wave13_typing.py' || 'test_typing.py' }}
           # The fast-typing record (fast-typing.json) is taken in the attempts named in the
           # repository variable TINYPY_FAST_TYPING, e.g. "3" or "123"; unset: in none. It is
           # a record, not a check, so a re-run can leave it out without a new commit.
@@ -139,6 +138,16 @@ jobs:
         with:
           name: tinypy-e2e-${{ matrix.attempt }}
           path: artifacts/tinypy/
+          overwrite: true
+
+      - name: Preserve JUnit XML for this workflow attempt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tinypy-junit-e2e-${{ matrix.attempt }}-attempt-${{ github.run_attempt }}
+          path: |
+            artifacts/tinypy/source.txt
+            artifacts/tinypy/run-*/pytest.xml
 
       - name: Fail on a TinyPY crash report
         if: always()
@@ -240,6 +249,16 @@ jobs:
         with:
           name: tinypy-lifecycle
           path: artifacts/tinypy/
+          overwrite: true
+
+      - name: Preserve JUnit XML for this workflow attempt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tinypy-junit-lifecycle-attempt-${{ github.run_attempt }}
+          path: |
+            artifacts/tinypy/source.txt
+            artifacts/tinypy/run-*/pytest.xml
 
       - name: Fail on a TinyPY crash report
         if: always()
@@ -351,6 +370,16 @@ jobs:
         with:
           name: tinypy-migration-${{ matrix.part }}
           path: artifacts/tinypy/
+          overwrite: true
+
+      - name: Preserve JUnit XML for this workflow attempt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tinypy-junit-migration-${{ matrix.part }}-attempt-${{ github.run_attempt }}
+          path: |
+            artifacts/tinypy/source.txt
+            artifacts/tinypy/run-*/pytest.xml
 
       - name: Fail on a TinyPY crash report
         if: always()
@@ -364,11 +393,11 @@ jobs:
        (github.event.workflow_run.event == 'push' ||
         github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || vars.MAC_RUNNER || 'xcode-27' }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        role: ${{ fromJSON(github.event.inputs.screens_roles || '["largest", "standard", "smallest", "duo"]') }}
+        role: ${{ fromJSON(github.event.inputs.screens_roles || '["largest", "standard", "smallest", "duo", "duo-inner"]') }}
     steps:
       - name: Select the CI artifact and its source revision
         id: ci
@@ -460,6 +489,16 @@ jobs:
         with:
           name: tinypy-screens-${{ matrix.role }}
           path: artifacts/tinypy/
+          overwrite: true
+
+      - name: Preserve JUnit XML for this workflow attempt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tinypy-junit-screens-${{ matrix.role }}-attempt-${{ github.run_attempt }}
+          path: |
+            artifacts/tinypy/source.txt
+            artifacts/tinypy/run-*/pytest.xml
 
       - name: Fail on a TinyPY crash report
         if: always()
@@ -492,3 +531,4 @@ jobs:
         with:
           name: tinypy-screen-overview
           path: artifacts/overview/
+          overwrite: true
