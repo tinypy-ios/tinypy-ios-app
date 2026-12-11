@@ -5,13 +5,11 @@ import Foundation
   public enum VoiceRelayConfig {
     public static let isConfigured = true
     public static let url: String? = EmbeddedVoiceRelay.url
-    public static func secret() -> String? { EmbeddedVoiceRelay.secret() }
   }
 #else
   public enum VoiceRelayConfig {
     public static let isConfigured = false
     public static let url: String? = nil
-    public static func secret() -> String? { nil }
   }
 #endif
 

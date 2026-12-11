@@ -114,7 +114,6 @@ jobs:
       - name: Generate voice relay source
         env:
           TINYPY_VOICE_RELAY_URL: ${{ secrets.TINYPY_VOICE_RELAY_URL }}
-          TINYPY_VOICE_RELAY_SECRET: ${{ secrets.TINYPY_VOICE_RELAY_SECRET }}
         run: python3 src/Voice/generate_embedded_relay.py src/Voice/EmbeddedRelay.swift
 
       - name: Build
