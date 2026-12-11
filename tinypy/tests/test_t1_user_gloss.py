@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from test_gloss_formatter import swift_tool
+from test_o1_user_gloss import USER_FILE, assert_indexed_parity, large_gloss_table
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src/UserGlossImport.swift"
@@ -24,7 +25,7 @@ def run_swift(tmp_path_factory):
     main = folder / "main.swift"
     exe = folder / ("gloss_test.exe" if os.name == "nt" else "gloss_test")
 
-    def run(body):
+    def run(body, *args):
         main.write_text(
             "import Foundation\n"
             "func check(_ ok: @autoclosure () -> Bool, _ message: String) {\n"
@@ -40,7 +41,9 @@ def run_swift(tmp_path_factory):
             check=False,
         )
         assert compile_result.returncode == 0, compile_result.stderr
-        result = subprocess.run([exe], cwd=folder, capture_output=True, encoding="utf-8", check=False)
+        result = subprocess.run(
+            [exe, *args], cwd=folder, capture_output=True, encoding="utf-8", check=False
+        )
         assert result.returncode == 0, result.stdout + result.stderr
 
     return run
@@ -90,16 +93,17 @@ for input in ["hello", "zhong1", "chóng qìng", "重庆", "xing!", "_xing", "xi
 
 def test_swift_import_limits_apply_to_merged_table(run_swift):
     run_swift(r'''
-check(UserGlossTable.maxEntries == 5_000, "unexpected entry limit")
-check(UserGlossTable.maxBytes == 256 * 1024, "unexpected byte limit")
+check(UserGlossTable.maxEntries == 20_000, "unexpected entry limit")
+check(UserGlossTable.maxBytes == 1024 * 1024, "unexpected byte limit")
 var existing = UserGlossTable(Data((0..<UserGlossTable.maxEntries).map {
   "词\($0)\t*\told\n"
 }.joined().utf8))
 let duplicates = String(repeating: "词0\t*\tnew\n", count: UserGlossTable.maxEntries + 1)
 _ = existing.merge(UserGlossTable(Data(duplicates.utf8), preservingOtherLines: false))
 check(existing.dataForImport != nil, "exact entry limit or duplicate input refused")
-_ = existing.merge(UserGlossTable(Data("额外\t*\textra\n".utf8)))
-check(existing.dataForImport == nil, "allowed more than the entry limit")
+let overflow = existing.merge(UserGlossTable(Data("额外\t*\textra\n".utf8)))
+check(overflow.imported == 0 && overflow.limited, "allowed more than the entry limit")
+check(existing.entries.count == UserGlossTable.maxEntries, "lost existing glosses")
 
 let overhead = "词\t*\t\n".utf8.count
 let gloss = String(repeating: "x", count: UserGlossTable.maxBytes - overhead)
@@ -107,8 +111,24 @@ let exact = UserGlossTable(Data("词\t*\t\(gloss)\n".utf8))
 check(exact.data.count == UserGlossTable.maxBytes, "bad byte-limit fixture")
 check(exact.dataForImport?.count == UserGlossTable.maxBytes, "exact byte limit refused")
 var tooBig = UserGlossTable(Data("# existing comment\n".utf8))
-_ = tooBig.merge(exact)
-check(tooBig.dataForImport == nil, "ignored stored comment bytes above the limit")
+check(tooBig.merge(exact).limited, "ignored stored comment bytes above the limit")
+check(tooBig.entries.isEmpty, "saved a row that did not fit")
+
+let source = UserGlossTable(Data((0...UserGlossTable.maxEntries).map {
+  "词\($0)\t*\tfirst\n"
+}.joined().utf8), preservingOtherLines: false)
+var imported = UserGlossTable()
+let receipt = imported.merge(source)
+check(receipt.imported == 20_000 && receipt.limited, "lost the accepted prefix")
+check(imported.entries.first?.word == "词0" && imported.entries.last?.word == "词19999",
+  "kept the wrong rows")
+
+var byteBound = UserGlossTable()
+let oversized = UserGlossTable(Data(("首\t*\tfirst\n词\t*\t" + gloss + "\n尾\t*\tlast\n").utf8),
+  preservingOtherLines: false)
+let byteReceipt = byteBound.merge(oversized)
+check(byteReceipt.imported == 1 && byteReceipt.limited && byteBound.entries.first?.word == "首",
+  "the byte limit did not keep the matching prefix")
 ''')
 
 
@@ -133,3 +153,56 @@ do {
   check(error.code == .fileReadInapplicableStringEncoding, "wrong invalid UTF-8 error")
 }
 ''')
+
+
+def test_swift_migrates_and_rebuilds_a_bounded_index(run_swift):
+    run_swift(r'''
+let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+let tsv = folder.appendingPathComponent(userGlossFile)
+let index = folder.appendingPathComponent(userGlossIndexFile)
+let before = Data("苹果\t*\tn. picked\nen\tHello\t旧\nen\thello\t新\n".utf8)
+try before.write(to: tsv)
+let migrated = try UserGlossIndex.prepare(at: tsv)
+check(migrated, "legacy file was not migrated")
+let saved = try Data(contentsOf: tsv)
+let indexed = try Data(contentsOf: index)
+check(saved.dropFirst(UserGlossIndex.headerSize) == before, "migration changed stored rows")
+check(indexed.prefix(UserGlossIndex.headerSize) == saved.prefix(UserGlossIndex.headerSize),
+  "TSV and index generations disagree")
+let unchanged = try UserGlossIndex.prepare(at: tsv)
+check(!unchanged, "rewrote an unchanged index")
+try FileManager.default.removeItem(at: index)
+let rebuilt = try UserGlossIndex.prepare(at: tsv)
+check(rebuilt, "a missing index was not rebuilt")
+
+let handle = try FileHandle(forWritingTo: tsv)
+try handle.truncate(atOffset: 0)
+try handle.write(contentsOf: before)
+try handle.seek(toOffset: 128 * 1024 * 1024)
+try handle.write(contentsOf: Data([0x61]))
+try handle.close()
+let importPrefix = try UserGlossTable.readImport(at: tsv)
+check(importPrefix.limited && !importPrefix.invalidUTF8 && importPrefix.entries.count == 3,
+  "large import did not preserve the complete prefix")
+let oversized = try UserGlossIndex.prepare(at: tsv)
+check(oversized, "oversized legacy table was not migrated")
+let trimmed = try UserGlossTable.readStored(at: tsv)
+check(trimmed.limited && trimmed.entries == importPrefix.entries, "migration lost the prefix")
+let backups = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+check(backups.contains(where: { $0.hasPrefix(".user_english_gloss.untrimmed-") }),
+  "an oversized original was not preserved")
+''')
+
+
+def test_swift_written_index_matches_lua_memory_lookup(run_swift, tmp_path):
+    raw, _, zh, en = large_gloss_table()
+    source = tmp_path / USER_FILE
+    source.write_bytes(raw)
+    run_swift(r'''
+let source = URL(fileURLWithPath: CommandLine.arguments[1])
+let indexed = try UserGlossIndex.prepare(at: source)
+check(indexed, "index was not written")
+let table = try UserGlossTable.readStored(at: source)
+check(table.entries.count == 20_000 && !table.limited, "lost a supported gloss")
+''', str(source))
+    assert_indexed_parity(tmp_path, raw, zh, en)

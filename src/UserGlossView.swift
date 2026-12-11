@@ -4,8 +4,18 @@ import SwiftUtil
 import UIKit
 import UniformTypeIdentifiers
 
-// Shared by the home screen and the gloss list: why a control that writes the App Group
-// is disabled.
+@discardableResult
+func prepareTinyPYUserGlosses() -> Bool {
+  guard appGroupAvailable else { return false }
+  do {
+    return try UserGlossModel.coordinated(appGroup, writing: true) { root in
+      try UserGlossIndex.prepare(at: UserGlossModel.tableURL(in: root))
+    }
+  } catch {
+    FCITX_ERROR("Failed to index TinyPY personal glosses: \(error)")
+    return false
+  }
+}
 
 @MainActor
 private final class UserGlossModel: ObservableObject {
@@ -18,7 +28,7 @@ private final class UserGlossModel: ObservableObject {
       switch self {
       case .readFailed: "读不到释义表，稍后再试"
       case .writeFailed: "没存好，再试一次"
-      case .importLimit: "释义表最多 5,000 条、256 KiB。这次没有保存。"
+      case .importLimit: "释义表最多存 20,000 条，大小不能超过 1 MiB。先删掉一些，再保存这个词。"
       }
     }
   }
@@ -34,14 +44,13 @@ private final class UserGlossModel: ObservableObject {
   func refresh() {
     refreshInbox()
     guard appGroupAvailable else { return }
+    prepareTinyPYUserGlosses()
     do {
       let table = try Self.coordinated(appGroup, writing: false) { root in
-        try self.readTable(at: self.tableURL(in: root))
+        try self.readTable(at: Self.tableURL(in: root))
       }
       if entries != table.entries { entries = table.entries }
-      storedLimitExceeded =
-        table.entries.count > UserGlossTable.maxEntries
-        || table.sourceByteCount > UserGlossTable.maxBytes
+      storedLimitExceeded = table.limited
       storeError = nil
     } catch {
       FCITX_ERROR("Failed to read TinyPY personal glosses: \(error)")
@@ -74,7 +83,7 @@ private final class UserGlossModel: ObservableObject {
   func delete(_ removed: [UserGlossEntry], allowed: Bool) -> Bool {
     guard allowed, appGroupAvailable else { return false }
     let ids = Set(removed.map(\.id))
-    return update(enforcingLimit: false) { table in
+    return update { table in
       table.entries.removeAll { ids.contains($0.id) }
       return true
     } ?? false
@@ -93,7 +102,7 @@ private final class UserGlossModel: ObservableObject {
       let source = try await Task.detached(priority: .userInitiated) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        return try Self.coordinated(url, writing: false) { try Self.readImport(at: $0) }
+        return try Self.coordinated(url, writing: false) { try UserGlossTable.readImport(at: $0) }
       }.value
       guard !Task.isCancelled else { return }
       merge(source)
@@ -110,7 +119,7 @@ private final class UserGlossModel: ObservableObject {
     let coordinator = NSFileCoordinator(filePresenter: nil)
     do {
       try Self.coordinated(inbox, writing: true, coordinator: coordinator) { url in
-        guard self.merge(try Self.readImport(at: url)) else { return }
+        guard self.merge(try UserGlossTable.readImport(at: url)) else { return }
         let archive = url.deletingLastPathComponent()
           .appendingPathComponent("user_english_gloss.imported.tsv")
         // Replace an earlier archive atomically. The inbox stays put if renaming fails.
@@ -130,8 +139,10 @@ private final class UserGlossModel: ObservableObject {
 
   private func refreshInbox() {
     do {
-      inboxCount = try Self.readImport(at: inbox).entries.count
-    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+      inboxCount = try UserGlossTable.readImport(at: inbox).entries.count
+    } catch let error as CocoaError
+      where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+    {
       inboxCount = nil
     } catch {
       inboxCount = nil
@@ -149,25 +160,25 @@ private final class UserGlossModel: ObservableObject {
     importMessage = "读不到导入文件，稍后再试"
   }
 
-  nonisolated private static func readImport(at url: URL) throws -> UserGlossTable {
-    let data = try Data(contentsOf: url, options: .mappedIfSafe)
-    return UserGlossTable(data, preservingOtherLines: false)
-  }
-
   @discardableResult
   private func merge(_ source: UserGlossTable) -> Bool {
     let result: UserGlossImportResult
-    if source.entries.isEmpty {
+    if source.entries.isEmpty && !source.limited {
       result = UserGlossImportResult(imported: 0, replaced: 0, skipped: source.skipped)
     } else {
       guard let merged = update(change: { $0.merge(source) }) else { return false }
       result = merged
     }
-    importMessage = "导入 \(result.imported) 条，替换 \(result.replaced) 条，跳过 \(result.skipped) 行"
+    if result.limited {
+      importMessage =
+        "文件超出上限，本次保留 \(result.imported) 条，替换 \(result.replaced) 条，跳过 \(result.skipped) 行。"
+    } else {
+      importMessage = "导入 \(result.imported) 条，替换 \(result.replaced) 条，跳过 \(result.skipped) 行"
+    }
     return true
   }
 
-  private func tableURL(in root: URL) -> URL {
+  nonisolated fileprivate static func tableURL(in root: URL) -> URL {
     root.appendingPathComponent("data/rime", isDirectory: true)
       .appendingPathComponent(userGlossFile)
   }
@@ -181,40 +192,21 @@ private final class UserGlossModel: ObservableObject {
     }
   }
 
-  private func update<T>(
-    enforcingLimit: Bool = true, change: @escaping (inout UserGlossTable) -> T
-  ) -> T? {
+  private func update<T>(change: @escaping (inout UserGlossTable) -> T) -> T? {
     do {
       // Data Manager and keyboard migration coordinate on the App Group root as well.
-      let (updated, byteCount, value) = try Self.coordinated(appGroup, writing: true) { root in
-        let file = self.tableURL(in: root)
+      let (table, value) = try Self.coordinated(appGroup, writing: true) { root in
+        let file = Self.tableURL(in: root)
+        // Preserve a legacy oversized original before an edit or import replaces it.
+        try UserGlossIndex.prepare(at: file)
         var table = try self.readTable(at: file)
         let value = change(&table)
-        let data: Data
-        if enforcingLimit {
-          guard let accepted = table.dataForImport else { throw StoreError.importLimit }
-          data = accepted
-        } else {
-          data = table.data
-        }
-        if data.isEmpty {
-          do {
-            try FileManager.default.removeItem(at: file)
-          } catch let error as CocoaError
-            where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile
-          {
-            // The table has never been written.
-          }
-        } else {
-          try FileManager.default.createDirectory(
-            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-          try data.write(to: file, options: .atomic)
-        }
-        return (table.entries, data.count, value)
+        guard table.dataForImport != nil else { throw StoreError.importLimit }
+        try UserGlossIndex.save(table, to: file)
+        return (table, value)
       }
-      entries = updated
-      storedLimitExceeded =
-        updated.count > UserGlossTable.maxEntries || byteCount > UserGlossTable.maxBytes
+      entries = table.entries
+      storedLimitExceeded = table.limited
       storeError = nil
       return value
     } catch let error as StoreError {
@@ -226,7 +218,7 @@ private final class UserGlossModel: ObservableObject {
     return nil
   }
 
-  nonisolated private static func coordinated<T>(
+  nonisolated fileprivate static func coordinated<T>(
     _ url: URL,
     writing: Bool,
     coordinator: NSFileCoordinator = NSFileCoordinator(filePresenter: nil),
@@ -316,7 +308,7 @@ struct UserGlossView: View {
           Text(error.message).font(.footnote).foregroundStyle(.secondary)
         }
         if model.storedLimitExceeded {
-          Text("这份表超过上限，键盘暂时只用内置释义。删到 5,000 条、256 KiB 以内就能再用。")
+          Text("有些释义超出上限。表里保留了 \(model.entries.count) 条，打字时仍然能用。")
             .font(.footnote).foregroundStyle(.secondary)
         }
         if !canEdit {

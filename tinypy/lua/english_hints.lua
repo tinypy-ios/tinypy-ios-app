@@ -274,106 +274,243 @@ end
 --   en<TAB>英文词<TAB>中文释义     英→汉；先按原样查，再按小写查
 -- 释义为 "-"、"NONE" 或空即隐藏该词释义；空行、# 开头的行和列数不是 3 的行忽略；同一个词后写的行优先。
 -- 显示时与内置释义同样处理：关闭词性时去掉 "n. " 等前缀，过长时按同一规则缩短。
--- 2.1.4 只在加载词表时读一次。iOS 键盘进程常驻，而 TinyPY App 随时会改这个文件，所以打字时
--- 最多每秒读一次文件，内容变了才重新解析。超出 iOS 上限的旧表保留在手机上，键盘先用内置释义。
+-- iOS App 写好 .idx 后，打字时只读索引头和当前候选需要的记录。还没建索引的旧表按块查找，
+-- 不载入词表。每秒最多重新检查一次，存好新版本后清空近期查询缓存。
 
 local USER_GLOSS_FILE = "user_english_gloss.tsv"
-local USER_GLOSS_MAX_ENTRIES = 5000
-local USER_GLOSS_MAX_BYTES = 256 * 1024
+local USER_INDEX_FILE = "user_english_gloss.idx"
+local USER_HEADER_PREFIX = "# TinyPY-Gloss-v1 "
+local USER_HEADER_SIZE = #USER_HEADER_PREFIX + 39
+local USER_MAX_BYTES = 1024 * 1024
+local USER_BUCKETS = 4096
+local USER_DIRECTORY_SIZE = (USER_BUCKETS + 1) * 4
+local USER_RECORD_START = USER_HEADER_SIZE + USER_DIRECTORY_SIZE
+local USER_RECORD_SIZE = 16
+local USER_HOT_MAX = 64
+local user = { hot = {}, hot_n = 0 }
 
-local user = {
-    zh = nil,      -- ["词|ping_guo"] 或 ["词|*"] = 释义
-    en = nil,      -- exact["Word"] = 释义；lower["word"] = 释义
-    raw = nil,     -- 上次读到的文件内容；false 表示没有文件
-    checked = nil, -- 上次检查时的 os.time()
-}
-
-local function parse_user_gloss(text)
-    -- exact 存原样的词，lower 存小写别名。2.1.4 把两者放在同一张表里，后写的行会用小写别名覆盖
-    -- 另一行原样写的词（先 hello 后 Hello，打 hello 得到 Hello 的释义）；分开存后与行序无关。
-    local zh, en, count = {}, { exact = {}, lower = {} }, 0
-    for line in text:gmatch("[^\n]+") do
-        line = line:gsub("\r$", "")
-        if line ~= "" and line:sub(1, 1) ~= "#" then
-            local c1, c2, c3 = line:match("^([^\t]+)\t([^\t]+)\t([^\t]*)$")
-            if c1 and c2 then
-                c1, c2, c3 = trim(c1), trim(c2), trim(c3 or "")
-                if ascii_lower(c1) == "en" and c2 ~= "" then
-                    if en.exact[c2] == nil then count = count + 1 end
-                    en.exact[c2] = c3
-                    en.lower[ascii_lower(c2)] = c3
-                elseif c1 ~= "" and c2 ~= "" then
-                    local rk = (c2 == "*") and "*" or (ascii_lower(c2):gsub(WS, "_"))
-                    local key = c1 .. "|" .. rk
-                    if zh[key] == nil then count = count + 1 end
-                    zh[key] = c3
-                end
-                if count > USER_GLOSS_MAX_ENTRIES then return nil, nil end
-            end
-        end
-    end
-    if count > 0 then return zh, en end
-    return nil, nil
-end
-
-local function read_user_gloss_file()
-    local sep = path_sep()
-    for _, getter in ipairs({ "get_user_data_dir", "get_shared_data_dir" }) do
-        if rime_api and rime_api[getter] then
-            local ok, dir = pcall(rime_api[getter])
-            if ok and type(dir) == "string" and dir ~= "" then
-                local fh = io.open((dir .. "/" .. USER_GLOSS_FILE):gsub("/", sep), "rb")
-                if fh then
-                    local text = fh:read(USER_GLOSS_MAX_BYTES + 1) or ""
-                    fh:close()
-                    if #text > USER_GLOSS_MAX_BYTES then return false end
-                    return text
-                end
-            end
-        end
-    end
-    return false
+local function clear_user_gloss()
+    if user.fh then user.fh:close() end
+    user.fh, user.path, user.generation, user.directory = nil, nil, nil, nil
+    user.size, user.payload, user.checked = nil, nil, nil
+    user.hot, user.hot_n, user.first, user.last = {}, 0, nil, nil
 end
 
 local function refresh_user_gloss(force)
     local now = os.time()
     if not force and user.checked == now then return end
+    local sep = path_sep()
+    for _, getter in ipairs({ "get_user_data_dir", "get_shared_data_dir" }) do
+        if rime_api and rime_api[getter] then
+            local ok, dir = pcall(rime_api[getter])
+            if ok and type(dir) == "string" and dir ~= "" then
+                local path = (dir .. "/" .. USER_GLOSS_FILE):gsub("/", sep)
+                local source = io.open(path, "rb")
+                if source then
+                    local header = source:read(USER_HEADER_SIZE)
+                    source:close()
+                    if header and path == user.path and header == user.generation then
+                        user.checked = now
+                        return
+                    end
+                    clear_user_gloss()
+                    user.path, user.checked = path, now
+                    if header and #header == USER_HEADER_SIZE
+                        and header:match("^# TinyPY%-Gloss%-v1 [A-Fa-f0-9%-]+ [01]\n$") then
+                        local index = io.open((dir .. "/" .. USER_INDEX_FILE):gsub("/", sep), "rb")
+                        if index then
+                            local matching = index:read(USER_HEADER_SIZE) == header
+                            local directory = matching and index:read(USER_DIRECTORY_SIZE)
+                            if directory and #directory == USER_DIRECTORY_SIZE then
+                                local count = string.unpack("<I4", directory, USER_BUCKETS * 4 + 1)
+                                local payload = USER_RECORD_START + count * USER_RECORD_SIZE
+                                local size = index:seek("end")
+                                if count <= 40000 and size and size >= payload
+                                    and size <= payload + 2 * USER_MAX_BYTES then
+                                    user.fh, user.generation, user.directory = index, header, directory
+                                    user.size, user.payload = size, payload
+                                    return
+                                end
+                            end
+                            index:close()
+                        end
+                    end
+                    return
+                end
+            end
+        end
+    end
+    if user.path then clear_user_gloss() end
     user.checked = now
-    local text = read_user_gloss_file()
-    if text == user.raw then return end
-    user.raw = text
-    if text then
-        user.zh, user.en = parse_user_gloss(text)
-    else
-        user.zh, user.en = nil, nil
+end
+
+local function user_hash(key)
+    local hash = 2166136261
+    for i = 1, #key do hash = ((hash ~ key:byte(i)) * 16777619) & 0xffffffff end
+    return hash
+end
+
+local function byte_less(left, right)
+    for i = 1, math.min(#left, #right) do
+        local a, b = left:byte(i), right:byte(i)
+        if a ~= b then return a < b end
+    end
+    return #left < #right
+end
+
+local function indexed_user_value(key)
+    local hash = user_hash(key)
+    local bucket = hash % USER_BUCKETS
+    local lo, hi = string.unpack("<I4I4", user.directory, bucket * 4 + 1)
+    if hi * USER_RECORD_SIZE + USER_RECORD_START > user.payload then return nil end
+    local fh = user.fh
+    while lo < hi do
+        local mid = (lo + hi) // 2
+        if not fh:seek("set", USER_RECORD_START + mid * USER_RECORD_SIZE) then return nil end
+        local record = fh:read(USER_RECORD_SIZE)
+        if not record or #record ~= USER_RECORD_SIZE then return nil end
+        local fingerprint, offset, key_size, gloss_size = string.unpack("<I4I4I4I4", record)
+        if fingerprint < hash then
+            lo = mid + 1
+        elseif fingerprint > hash then
+            hi = mid
+        else
+            if offset < user.payload or offset + key_size + gloss_size > user.size
+                or gloss_size > USER_MAX_BYTES or not fh:seek("set", offset) then return nil end
+            local common = math.min(#key, key_size)
+            local probe = common == 0 and "" or fh:read(common)
+            if not probe or #probe ~= common then return nil end
+            local prefix = key:sub(1, common)
+            if probe == prefix and key_size == #key then
+                return gloss_size == 0 and "" or fh:read(gloss_size)
+            elseif byte_less(probe, prefix) or (probe == prefix and key_size < #key) then
+                lo = mid + 1
+            else
+                hi = mid
+            end
+        end
     end
 end
 
-local function clear_user_gloss()
-    user.zh, user.en, user.raw, user.checked = nil, nil, nil, nil
+local function legacy_user_value(word, key, alternative, english)
+    -- An old private copy can be readable even when the App Group is unavailable. Look through
+    -- its bounded TSV in blocks until an indexed copy can be mirrored. Skip unrelated blocks.
+    local fh = io.open(user.path, "rb")
+    if not fh then return nil end
+    local size = fh:seek("end")
+    if not size or not fh:seek("set", 0) then
+        fh:close()
+        return nil
+    end
+    local needle = word:match("^[^|]*")
+    if english then
+        needle = ascii_lower(word):gsub("([%.%+%-])", "%%%1"):gsub("[a-z]", function(c)
+            return "[" .. c .. string.char(c:byte() - 32) .. "]"
+        end)
+    end
+    local exact, alternate, alias
+    local function visit(block)
+        if not block:find(needle, 1, not english) then return end
+        for line in block:gmatch("[^\n]+") do
+            if line:find(needle, 1, not english) and line:sub(1, 1) ~= "#" then
+                local c1, c2, gloss = line:match("^([^\t]+)\t([^\t]+)\t([^\t]*)$")
+                if c1 then
+                    c1, c2 = trim(c1), trim(c2)
+                    if ascii_lower(c1) == "en" then
+                        if english and c2 ~= "" then
+                            local exact_key = "e" .. c2
+                            if exact_key == key then exact = trim(gloss) end
+                            if exact_key == alternative then alternate = trim(gloss) end
+                            if "e" .. ascii_lower(c2) == alternative then alias = trim(gloss) end
+                        end
+                    elseif not english and c1 ~= "" and c2 ~= "" then
+                        local zh_key = "z" .. c1 .. "|" .. ascii_lower(c2):gsub(WS, "_")
+                        if zh_key == key then exact = trim(gloss) end
+                        if zh_key == alternative then alternate = trim(gloss) end
+                    end
+                end
+            end
+        end
+    end
+    local left = math.min(size, USER_MAX_BYTES + USER_HEADER_SIZE)
+    local pending = {}
+    while left > 0 do
+        local block = fh:read(math.min(left, 16384))
+        if not block or #block == 0 then break end
+        left = left - #block
+        local first = block:find("\n", 1, true)
+        if first then
+            if #pending > 0 then
+                pending[#pending + 1] = block:sub(1, first - 1)
+                visit(table.concat(pending))
+                pending = {}
+                block = block:sub(first + 1)
+            end
+            local last = block:match("^.*()\n")
+            if last then
+                visit(block:sub(1, last))
+                block = block:sub(last + 1)
+            end
+        end
+        if #block > 0 then pending[#pending + 1] = block end
+    end
+    if size <= USER_MAX_BYTES + USER_HEADER_SIZE then visit(table.concat(pending)) end
+    fh:close()
+    return exact or alternate or alias
+end
+
+local function hot_first(entry)
+    if user.first == entry then return end
+    if entry.previous then entry.previous.next = entry.next end
+    if entry.next then entry.next.previous = entry.previous end
+    if user.last == entry then user.last = entry.previous end
+    entry.previous, entry.next = nil, user.first
+    if user.first then user.first.previous = entry end
+    user.first = entry
+    if not user.last then user.last = entry end
 end
 
 -- 返回 释义, 是否命中个人表；命中但设为隐藏时释义为 nil
-local function user_gloss_zh(word, reading)
-    local t = user.zh
-    if not t then return nil, false end
-    local ov = t[word .. "|" .. (reading:gsub(" ", "_"))]
-    if ov == nil then ov = t[word .. "|*"] end
+local function user_gloss(word, key, alternative, english)
+    if not user.path then return nil, false end
+    local hit = user.hot[key]
+    local ov
+    if hit then
+        hot_first(hit)
+        ov = hit.value
+    else
+        if user.directory then
+            ov = indexed_user_value(key)
+            if ov == nil and key ~= alternative then ov = indexed_user_value(alternative) end
+        else
+            ov = legacy_user_value(word, key, alternative, english)
+        end
+        if #key <= 256 and (ov == nil or #ov <= 512) then
+            if user.hot_n == USER_HOT_MAX then
+                local last = user.last
+                user.hot[last.key] = nil
+                user.last = last.previous
+                user.last.next = nil
+            else
+                user.hot_n = user.hot_n + 1
+            end
+            hit = { key = key, value = ov }
+            user.hot[key] = hit
+            hot_first(hit)
+        end
+    end
     if ov == nil then return nil, false end
     if ov == "" or ov == "-" or ov == "NONE" then return nil, true end
     return ov, true
 end
 
+local function user_gloss_zh(word, reading)
+    local prefix = "z" .. word .. "|"
+    return user_gloss(word, prefix .. (reading:gsub(" ", "_")), prefix .. "*", false)
+end
+
 local function user_gloss_en(word)
-    local t = user.en
-    if not t then return nil, false end
-    local lw = ascii_lower(word)
-    local ov = t.exact[word]
-    if ov == nil then ov = t.exact[lw] end
-    if ov == nil then ov = t.lower[lw] end
-    if ov == nil then return nil, false end
-    if ov == "" or ov == "-" or ov == "NONE" then return nil, true end
-    return ov, true
+    return user_gloss(word, "e" .. word, "e" .. ascii_lower(word), true)
 end
 
 -- 个人释义只有一列，关闭词性时与 2.1.4 一样去掉 "n. " 之类的前缀
@@ -385,8 +522,8 @@ local function strip_pos(gloss)
 end
 
 local function release_cache()
-    if not cache.loaded then return end
     clear_user_gloss()
+    if not cache.loaded then return end
     close_buckets()
     cache.offsets, cache.path = nil, nil
     cache.with_pos, cache.plain, cache.hot = {}, {}, {}
@@ -508,21 +645,26 @@ local function compact_gloss(gloss, max_len, is_zh_gloss)
     if utf8_char_count(gloss) <= limit then
         return gloss
     end
-    local cleaned_parts = {}
-    for part in (gloss .. " / "):gmatch("(.-) / ") do
-        local p = part:gsub("[ \t\r\n\f\v]*%b()", ""):gsub(WS, " ")
-            :gsub(LEAD_WS, ""):gsub(TRAIL_WS, "")
+    local cleaned_parts, cleaned_count = {}, 0
+    local start, s = 1, gloss
+    while start <= #gloss do
+        local separator = gloss:find(" / ", start, true) or #gloss + 1
+        local part = gloss:sub(start, separator - 1)
+        local p = part:gsub(WS, " ")
+        if p:find(")", 1, true) then p = p:gsub(" ?%b()", "") end
+        p = trim(p)
         if p ~= "" and not p:match("^[a-z]+%.$") then
+            cleaned_count = cleaned_count + utf8_char_count(p) + (#cleaned_parts > 0 and 3 or 0)
+            if cleaned_count > limit then
+                if #cleaned_parts > 0 then return cleaned_parts[1] end
+                s = p
+                break
+            end
             table.insert(cleaned_parts, p)
         end
+        start = separator + 3
     end
-    local s = (#cleaned_parts > 0) and table.concat(cleaned_parts, " / ") or gloss
-    if utf8_char_count(s) <= limit then
-        return s
-    end
-    if #cleaned_parts > 1 and utf8_char_count(cleaned_parts[1]) <= limit then
-        return cleaned_parts[1]
-    end
+    if #cleaned_parts > 0 then return table.concat(cleaned_parts, " / ") end
     local pos = 1
     for _ = 1, limit - 1 do
         local byte = string.byte(s, pos)
@@ -760,8 +902,8 @@ M._lookup_en = lookup_en
 M._compact_gloss = compact_gloss
 M._bucket_of = bucket_of
 M._user_gloss = user
-M._parse_user_gloss = parse_user_gloss
 M._refresh_user_gloss = refresh_user_gloss
+M._user_gloss_zh = user_gloss_zh
 M._user_gloss_en = user_gloss_en
 M._strip_pos = strip_pos
 

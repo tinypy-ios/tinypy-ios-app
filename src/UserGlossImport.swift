@@ -1,10 +1,11 @@
 import Foundation
 
-// english_hints.lua reads this file in the RIME user directory before the built-in glosses:
+// The editable source and its derived index live in the RIME user directory:
 //   word<TAB>reading or *<TAB>gloss         Chinese word, English gloss
 //   en<TAB>English word<TAB>Chinese gloss   English word, Chinese gloss
 // A gloss of "-", "NONE" or nothing hides the word's gloss.
 let userGlossFile = "user_english_gloss.tsv"
+let userGlossIndexFile = "user_english_gloss.idx"
 
 struct UserGlossEntry: Identifiable, Equatable, Sendable {
   var word: String
@@ -34,26 +35,36 @@ struct UserGlossImportResult: Equatable {
   let imported: Int
   let replaced: Int
   let skipped: Int
+  var limited = false
 }
 
 struct UserGlossTable: Sendable {
-  // A 17,000-row increase cost 5.4 MiB. Keep a 5,000-row table near 1.6 MiB
-  // on that estimate, and cap the bytes separately for unusually long glosses.
-  static let maxEntries = 5_000
-  static let maxBytes = 256 * 1024
+  static let maxEntries = 20_000
+  static let maxBytes = 1024 * 1024
+  // Allow room for CRLF, comments and duplicate rows in incoming files.
+  static let maxInputBytes = 2 * maxBytes
 
   var entries: [UserGlossEntry] = []
   private(set) var skipped = 0
   private(set) var invalidUTF8 = false
-  let sourceByteCount: Int
+  private(set) var limited = false
   private var otherLines: [String] = []
 
   private static let blanks = CharacterSet(charactersIn: " \t\r\n\u{0B}\u{0C}")
 
   init(_ data: Data = Data(), preservingOtherLines: Bool = true) {
-    sourceByteCount = data.count
+    let header = UserGlossIndex.header(in: data)
+    let start = header.map { $0.count } ?? 0
+    limited = header?.dropLast().last == UInt8(ascii: "1")
+    let available = data.count - start
+    var source = data.dropFirst(start).prefix(Self.maxInputBytes)
+    if available > Self.maxInputBytes {
+      limited = true
+      // The last line in the prefix may end inside a field or a UTF-8 scalar.
+      source = source.prefix(upTo: source.lastIndex(of: UInt8(ascii: "\n")) ?? source.startIndex)
+    }
     let bom: [UInt8] = [0xef, 0xbb, 0xbf]
-    var lines = data.starts(with: bom) ? data.dropFirst(bom.count) : data[...]
+    var lines = source.starts(with: bom) ? source.dropFirst(bom.count) : source[...]
     var latest: [Data: (line: Int, entry: UserGlossEntry)] = [:]
     var lineNumber = 0
     while !lines.isEmpty {
@@ -68,7 +79,12 @@ struct UserGlossTable: Sendable {
         continue
       }
       if let entry = Self.entry(line) {
-        latest[entry.id] = (lineNumber, entry)
+        let id = entry.id
+        if latest.count < Self.maxEntries || latest[id] != nil {
+          latest[id] = (lineNumber, entry)
+        } else {
+          limited = true
+        }
       } else {
         skipped += 1
         if preservingOtherLines, !line.trimmingCharacters(in: Self.blanks).isEmpty {
@@ -77,14 +93,21 @@ struct UserGlossTable: Sendable {
       }
     }
     entries = latest.values.sorted { $0.line < $1.line }.map(\.entry)
+    if preservingOtherLines { fitStoredPrefix() }
+  }
+
+  static func readImport(at url: URL) throws -> Self {
+    try Self(readPrefix(at: url), preservingOtherLines: false)
   }
 
   static func readStored(at url: URL) throws -> Self {
     do {
-      let table = try Self(Data(contentsOf: url))
+      let table = try Self(readPrefix(at: url))
       guard !table.invalidUTF8 else { throw CocoaError(.fileReadInapplicableStringEncoding) }
       return table
-    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+    } catch let error as CocoaError
+      where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+    {
       // The read error can also mean a broken symlink. Check the item itself before
       // allowing a write to replace it, and propagate permission or other I/O failures.
       do {
@@ -96,6 +119,20 @@ struct UserGlossTable: Sendable {
       }
       throw error
     }
+  }
+
+  private static func readPrefix(at url: URL) throws -> Data {
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    let limit = Self.maxInputBytes + UserGlossIndex.headerSize + 1
+    var data = Data()
+    while data.count < limit {
+      guard let chunk = try handle.read(upToCount: min(64 * 1024, limit - data.count)),
+        !chunk.isEmpty
+      else { break }
+      data.append(chunk)
+    }
+    return data
   }
 
   var data: Data {
@@ -110,15 +147,56 @@ struct UserGlossTable: Sendable {
   }
 
   mutating func merge(_ source: Self) -> UserGlossImportResult {
-    let ids = Set(source.entries.map(\.id))
-    let originalCount = entries.count
+    let existing = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0.line.utf8.count + 1) })
+    var byteCount = existing.values.reduce(0, +) + otherLines.reduce(0) { $0 + $1.utf8.count + 1 }
+    var count = entries.count
+    var accepted: [UserGlossEntry] = []
+    var replaced = 0
+    var importLimited = source.limited
+    for entry in source.entries {
+      let previous = existing[entry.id]
+      let nextBytes = byteCount + entry.line.utf8.count + 1 - (previous ?? 0)
+      let nextCount = count + (previous == nil ? 1 : 0)
+      guard nextBytes <= Self.maxBytes, nextCount <= Self.maxEntries else {
+        importLimited = true
+        break
+      }
+      accepted.append(entry)
+      if previous != nil { replaced += 1 }
+      byteCount = nextBytes
+      count = nextCount
+    }
+    let ids = Set(accepted.map(\.id))
     entries.removeAll { ids.contains($0.id) }
-    let replaced = originalCount - entries.count
     // Keep the last occurrence order for Lua's lowercase English aliases.
-    entries.append(contentsOf: source.entries)
+    entries.append(contentsOf: accepted)
+    limited = limited || importLimited
     return UserGlossImportResult(
-      imported: source.entries.count, replaced: replaced,
-      skipped: source.skipped)
+      imported: accepted.count, replaced: replaced,
+      skipped: source.skipped, limited: importLimited)
+  }
+
+  private mutating func fitStoredPrefix() {
+    var remaining = Self.maxBytes
+    let kept = entries.prefix { entry in
+      remaining -= entry.line.utf8.count + 1
+      return remaining >= 0
+    }
+    if kept.count < entries.count {
+      remaining += entries[kept.count].line.utf8.count + 1
+      entries = Array(kept)
+      limited = true
+    }
+    let comments = otherLines.filter { line in
+      let bytes = line.utf8.count + 1
+      guard bytes <= remaining else {
+        return false
+      }
+      remaining -= bytes
+      return true
+    }
+    limited = limited || comments.count < otherLines.count
+    otherLines = comments
   }
 
   private static func entry(_ line: String) -> UserGlossEntry? {
@@ -181,4 +259,127 @@ struct UserGlossTable: Sendable {
     yue yun za zai zan zang zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhei zhen zheng
     zhi zhong zhou zhu zhua zhuai zhuan zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo
     """.split(whereSeparator: \.isWhitespace))
+}
+
+enum UserGlossIndex {
+  // Both files start with the same generation comment. Publish the index first, so a failure
+  // to publish the TSV leaves the previous table as the source of truth.
+  private static let prefix = Data("# TinyPY-Gloss-v1 ".utf8)
+  static let headerSize = prefix.count + 39  // UUID, space, limit flag, LF
+  private static let bucketCount = 4096
+  private static let recordSize = 16
+
+  private struct Record {
+    let key: Data
+    let gloss: String
+    let hash: UInt32
+    var bucket: Int { Int(hash % UInt32(bucketCount)) }
+  }
+
+  static func header(in data: Data) -> Data? {
+    let header = data.prefix(headerSize)
+    guard header.count == headerSize, header.starts(with: prefix),
+      let generation = String(data: header.dropFirst(prefix.count).prefix(36), encoding: .utf8),
+      UUID(uuidString: generation) != nil,
+      header.suffix(3) == Data(" 0\n".utf8) || header.suffix(3) == Data(" 1\n".utf8)
+    else { return nil }
+    return Data(header)
+  }
+
+  /// Called under the App Group write lock, after any Documents-to-App-Group copy.
+  @discardableResult
+  static func prepare(at source: URL) throws -> Bool {
+    let index = source.deletingLastPathComponent().appendingPathComponent(userGlossIndexFile)
+    let rawHeader: Data
+    do {
+      rawHeader = try leadingBytes(at: source)
+    } catch let error as CocoaError
+      where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+    {
+      return false
+    }
+    if let generation = header(in: rawHeader), (try? leadingBytes(at: index)) == generation {
+      return false
+    }
+    let table = try UserGlossTable.readStored(at: source)
+    if header(in: rawHeader) == nil, table.limited {
+      // Preserve the original, including any tail outside the new limit, without reading it in.
+      let backup = source.deletingLastPathComponent()
+        .appendingPathComponent(".user_english_gloss.untrimmed-\(UUID().uuidString).tsv")
+      try FileManager.default.linkItem(at: source, to: backup)
+    }
+    try save(table, to: source)
+    return true
+  }
+
+  static func save(_ table: UserGlossTable, to source: URL) throws {
+    let directory = source.deletingLastPathComponent()
+    let index = directory.appendingPathComponent(userGlossIndexFile)
+    var generation = prefix
+    generation.append(contentsOf: "\(UUID().uuidString) \(table.limited ? 1 : 0)\n".utf8)
+    var data = generation
+    data.append(table.data)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try encode(table.entries, header: generation).write(to: index, options: .atomic)
+    try data.write(to: source, options: .atomic)
+  }
+
+  private static func leadingBytes(at url: URL) throws -> Data {
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    return try handle.read(upToCount: headerSize) ?? Data()
+  }
+
+  private static func encode(_ entries: [UserGlossEntry], header: Data) -> Data {
+    var glosses: [Data: String] = [:]
+    var aliases: [Data: String] = [:]
+    for entry in entries {
+      if entry.english {
+        glosses[Data("e\(entry.word)".utf8)] = entry.gloss
+        let lower = "e\(entry.word)".utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }
+        aliases[Data(lower)] = entry.gloss
+      } else {
+        // Use the same key as Lua's legacy table, including its separator.
+        glosses[Data("z\(entry.word)|\(entry.reading)".utf8)] = entry.gloss
+      }
+    }
+    // An exact lowercase spelling always wins over an alias from a different spelling.
+    for (key, gloss) in aliases where glosses[key] == nil { glosses[key] = gloss }
+    let records = glosses.map { key, gloss in
+      Record(key: key, gloss: gloss, hash: key.reduce(UInt32(2_166_136_261)) {
+        ($0 ^ UInt32($1)) &* 16_777_619
+      })
+    }.sorted { left, right in
+      if left.bucket != right.bucket { return left.bucket < right.bucket }
+      if left.hash != right.hash { return left.hash < right.hash }
+      return left.key.lexicographicallyPrecedes(right.key)
+    }
+
+    // Little-endian uint32 bucket starts, then (hash, payload offset, key size, gloss size).
+    // Each payload is the original UTF-8 key followed by the gloss. Offsets are absolute.
+    var encoded = header
+    var index = 0
+    for bucket in 0...bucketCount {
+      while index < records.count, records[index].bucket < bucket { index += 1 }
+      append(index, to: &encoded)
+    }
+    var offset = encoded.count + recordSize * records.count
+    for record in records {
+      let glossSize = record.gloss.utf8.count
+      append(Int(record.hash), to: &encoded)
+      append(offset, to: &encoded)
+      append(record.key.count, to: &encoded)
+      append(glossSize, to: &encoded)
+      offset += record.key.count + glossSize
+    }
+    for record in records {
+      encoded.append(record.key)
+      encoded.append(contentsOf: record.gloss.utf8)
+    }
+    return encoded
+  }
+
+  private static func append(_ value: Int, to data: inout Data) {
+    withUnsafeBytes(of: UInt32(value).littleEndian) { data.append(contentsOf: $0) }
+  }
 }

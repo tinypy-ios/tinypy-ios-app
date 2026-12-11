@@ -9,6 +9,7 @@ hides a gloss. The filter must also give byte-identical output in any C library 
 from __future__ import annotations
 
 import locale
+import struct
 import sys
 from pathlib import Path
 
@@ -24,6 +25,7 @@ sys.path.insert(0, str(TINYPY / "tools"))
 from build_gloss_buckets import build
 
 USER_FILE = "user_english_gloss.tsv"
+INDEX_FILE = "user_english_gloss.idx"
 
 ZH_ROWS = [
     ("苹果", "ping guo", "n. apple", "apple"),
@@ -226,22 +228,22 @@ def test_edits_reach_a_running_keyboard(tables, tmp_path):
     (tmp_path / USER_FILE).unlink()
     state.checked = None
     assert lua.comments()["苹果"] == "n. apple"
-    assert state.zh is None and state.en is None
+    assert state.fh is None
 
 
-def test_oversized_saved_glosses_fall_back_and_resume_after_trimming(tables, tmp_path):
+def test_legacy_saved_glosses_keep_the_readable_prefix(tables, tmp_path):
     keyboard = Filter(OURS, tables, tmp_path)
     apple = "苹果\t*\tmy apple"
-    others = [f"词{index}\t*\tgloss" for index in range(4_999)]
+    others = [f"词{index}\t*\tgloss" for index in range(19_999)]
     at_entry_limit = "\n".join([apple, *others])
     duplicate = "苹果\t*\tlast apple"
-    exact_bytes = apple + "\n#" + "x" * (256 * 1024 - len(apple.encode()) - 3)
+    exact_bytes = apple + "\n#" + "x" * (1024 * 1024 - len(apple.encode()) - 3)
     for text, expected in [
         (at_entry_limit, "my apple"),
         (at_entry_limit + "\n" + duplicate, "last apple"),
-        (at_entry_limit + "\nextra\t*\tx", "n. apple"),
+        (at_entry_limit + "\nextra\t*\tx", "my apple"),
         (exact_bytes, "my apple"),
-        (exact_bytes + "x", "n. apple"),
+        (exact_bytes + "x" * 100, "my apple"),
         (apple, "my apple"),
     ]:
         write_user(tmp_path, text)
@@ -283,19 +285,9 @@ def test_parse_matches_upstream_tables(tables, tmp_path):
     write_user(tmp_path, OVERRIDES + "\nen\tWorld\tn. 世界\n苹果\tPING  GUO\tspaced\n")
     ours = Filter(OURS, tables, tmp_path)
     upstream = Filter(UPSTREAM, tables, tmp_path)
-    ours.comments()
-    upstream.comments()
-
-    def as_dict(table):
-        return dict(table.items()) if table is not None else None
-
-    mine = ours.module._user_gloss
-    theirs = upstream.module._cache
-    assert as_dict(mine.zh) == as_dict(theirs.user_zh)
-    # Ours keeps exact words and lowercase aliases apart; with no case conflicts the union
-    # equals 2.1.4's single table.
-    assert {**as_dict(mine.en.lower), **as_dict(mine.en.exact)} == as_dict(theirs.user_en)
-    assert as_dict(mine.zh)["苹果|ping_guo"] == "spaced"
+    assert ours.comments() == upstream.comments()
+    assert ours.module._user_gloss_zh("苹果", "ping guo") == ("spaced", True)
+    assert ours.module._user_gloss_en("World") == ("n. 世界", True)
 
 
 # ---------- locale independence over the full tables ----------
@@ -321,6 +313,55 @@ function(M, env, rows, show_pos)
 end
 """
 
+# The in-memory reference uses the 4301 key order with the 3801 size limits. Inject only
+# its two lookup functions so both paths go through the same candidate filter and formatter.
+IN_MEMORY_REFERENCE = r"""
+return function(M, text)
+  local zh, exact, aliases = {}, {}, {}
+  local ws = "[ \t\r\n\f\v]+"
+  local function lower(s)
+    return (s:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end))
+  end
+  local function trim(s) return (s:gsub("^" .. ws, ""):gsub(ws .. "$", "")) end
+  for line in text:gmatch("[^\n]+") do
+    line = line:gsub("\r$", "")
+    if line:sub(1, 1) ~= "#" then
+      local a, b, c = line:match("^([^\t]+)\t([^\t]+)\t([^\t]*)$")
+      if a then
+        a, b, c = trim(a), trim(b), trim(c)
+        if lower(a) == "en" and b ~= "" then
+          exact[b], aliases[lower(b)] = c, c
+        elseif a ~= "" and b ~= "" then
+          zh[a .. "|" .. lower(b):gsub(ws, "_")] = c
+        end
+      end
+    end
+  end
+  local function resolved(value)
+    if value == nil then return nil, false end
+    if value == "-" or value == "NONE" or value == "" then return nil, true end
+    return value, true
+  end
+  local function zh_lookup(word, reading)
+    return resolved(zh[word .. "|" .. reading:gsub(" ", "_")] or zh[word .. "|*"])
+  end
+  local function en_lookup(word)
+    local lw = lower(word)
+    return resolved(exact[word] or exact[lw] or aliases[lw])
+  end
+  local replaced = 0
+  for i = 1, 100 do
+    local name = debug.getupvalue(M.func, i)
+    if not name then break end
+    if name == "user_gloss_zh" or name == "user_gloss_en" then
+      debug.setupvalue(M.func, i, name == "user_gloss_zh" and zh_lookup or en_lookup)
+      replaced = replaced + 1
+    end
+  end
+  assert(replaced == 2)
+end
+"""
+
 # Locales whose ctype tables differ from "C" for bytes >= 0x80: macOS UTF-8 (0x85 and 0xA0
 # are spaces), Windows-1252 (0xA0 is a space, 0xC0-0xFF are letters, tolower changes them).
 OTHER_LOCALES = ("en_US.UTF-8", "C.UTF-8", "English_United States.1252", "en_US.ISO8859-1")
@@ -339,11 +380,18 @@ def full_rows():
     return zh, en
 
 
-def run_full(bucket: Path, zh, en, user_dir: Path) -> dict[str, bytes]:
+def run_full(
+    bucket: Path, zh, en, user_dir: Path, reference: bytes | None = None, *, require_index=False
+) -> dict[str, bytes]:
     # Strings cross as latin-1 so a corrupted UTF-8 byte shows up instead of failing to decode.
     runtime = lua54.LuaRuntime(unpack_returned_tuples=True, encoding="latin-1")
     runtime.globals().rime_api = runtime.table_from({"get_user_data_dir": lambda: str(user_dir)})
     module = runtime.execute(OURS.read_bytes())
+    if require_index:
+        module._refresh_user_gloss(True)
+        assert module._user_gloss.directory is not None
+    if reference is not None:
+        runtime.execute(IN_MEMORY_REFERENCE)(module, reference)
     driver = runtime.eval(FULL_DRIVER)
     env = runtime.table_from({"bucket_path": str(bucket), "delimiter": " ", "max_len": 36,
                               "strict_full_pinyin": False,
@@ -393,6 +441,135 @@ def test_full_tables_identical_in_every_locale(tmp_path_factory):
         pytest.skip("no non-C locale available")
 
 
+def large_gloss_table():
+    personal = [
+        ("苹果", "ping_guo", "n. my apple / v. edit"),
+        ("苹果", "*", "n. fallback"),
+        ("行", "xing", "NONE"),
+        ("行", "hang", "n. line"),
+        ("你好", "*", "-"),
+        ("包子", "*", ""),
+        ("花", "*", "v. spend"),
+        ("en", "hello", "int. 小写"),
+        ("en", "Hello", "int. 大写"),
+        ("en", "WOrld", "n. 世界"),
+        ("en", "BU.N+", "n. 点心"),
+        # These exact spellings share an FNV-1a value and still resolve separately.
+        ("en", "gloss95d7dfe6c5d53059", "n. 第一个词"),
+        ("en", "gloss82d12eb47a392c2e", "n. 第二个词"),
+    ]
+    zh = [(chr(0x4E00 + i), "shi", "shi") for i in range(10_000)]
+    en = [(f"user{i}", "", "user") for i in range(20_000 - len(zh) - len(personal))]
+    personal.extend((word, "shi", f"n. example {i} / v. test") for i, (word, _, _) in enumerate(zh))
+    personal.extend(("en", word, f"n. 自定义词语{i}") for i, (word, _, _) in enumerate(en))
+    assert len(personal) == 20_000
+    raw = "".join("\t".join(row) + "\n" for row in personal).encode()
+    assert 256 * 1024 < len(raw) < 1024 * 1024
+    return raw, personal, zh, en
+
+
+def write_index_fixture(folder, raw, personal):
+    """Encode the wire format on hosts without Swift, independently of the Lua reader."""
+    header = b"# TinyPY-Gloss-v1 00000000-0000-0000-0000-000000000001 0\n"
+    entries, aliases = {}, {}
+    for word, reading, gloss in personal:
+        if word == "en":
+            entries[("e" + reading).encode()] = gloss.encode()
+            aliases[("e" + reading.lower()).encode()] = gloss.encode()
+        else:
+            entries[("z" + word + "|" + reading).encode()] = gloss.encode()
+
+    def make_record(key, value):
+        fingerprint = 2166136261
+        for byte in key:
+            fingerprint = ((fingerprint ^ byte) * 16777619) & 0xFFFFFFFF
+        return fingerprint % 4096, fingerprint, key, value
+
+    records = sorted(make_record(k, v) for k, v in (aliases | entries).items())
+    starts = []
+    index = 0
+    for bucket in range(4097):
+        while index < len(records) and records[index][0] < bucket:
+            index += 1
+        starts.append(index)
+    descriptors = bytearray()
+    payload = bytearray()
+    start = len(header) + len(starts) * 4 + len(records) * 16
+    for _, fingerprint, key, value in records:
+        descriptors.extend(struct.pack("<4I", fingerprint, start + len(payload), len(key), len(value)))
+        payload.extend(key + value)
+    (folder / USER_FILE).write_bytes(header + raw)
+    (folder / INDEX_FILE).write_bytes(header + struct.pack("<4097I", *starts) + descriptors + payload)
+
+
+def assert_indexed_parity(folder, raw, zh, en):
+    bucket = folder / "english_gloss.bkt"
+    build(DATA / "english_gloss.tsv", bucket, en_to_zh=DATA / "en_to_zh_gloss.tsv")
+    bundled_zh, bundled_en = full_rows()
+    zh = bundled_zh + zh + [(w, r, pre) for w, r, pre in CANDIDATES if r]
+    en = bundled_en + en + [(w, r, pre) for w, r, pre in CANDIDATES if not r]
+    extra = ("WORLD", "bu.n+", "miss", "gloss95d7dfe6c5d53059", "gloss82d12eb47a392c2e")
+    en += [(word, "", word) for word in extra]
+    expected = run_full(bucket, zh, en, folder, reference=raw)
+    actual = run_full(bucket, zh, en, folder, require_index=True)
+    differences = 0
+    for key, text in expected.items():
+        want, got = text.split(b"\n"), actual[key].split(b"\n")
+        differences += sum(a != b for a, b in zip(want, got, strict=True))
+    print(f"{differences} differences across {2 * (len(zh) + len(en)):,} candidate lookups")
+    assert differences == 0
+
+
+def test_indexed_glosses_match_in_memory_over_all_tables(tmp_path):
+    raw, personal, zh, en = large_gloss_table()
+    write_index_fixture(tmp_path, raw, personal)
+    assert_indexed_parity(tmp_path, raw, zh, en)
+
+
+def test_index_generation_changes_and_mismatches(tables, tmp_path):
+    raw = "苹果\t*\tn. first\n".encode()
+    write_index_fixture(tmp_path, raw, [("苹果", "*", "n. first")])
+    keyboard = Filter(OURS, tables, tmp_path)
+    state = keyboard.module._user_gloss
+    assert keyboard.comments()["苹果"] == "n. first"
+    assert state.directory is not None
+
+    source = tmp_path / USER_FILE
+    index = tmp_path / INDEX_FILE
+    header = source.read_bytes().split(b"\n", 1)[0] + b"\n"
+    changed = header.replace(b"000001 0", b"000002 0")
+    staged_index = tmp_path / "next.idx"
+    staged_index.write_bytes(
+        index.read_bytes().replace(header, changed, 1).replace(b"n. first", b"n. fresh", 1)
+    )
+    # On Windows, close the old index before replacing its name.
+    keyboard.module.fini(keyboard.env)
+    staged_index.replace(index)
+    assert keyboard.comments()["苹果"] == "n. first"
+    assert state.directory is None  # Interrupted write: keep using the committed TSV.
+
+    source.write_bytes(changed + raw.replace(b"n. first", b"n. fresh"))
+    state.checked = None
+    assert keyboard.comments()["苹果"] == "n. fresh"
+    assert state.directory is not None
+    for i in range(200):
+        assert keyboard.module._user_gloss_en(f"miss{i}") == (None, False)
+    assert state.hot_n == 64
+
+
+def test_index_formats_a_single_gloss_at_the_byte_limit(tables, tmp_path):
+    overhead = len("苹果\t*\tn. startend\n".encode())
+    gloss = "n. start" + " " * (1024 * 1024 - overhead) + "end"
+    raw = f"苹果\t*\t{gloss}\n".encode()
+    assert len(raw) == 1024 * 1024
+    write_index_fixture(tmp_path, raw, [("苹果", "*", gloss)])
+    keyboard = Filter(OURS, tables, tmp_path)
+    row = [("苹果", "ping guo", "pingguo")]
+    assert keyboard.comments(candidates=row)["苹果"] == "n. start end"
+    assert keyboard.comments(show_pos=False, candidates=row)["苹果"] == "start end"
+    assert keyboard.module._user_gloss.directory is not None
+
+
 def test_locale_sensitive_classes_are_gone():
     import re
 
@@ -417,9 +594,6 @@ def test_case_variants_do_not_override_each_other(tables, tmp_path, lines):
     write_user(tmp_path, chr(10).join(lines) + chr(10))
     f = Filter(OURS, tables, tmp_path)
     f.comments()
-    en = f.module._user_gloss.en
-    assert en.exact["hello"] == "int. new"
-    assert en.exact["Hello"] == "int. old"
     state = f.module
     assert state._user_gloss_en("hello")[0] == "int. new"
     assert state._user_gloss_en("Hello")[0] == "int. old"
