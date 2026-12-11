@@ -11,6 +11,19 @@ private let stripTrailingGap: CGFloat = 4
 // The page step and the cell height must stay equal; 50 pt rows misaligned the last page.
 private let expandedRowHeight: CGFloat = 44
 
+private func expandedCandidateViewportHeight(_ keyboardHeight: CGFloat) -> CGFloat {
+  max(0, (keyboardHeight / expandedRowHeight).rounded(.down)) * expandedRowHeight
+}
+
+@available(iOS 17.0, *)
+private struct CandidateRowScrollBehavior: ScrollTargetBehavior {
+  func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+    let offset = (target.rect.minY / expandedRowHeight).rounded() * expandedRowHeight
+    let bottom = max(0, context.contentSize.height - context.containerSize.height)
+    target.rect.origin.y = min(max(0, offset), bottom)
+  }
+}
+
 private enum CandidateCoordinateSpace: Hashable {
   case grid, strip
 }
@@ -172,11 +185,12 @@ struct CandidateBarView: View {
     .id(expanded)
   }
 
+  @ViewBuilder
   private func expandedGrid(
     width: CGFloat, height: CGFloat, first: Int, columns: Int, rows: Int, proxy: ScrollViewProxy
   ) -> some View {
     let cellWidth = width / CGFloat(columns)
-    return ScrollView(.vertical) {
+    let scroll = ScrollView(.vertical) {
       LazyVStack(alignment: .leading, spacing: 0) {
         ForEach(0..<rows, id: \.self) { row in
           HStack(spacing: 0) {
@@ -192,7 +206,7 @@ struct CandidateBarView: View {
               }
             }
           }
-          .frame(width: width, alignment: .leading)
+          .frame(width: width, height: expandedRowHeight, alignment: .leading)
           .overlay(alignment: .bottom) {
             if row < rows - 1 {
               Rectangle().fill(candidateRowDividerColor(colorScheme))
@@ -222,6 +236,11 @@ struct CandidateBarView: View {
     }
     .onPreferenceChange(CandidateViewport.self) { frames in
       gridContent = frames.content ?? .zero
+    }
+    if #available(iOS 17.0, *) {
+      scroll.scrollTargetBehavior(CandidateRowScrollBehavior())
+    } else {
+      scroll
     }
   }
 
@@ -300,6 +319,7 @@ struct CandidateBarView: View {
   var body: some View {
     let barHeight = getBarHeight(totalHeight)
     let keyboardHeight = getKeyboardHeight(totalHeight)
+    let gridHeight = expandedCandidateViewportHeight(keyboardHeight)
     let hasAuxPreedit = !auxUp.isEmpty || !preedit.isEmpty
     let compactPreedit = usesModernPhoneKeycapStyle
     let preeditHeight: CGFloat = compactPreedit ? 11 : barHeight * auxPreeditRatio
@@ -314,7 +334,7 @@ struct CandidateBarView: View {
     let columns = candidateGridColumns(gridWidth)
     let rows = (candidates.count - widths.count + columns - 1) / columns
     let pageRows = candidatePageRows(
-      offset: -gridContent.minY, contentHeight: gridContent.height, viewportHeight: keyboardHeight,
+      offset: -gridContent.minY, contentHeight: gridContent.height, viewportHeight: gridHeight,
       rowPitch: expandedRowHeight, rowCount: rows)
 
     return ScrollViewReader { proxy in
@@ -353,14 +373,14 @@ struct CandidateBarView: View {
           }
         }
         if expanded {
-          HStack(spacing: 0) {
+          HStack(alignment: .top, spacing: 0) {
             if !tabActions.isEmpty {
               CandidateTabActionColumnView(
                 inputContext: inputContext, actions: tabActions, width: tabWidth,
                 actionHeight: 44, paddingBottom: 0, height: keyboardHeight)
             }
             expandedGrid(
-              width: gridWidth, height: keyboardHeight, first: widths.count, columns: columns,
+              width: gridWidth, height: gridHeight, first: widths.count, columns: columns,
               rows: rows, proxy: proxy)
             pageControls(
               keyWidth: actionWidth, keyHeight: keyboardHeight / 4, pageRows: pageRows,

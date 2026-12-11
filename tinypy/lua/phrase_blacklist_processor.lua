@@ -283,14 +283,11 @@ function M.func(key, env)
     end
 
     local code = candidate_code(cand, ctx)
-    local recorded = false
-    if code ~= "" then
-        -- 1. 写入共享黑名单（可屏蔽系统内置词与用户词，并清零恢复计数）
-        recorded = store.add(code, cand.text)
-        if recorded then
-            append_migration_event("D", store.normalize_code(code), cand.text, 0)
-        end
+    -- 1. 先写入黑名单，再更改用户词库和候选菜单。
+    if code == "" or not store.add(code, cand.text) then
+        return kAccepted
     end
+    append_migration_event("D", store.normalize_code(code), cand.text, 0)
 
     -- 2. 若底层 librime-lua 支持，同时从 userdb 降权/删除当前选中项
     if ctx.delete_current_selection then
@@ -302,7 +299,7 @@ function M.func(key, env)
         pcall(function() ctx:refresh_non_confirmed_composition() end)
     end
     -- iOS asks for a result when it sends the same key from the candidate menu.
-    if recorded and ctx.get_property and ctx:get_property("_tinypy_delete_result") == "pending" then
+    if ctx.get_property and ctx:get_property("_tinypy_delete_result") == "pending" then
         ctx:set_property("_tinypy_delete_result", "applied")
     end
     return kAccepted

@@ -11,6 +11,7 @@ local S = {}
 S.loaded = false
 S.path = nil
 S.map = {} -- map["code\tword"] = recovery_hits (integer >= 0; nil means not deleted)
+local windows = package.config:sub(1, 1) == "\\"
 
 function S.utf8_len(s)
     if not s then return 0 end
@@ -148,6 +149,10 @@ function S.load(override_path, force)
     S.path = target
     S.map = {}
     local fh = io.open(target, "r")
+    if not fh and windows then
+        -- A Windows writer may have stopped between moving the old file and publishing the new one.
+        fh = io.open(target .. ".previous", "r")
+    end
     if fh then
         for line in fh:lines() do
             line = line:gsub("\r$", "")
@@ -172,56 +177,60 @@ function S.load(override_path, force)
     return true
 end
 
-function S.save()
-    if not S.path or S.path == "" then return false end
+local function replace_snapshot(tmp, path)
+    if not windows then
+        return os.rename(tmp, path)
+    end
+
+    -- Windows Lua cannot rename over an existing file. Keep the old snapshot until publish.
+    local previous = path .. ".previous"
+    local current = io.open(path, "rb")
+    if current then
+        if not current:close() then return false end
+        local removed, _, errno = os.remove(previous)
+        if not removed and errno ~= 2 then return false end -- ENOENT
+        if not os.rename(path, previous) then return false end
+    end
+    if not os.rename(tmp, path) then
+        if current and not os.rename(previous, path) then
+            -- Keep the backup for load() if Windows will not let us move it back.
+            return false
+        end
+        return false
+    end
+    -- The canonical snapshot is committed. A leftover backup is harmless and tried again on save.
+    os.remove(previous)
+    return true
+end
+
+local function write_snapshot(fh)
     local keys = {}
-    for k, v in pairs(S.map) do
-        if v ~= nil then table.insert(keys, k) end
+    for k in pairs(S.map) do
+        table.insert(keys, k)
     end
     table.sort(keys)
 
-    local function write_lines(fh)
-        fh:write("# RimeInput-DeletedPhrases-v1\n")
-        for _, k in ipairs(keys) do
-            local hits = S.map[k] or 0
-            if hits > 0 then
-                fh:write(k .. "\t" .. tostring(hits) .. "\n")
-            else
-                fh:write(k .. "\n")
-            end
-        end
+    if not fh:write("# RimeInput-DeletedPhrases-v1\n") then return false end
+    for _, k in ipairs(keys) do
+        local hits = S.map[k]
+        local suffix = hits > 0 and "\t" .. tostring(hits) or ""
+        if not fh:write(k, suffix, "\n") then return false end
     end
+    return true
+end
 
+function S.save()
+    if not S.path or S.path == "" then return false end
     local tmp = S.path .. ".tmp"
     local fh = io.open(tmp, "wb")
-    if not fh then
-        fh = io.open(S.path, "wb")
-        if not fh then return false end
-        write_lines(fh)
-        fh:close()
-        return true
-    end
+    if not fh then return false end
 
-    write_lines(fh)
-    fh:flush()
-    fh:close()
-
-    -- On Windows os.rename fails if destination exists; remove old before rename.
-    local ok = os.rename(tmp, S.path)
-    if not ok then
-        os.remove(S.path)
-        ok = os.rename(tmp, S.path)
-        if not ok then
-            local direct = io.open(S.path, "wb")
-            if direct then
-                write_lines(direct)
-                direct:flush()
-                direct:close()
-                os.remove(tmp)
-                return true
-            end
-            return false
-        end
+    local written = write_snapshot(fh)
+    local flushed = written and fh:flush()
+    local closed = fh:close()
+    if not (written and flushed and closed and replace_snapshot(tmp, S.path)) then
+        os.remove(tmp)
+        return false
     end
     return true
 end
@@ -253,10 +262,13 @@ function S.add(code, word)
     local nc = S.normalize_code(code)
     if nc == "" then return false end
     local key = nc .. "\t" .. word
-    if S.map[key] == 0 then return true end
+    local previous = S.map[key]
+    if previous == 0 then return true end
     -- Reset recovery hit counter to 0 whenever the user explicitly deletes again.
     S.map[key] = 0
-    return S.save()
+    if S.save() then return true end
+    S.map[key] = previous
+    return false
 end
 
 function S.remove(code, word)
@@ -264,9 +276,12 @@ function S.remove(code, word)
     local nc = S.normalize_code(code)
     if nc == "" then return false end
     local key = nc .. "\t" .. word
-    if S.map[key] == nil then return false end
+    local previous = S.map[key]
+    if previous == nil then return false end
     S.map[key] = nil
-    return S.save()
+    if S.save() then return true end
+    S.map[key] = previous
+    return false
 end
 
 -- 记录一次明确提交多字词的恢复计数：
@@ -282,11 +297,13 @@ function S.record_commit_recovery(word, syllables, raw_code, threshold)
     local suffix = "\t" .. word
     local slen = #suffix
     local matched_keys = {}
+    local previous = {}
     for k, v in pairs(S.map) do
         if v ~= nil and #k > slen and k:sub(-slen) == suffix then
             local dc = k:sub(1, #k - slen)
             if S.code_matches_commit(dc, syllables, raw_code) then
                 table.insert(matched_keys, k)
+                previous[k] = v
             end
         end
     end
@@ -297,7 +314,7 @@ function S.record_commit_recovery(word, syllables, raw_code, threshold)
 
     local recovered = 0
     for _, k in ipairs(matched_keys) do
-        local next_hits = (S.map[k] or 0) + 1
+        local next_hits = previous[k] + 1
         if next_hits >= limit then
             S.map[k] = nil
             recovered = recovered + 1
@@ -305,7 +322,10 @@ function S.record_commit_recovery(word, syllables, raw_code, threshold)
             S.map[k] = next_hits
         end
     end
-    S.save()
+    if not S.save() then
+        for k, v in pairs(previous) do S.map[k] = v end
+        return 0, 0
+    end
     return #matched_keys, recovered
 end
 

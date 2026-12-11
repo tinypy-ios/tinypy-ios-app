@@ -7,7 +7,7 @@ import UIPanel
 public func reportCandidateAction(
   _ noticeGeneration: UInt64, _ result: String, _ reason: String, _ deleteWord: String
 ) {
-  let failed = result == "failed"
+  let failed = result != "applied" && result != "applied_by_text"
   let fields = failed ? "result=failed reason=\(reason)" : "result=\(result)"
   logLatency("candidate_action", fields: fields)
   guard !deleteWord.isEmpty else { return }
@@ -154,6 +154,7 @@ struct CandidateView: View {
         if !comment.isEmpty {
           Text(attributedGloss(comment)).font(.system(size: candidateCommentFontSize))
             .foregroundStyle(candidateGlossColor(colorScheme))
+            .layoutPriority(1)
         }
       }
       .lineLimit(1)
