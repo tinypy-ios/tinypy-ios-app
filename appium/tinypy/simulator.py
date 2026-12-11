@@ -63,65 +63,6 @@ def collect_keyboard_logs(udid: str, artifacts: Path) -> None:
     )
 
 
-def png_size(path: Path) -> tuple[int, int]:
-    header = path.read_bytes()[16:24]
-    return int.from_bytes(header[:4], "big"), int.from_bytes(header[4:], "big")
-
-
-def choose_duo_screen(udid: str, artifacts: Path) -> None:
-    """Give the iPhone Duo's primary screen the inner screen's size, unless asked not to.
-
-    The Duo simulator boots on its 466 x 678 pt cover screen. simctl lists the
-    inner screen too (2007 x 2853 px, 669 x 951 pt), but powering it on left it
-    black and powering the cover screen off hung for two minutes: iOS stays on the
-    cover screen. So the inner screen is stood in for by resizing the primary screen
-    to the inner screen's pixel size. TINYPY_E2E_DUO_SCREEN=cover keeps the cover
-    screen. Every step is written to duo-screens.txt and none is fatal.
-    """
-    wanted = os.environ.get("TINYPY_E2E_DUO_SCREEN", "inner")
-    notes = [f"wanted: {wanted}"]
-
-    def attempt(*arguments: str) -> str | None:
-        try:
-            output = simctl("io", udid, *arguments, timeout=120)
-            notes.append(f"ok: io {' '.join(arguments)}")
-            return output
-        except (RuntimeError, subprocess.TimeoutExpired) as error:
-            notes.append(f"failed: io {' '.join(arguments)}: {error}")
-            return None
-
-    def primary_size(label: str) -> tuple[int, int] | None:
-        shot = artifacts / f"duo-screen-{label}.png"
-        if attempt("screenshot", "--display=1", str(shot)) is None:
-            return None
-        with suppress(OSError):
-            return png_size(shot)
-        return None
-
-    listing = attempt("enumerate") or ""
-    sizes: dict[str, tuple[int, int]] = {}
-    for block in listing.split("Screen ID: ")[1:]:
-        size = re.search(r"Pixel Size: \{(\d+), (\d+)\}", block)
-        if "Screen Type: Integrated" in block and size:
-            sizes[block.split()[0]] = (int(size.group(1)), int(size.group(2)))
-    notes.append(f"integrated screens: {sizes}")
-    before = primary_size("before")
-    notes.append(f"primary before: {before}")
-    inner = max(sizes.values(), key=lambda size: size[0] * size[1], default=None)
-    if wanted == "inner" and inner and before and inner != before:
-        width, height = inner
-        for geometry in (f"{width}x{height}@3", f"{width // 3}x{height // 3}@3"):
-            attempt("screenConfig", "--display=1", "geometry", geometry)
-            time.sleep(5)
-            after = primary_size("after")
-            notes.append(f"primary after {geometry}: {after}")
-            if after and after != before:
-                break
-    (artifacts / "duo-screens.txt").write_text(
-        "\n".join(notes) + "\n", encoding="utf-8"
-    )
-
-
 def wait_for_boot(udid: str, pause: float = 10) -> None:
     """Block until the simulator has booted.
 
@@ -268,6 +209,11 @@ class Simulator:
     bundle_id: str
     extension_id: str
     extension_path: Path
+    display_id: int | None = None
+
+    def capture_display(self, target: Path, *, timeout: int = 30) -> None:
+        display = () if self.display_id is None else (f"--display={self.display_id}",)
+        simctl("io", self.udid, "screenshot", *display, str(target), timeout=timeout)
 
     def app_group(self) -> Path:
         identifier = read_plist(self.extension_path.parent / "Info.plist")[
@@ -386,8 +332,6 @@ def boot_simulator(app: Path, artifacts: Path) -> Generator[Simulator, None, Non
     try:
         simctl("boot", udid)
         wait_for_boot(udid)
-        if DEVICE_NAME.startswith("iPhone Duo"):
-            choose_duo_screen(udid, artifacts)
         simctl("install", udid, str(app), timeout=600)
         installed = Path(
             simctl("get_app_container", udid, bundle_id, "app", timeout=300)

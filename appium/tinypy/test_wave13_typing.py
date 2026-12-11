@@ -1,0 +1,258 @@
+import json
+import os
+import subprocess
+import time
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from appium.webdriver.webdriver import WebDriver
+from selenium.common.exceptions import WebDriverException
+
+from tinypy import personal_gloss
+from tinypy import test_full_access as access
+from tinypy import test_typing as typing
+from tinypy.latency import LOG_PREDICATE, parse_ndjson
+from tinypy.simulator import Simulator, simctl
+
+session = typing.session
+
+CANCEL = "TinyPYUserGloss-Cancel"
+FOCUS_TO_KEY_MS = 80
+TOUCH_HOLD = 0.035
+PROBE_ERRORS = (AssertionError, OSError, WebDriverException, pytest.fail.Exception)
+
+
+@pytest.fixture
+def artifacts(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Path:
+    name = os.environ.get("TINYPY_E2E_ARTIFACTS")
+    if name is None:
+        pytest.skip("TINYPY_E2E_ARTIFACTS is not set")
+    root = Path(name)
+    folder = root / request.node.name.removeprefix("test_").replace("_", "-")
+    folder.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("TINYPY_E2E_ARTIFACTS", str(folder))
+    return folder
+
+
+def focus_and_type(
+    driver: WebDriver,
+    simulator: Simulator,
+    artifacts: Path,
+    probe: dict,
+    key_point: tuple[int, int],
+    source_field: str | None = None,
+) -> None:
+    target_id = probe["field"]
+    target = typing.element(driver, target_id)
+    initial = target.get_attribute("value") or ""
+    assert initial != probe["letter"], "Probe would match the field before typing"
+    assert target.get_attribute("focused") != "true", f"{target_id} already focused"
+    if source_field:
+        source_before = access.field_value(driver, source_field)
+        assert typing.element(driver, source_field).get_attribute("focused") == "true"
+    rect = target.rect
+    target_point = (
+        round(rect["x"] + rect["width"] / 2),
+        round(rect["y"] + rect["height"] / 2),
+    )
+    probe.update(
+        initial=initial,
+        field_point=target_point,
+        key_point=key_point,
+        requested_focus_release_to_key_release_ms=FOCUS_TO_KEY_MS,
+    )
+    # One W3C event sequence puts both touches on the simulator's timeline.
+    # WebDriver round-trip time would swamp an interval measured across two requests.
+    probe["action_started_at"] = time.time()
+    try:
+        typing.tap_points_fingers(
+            driver, [target_point, key_point], TOUCH_HOLD, FOCUS_TO_KEY_MS / 1000
+        )
+    finally:
+        probe["action_returned_at"] = time.time()
+
+    def delivered(current: WebDriver) -> bool:
+        items = typing.by_id(current, target_id)
+        if items:
+            probe["observed"] = items[0].get_attribute("value") or ""
+            probe["focused"] = items[0].get_attribute("focused") == "true"
+        return probe.get("focused", False) and probe.get("observed") == probe["letter"]
+
+    typing.wait(driver, 8).until(
+        delivered,
+        message=f"{probe['letter']!r} did not appear in newly focused {target_id}",
+    )
+    assert typing.by_id(driver, f"{typing.KEY_PREFIX}{probe['letter']}"), (
+        "The field received a letter without the TinyPY keyboard becoming active"
+    )
+    if source_field:
+        probe["previous_field_before"] = source_before
+        probe["previous_field_after"] = access.field_value(driver, source_field)
+        assert probe["previous_field_after"] == source_before, probe
+    name = f"early-key-{probe['trial']}-{probe['case']}"
+    typing.screenshot(simulator, artifacts, name)
+    assert (artifacts / f"{name}.png").is_file(), f"Missing {name}.png"
+    probe["screenshot"] = f"{name}.png"
+
+
+def save_early_trace(simulator: Simulator, artifacts: Path, probes: list[dict]) -> None:
+    raw = simctl(
+        "spawn",
+        simulator.udid,
+        "log",
+        "show",
+        "--info",
+        "--style",
+        "ndjson",
+        "--predicate",
+        LOG_PREDICATE,
+        "--last",
+        typing.LOG_WINDOW,
+        timeout=120,
+    )
+    (artifacts / "early-key-trace.ndjson").write_text(raw + "\n", encoding="utf-8")
+    events = parse_ndjson(raw)
+    queue = []
+    for line in raw.splitlines():
+        if "queue_replayed=" not in line and "queue_dropped=" not in line:
+            continue
+        record = json.loads(line)
+        queue.append(
+            (
+                datetime.fromisoformat(record["timestamp"]).timestamp(),
+                record.get("processID"),
+                record.get("eventMessage", ""),
+            )
+        )
+    for probe in probes:
+        if "action_returned_at" not in probe:
+            continue
+        start = probe["action_started_at"]
+        end = probe["action_returned_at"] + 0.25
+        probe["keyboard_events"] = [
+            {
+                "event": event.kind,
+                "pid": event.pid,
+                "keyboard_uptime_ns": event.timestamp_ns,
+                "since_request_ms": round((event.logged_at - start) * 1000, 2),
+            }
+            for event in events
+            if event.logged_at is not None
+            and start <= event.logged_at <= end
+            and event.kind
+            in {
+                "view_will_appear",
+                "view_will_appear_finished",
+                "view_did_appear_gap_ms",
+                "keyboard_view_first_frame",
+                "key_touch_received",
+                "key_touch_finished",
+            }
+        ]
+        probe["queue_dispositions"] = [
+            {"pid": pid, "message": message}
+            for when, pid, message in queue
+            if start <= when <= end
+        ]
+
+
+def test_early_key(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
+    simulator, driver = session
+    typing.enable_keyboard(driver)
+    access.home_screen(driver, simulator)
+    access.open_user_gloss(driver)
+
+    def new_modal() -> None:
+        if typing.by_id(driver, CANCEL):
+            typing.element(driver, CANCEL).click()
+            typing.wait(driver).until(lambda _: not typing.by_id(driver, CANCEL))
+        typing.element(driver, access.GLOSS_ADD_ID).click()
+        typing.element(driver, access.GLOSS_WORD_ID)
+
+    new_modal()
+    typing.element(driver, access.GLOSS_WORD_ID).click()
+    assert typing.select_tinypy(driver), "TinyPY did not appear in the two-field editor"
+    access.set_ascii_mode(driver, False)
+    typing.calibrate_keyboard(driver)
+    centers = access.key_centers(driver, "ns")
+
+    records = []
+    failures = []
+    trace_error = None
+    try:
+        for trial in range(1, 6):
+            for case, identifier, letter, previous in (
+                ("fresh", access.GLOSS_WORD_ID, "n", None),
+                ("switch", access.GLOSS_TEXT_ID, "s", access.GLOSS_WORD_ID),
+            ):
+                probe = {
+                    "trial": trial,
+                    "case": case,
+                    "field": identifier,
+                    "letter": letter,
+                }
+                records.append(probe)
+                try:
+                    new_modal()
+                    if previous:
+                        typing.element(driver, previous).click()
+                        assert typing.select_tinypy(driver), (
+                            "TinyPY missing before field switch"
+                        )
+                    else:
+                        assert not typing.by_id(driver, f"{typing.KEY_PREFIX}n"), (
+                            "TinyPY keys were visible before the fresh field received focus"
+                        )
+                    focus_and_type(
+                        driver, simulator, artifacts, probe, centers[letter], previous
+                    )
+                except PROBE_ERRORS as error:
+                    probe["error"] = f"{type(error).__name__}: {error}"
+                    failures.append(f"{trial} {case}: {probe['error']}")
+                    typing.screenshot(
+                        simulator, artifacts, f"early-key-{trial}-{case}-failed"
+                    )
+    finally:
+        try:
+            save_early_trace(simulator, artifacts, records)
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+            trace_error = str(error)
+        (artifacts / "early-key.json").write_text(
+            json.dumps(
+                {"trials": records, "trace_error": trace_error},
+                indent=2,
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    assert not failures, "\n".join(failures)
+
+
+def test_populated_gloss(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
+    simulator, driver = session
+    typing.enable_keyboard(driver)
+    typing.open_editor(driver, simulator)
+    memory = {
+        "simulator_udid": simulator.udid,
+        "runtime": simulator.runtime,
+        "budget_bytes": typing.FOOTPRINT_BUDGET,
+        "populated_gloss": {},
+    }
+
+    def save_memory() -> None:
+        (artifacts / "memory.json").write_text(
+            json.dumps(memory, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+
+    for rows in (5_000, personal_gloss.LARGE_TABLE_ROWS):
+        record = memory["populated_gloss"][str(rows)] = {"requested_rows": rows}
+        personal_gloss.measure_trial(
+            driver,
+            simulator,
+            artifacts,
+            record,
+            save_memory,
+            {"hold": 0.08, "gap": 0.20, "single": True},
+        )

@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +30,11 @@ def unpack(download: Path) -> Path:
 def main(download: Path) -> int:
     artifacts = Path("artifacts/tinypy").resolve()
     artifacts.mkdir(parents=True, exist_ok=True)
+    grammar = (
+        Path(__file__).resolve().parents[2] / "tinypy/tests/data/grammar-ab-paired.tsv"
+    )
+    if grammar.is_file():
+        shutil.copy2(grammar, artifacts / grammar.name)
     app = unpack(download)
     results = []
     test = Path(__file__).with_name(os.environ.get("TINYPY_E2E_TEST", "test_typing.py"))
@@ -60,21 +66,28 @@ def main(download: Path) -> int:
             },
             check=False,
         )
-        failures = errors = 0
+        cases = []
         if report.is_file():
-            cases = ElementTree.parse(report).getroot().iter("testcase")
-            for case in cases:
-                failures += len(case.findall("failure"))
-                errors += len(case.findall("error"))
+            cases = list(ElementTree.parse(report).getroot().iter("testcase"))
+        failures = sum(len(case.findall("failure")) for case in cases)
+        errors = sum(len(case.findall("error")) for case in cases)
+        skipped = sum(len(case.findall("skipped")) for case in cases)
+        passed = (
+            result.returncode == 0
+            and bool(cases)
+            and not (failures or errors or skipped)
+        )
         infrastructure = result.returncode != 0 and failures == 0 and spare > 0
-        passed = result.returncode == 0 or (failures == 0 and errors == 0)
         memory_path = folder / "memory.json"
+        if not memory_path.is_file():
+            memory_path = folder / "populated-gloss/memory.json"
         results.append(
             {
                 "attempt": attempt,
                 "pytest_exit_code": result.returncode,
                 "failures": failures,
                 "errors": errors,
+                "skipped": skipped,
                 "infrastructure_retry": infrastructure,
                 "passed": passed,
                 "memory": json.loads(memory_path.read_text(encoding="utf-8"))

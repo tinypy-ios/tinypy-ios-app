@@ -29,6 +29,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 from appium import webdriver
 from tinypy import fast_typing, first_input, retries
+from tinypy.duo_screen import select_duo_display
 from tinypy.latency import (
     LOG_PREDICATE,
     format_resets,
@@ -66,6 +67,7 @@ EXPAND = "TinyPYExpandCandidates"
 NEXT_PAGE = "TinyPYNextCandidates"
 SETTINGS = "com.apple.Preferences"
 NEXT_KEYBOARD = "Next keyboard"
+TINY_GLOBE = "TinyPYNextKeyboard"
 # Seconds the globe key is held to list the keyboards: first, second, third try.
 GLOBE_HOLD_SECONDS = (1.2, 1.6, 2.0)
 KEYBOARD_NAME = "TinyPY"
@@ -151,13 +153,10 @@ def by_id(driver: WebDriver, identifier: str) -> list[WebElement]:
             driver,
             AppiumBy.IOS_PREDICATE,
             'type == "XCUIElementTypeButton" '
-            f'AND (name == "{NEXT_KEYBOARD}" OR label == "{NEXT_KEYBOARD}")',
+            f'AND (name == "{NEXT_KEYBOARD}" OR label == "{NEXT_KEYBOARD}" '
+            f'OR name == "{TINY_GLOBE}")',
         )
-        system = [
-            item
-            for item in globes
-            if item.get_attribute("name") != "TinyPYNextKeyboard"
-        ]
+        system = [item for item in globes if item.get_attribute("name") != TINY_GLOBE]
         return system or globes
     return visible(driver, AppiumBy.ACCESSIBILITY_ID, identifier)
 
@@ -547,11 +546,7 @@ def pick_tinypy_from_globe_menu(driver: WebDriver, globe: WebElement) -> bool:
     globes = [globe]
 
     def locate() -> tuple[int, int]:
-        rect = globes[0].rect
-        return (
-            round(rect["x"] + rect["width"] / 2),
-            round(rect["y"] + rect["height"] / 2),
-        )
+        return globe_center(globes[0])
 
     def tinypy_rows() -> list[WebElement]:
         return visible(
@@ -904,6 +899,18 @@ def center(item: WebElement) -> tuple[int, int]:
     )
 
 
+def globe_center(item: WebElement) -> tuple[int, int]:
+    if item.get_attribute("name") == TINY_GLOBE:
+        # The extension's AX subtree reports relative frames.
+        calibrate_keyboard(item.parent, save_origin=False)
+        return center(item)
+    rect = item.rect
+    return (
+        round(rect["x"] + rect["width"] / 2),
+        round(rect["y"] + rect["height"] / 2),
+    )
+
+
 def tap(item: WebElement) -> None:
     tap_points(item.parent, [center(item)])
 
@@ -1150,13 +1157,13 @@ ACTIVE_DRIVER: list[WebDriver] = []
 
 
 def screenshot(simulator: Simulator, artifacts: Path, name: str) -> None:
-    target = str(artifacts / f"{name}.png")
+    target = artifacts / f"{name}.png"
     if ACTIVE_DRIVER:
         with suppress(Exception):
-            if ACTIVE_DRIVER[0].get_screenshot_as_file(target):
+            if ACTIVE_DRIVER[0].get_screenshot_as_file(str(target)):
                 return
     try:
-        simctl("io", simulator.udid, "screenshot", target, timeout=30)
+        simulator.capture_display(target)
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         (artifacts / f"{name}.missing.txt").write_text(f"{error}\n", encoding="utf-8")
 
@@ -1209,6 +1216,8 @@ def session(
         options.set_capability("forceSimulatorSoftwareKeyboardPresence", True)
         options.set_capability("waitForIdleTimeout", 1)
         options.set_capability("showXcodeLog", True)
+        if os.environ.get("TINYPY_E2E_SCREEN_ROLE"):
+            options.set_capability("screenshotQuality", 0)  # Lossless keycap pixels.
         options.set_capability("wdaLaunchTimeout", 600000)
         # Memory measurements and screenshots run outside the driver; the default
         # 60 s without a command would end the session meanwhile.
@@ -1231,6 +1240,13 @@ def session(
                         raise
                     time.sleep(20)
             ACTIVE_DRIVER[:] = [driver]
+            if DEVICE_NAME.startswith("iPhone Duo"):
+                simulator = select_duo_display(
+                    simulator,
+                    driver,
+                    artifacts,
+                    os.environ.get("TINYPY_E2E_DUO_SCREEN", "cover"),
+                )
             yield simulator, driver
         finally:
             with suppress(Exception):
@@ -1243,6 +1259,7 @@ def session(
                         driver.page_source, encoding="utf-8"
                     )
                 driver.quit()
+            ACTIVE_DRIVER.clear()
 
 
 FIRST_INPUT_READINESS = {
