@@ -103,17 +103,16 @@ patch:
     - lua_filter@*search@radical_pinyin
     - uniquifier
 
-  # 可选离线语法模型（若用户目录下存在 wanxiang-lts-zh-hans.gram 且 librime-octagram 已启用则生效）
-  # Tuned on 440 + 80 everyday messages (round 12, grammar-ab2): 425/520 first candidates
-  # right vs 410 with octagram's defaults and 370 without the model.
+  # 可选离线语法模型（librime-octagram 启用且能找到 .gram 文件时生效）
+  # 缩短搭配窗口，减少常用词被同音词挤下首选。
   grammar:
     language: wanxiang-lts-zh-hans
-    collocation_max_length: 5
+    collocation_max_length: 4
     collocation_min_length: 3
-    collocation_penalty: -16
-    non_collocation_penalty: -8
+    collocation_penalty: -22
+    non_collocation_penalty: -12
     weak_collocation_penalty: -100
-    rear_penalty: -24
+    rear_penalty: -40
   translator/contextual_suggestions: true
   translator/max_homophones: 7
   translator/max_homographs: 7
