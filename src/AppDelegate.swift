@@ -32,8 +32,13 @@ func syncDocumentsToAppGroup() -> Bool {
           in (try? FileManager.default.contentsOfDirectory(
             at: rime, includingPropertiesForKeys: nil)) ?? []
         {
-          if item.lastPathComponent == "rime_ice.userdb"
-            || item.lastPathComponent == "deleted_phrases.tsv"
+          let name = item.lastPathComponent
+          if name == "rime_ice.userdb" || name == "deleted_phrases.tsv" || name == userGlossIndexFile
+          {
+            continue
+          }
+          if name == userGlossFile,
+            FileManager.default.fileExists(atPath: destination.appendingPathComponent(name).path)
           {
             continue
           }
@@ -52,7 +57,8 @@ func syncDocumentsToAppGroup() -> Bool {
       FCITX_ERROR("Failed to sync Documents/\(directory) to App Group")
     }
   }
-  return success && changed
+  let glossIndexed = prepareTinyPYUserGlosses()
+  return (success && changed) || glossIndexed
 }
 
 private func syncLocale(_ locale: String) {

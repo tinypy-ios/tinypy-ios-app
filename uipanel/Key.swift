@@ -249,7 +249,7 @@ struct SpaceView: View {
     .onAppear {
       labelOpacity = 1
       withAnimation(.easeIn(duration: 0.5).delay(2.5)) {
-        labelOpacity = 0.55
+        labelOpacity = 0.85
       }
     }
   }

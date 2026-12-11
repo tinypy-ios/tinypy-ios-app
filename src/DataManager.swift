@@ -121,6 +121,14 @@ struct DataManagerView: View {
       do {
         try withDataManagerLock {
           try importArchive(from: url, source: source)
+          if appGroupAvailable {
+            do {
+              try UserGlossIndex.prepare(
+                at: appGroupData.appendingPathComponent("rime/\(userGlossFile)"))
+            } catch {
+              FCITX_ERROR("Failed to index restored TinyPY personal glosses: \(error)")
+            }
+          }
         }
         try Task.checkCancellation()
         await MainActor.run {

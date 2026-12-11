@@ -21,6 +21,7 @@ struct RimeDataMigration {
   private let events = ".tinypy-blacklist-events.tsv"
   private let userdb = "rime_ice.userdb"
   private let userGloss = "user_english_gloss.tsv"
+  private let userGlossIndex = "user_english_gloss.idx"
   private let englishHintsOverride = "english_hints_override.txt"
   private let transactionMarker = "ready"
   private let failureMarker = ".tinypy-migration-failure.json"
@@ -133,18 +134,60 @@ struct RimeDataMigration {
   // edits the table, so the group copy always wins. Without Full Access the group may be
   // unreadable or look empty, so a missing group file removes the copy only with access.
   private func mirrorUserGloss(removingMissing: Bool) throws {
-    let privateFile = privateRime.appendingPathComponent(userGloss)
-    guard let groupData = try readIfPresent(groupRime.appendingPathComponent(userGloss)) else {
-      if removingMissing, files.fileExists(atPath: groupRime.path),
-        files.fileExists(atPath: privateFile.path)
-      {
-        try files.removeItem(at: privateFile)
+    let sourceTable = groupRime.appendingPathComponent(userGloss)
+    guard let source = try openUserGloss(at: sourceTable) else {
+      if removingMissing, files.fileExists(atPath: groupRime.path) {
+        for name in [userGloss, userGlossIndex] {
+          let file = privateRime.appendingPathComponent(name)
+          if files.fileExists(atPath: file.path) { try files.removeItem(at: file) }
+        }
       }
       return
     }
-    if groupData != (try readIfPresent(privateFile)) {
-      try files.createDirectory(at: privateRime, withIntermediateDirectories: true)
-      try groupData.write(to: privateFile, options: .atomic)
+    defer { try? source.close() }
+    // Match the app's publication order. If the generations disagree, Lua uses the TSV.
+    let sourceIndex = groupRime.appendingPathComponent(userGlossIndex)
+    if let index = try openUserGloss(at: sourceIndex) {
+      defer { try? index.close() }
+      try mirrorUserGlossFile(sourceIndex, reading: index)
+    }
+    try mirrorUserGlossFile(sourceTable, reading: source)
+  }
+
+  private func openUserGloss(at url: URL) throws -> FileHandle? {
+    do {
+      return try FileHandle(forReadingFrom: url)
+    } catch let error as CocoaError
+      where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+    {
+      return nil
+    }
+  }
+
+  private func mirrorUserGlossFile(_ source: URL, reading input: FileHandle) throws {
+    let destination = privateRime.appendingPathComponent(source.lastPathComponent)
+    if let existing = try openUserGloss(at: destination) {
+      defer { try? existing.close() }
+      let prefix = Data("# TinyPY-Gloss-v1 ".utf8)
+      let header = try input.read(upToCount: prefix.count + 39)
+      let oldHeader = try existing.read(upToCount: prefix.count + 39)
+      if header == oldHeader {
+        if let header, header.count == prefix.count + 39, header.starts(with: prefix) { return }
+        // Legacy TSV without a generation. Compare in fixed blocks, keeping the table off heap.
+        while true {
+          let chunk = try input.read(upToCount: 32 * 1024)
+          let oldChunk = try existing.read(upToCount: 32 * 1024)
+          if chunk != oldChunk { break }
+          if chunk == nil || chunk?.isEmpty == true { return }
+        }
+      }
+    }
+    try files.createDirectory(at: privateRime, withIntermediateDirectories: true)
+    let temporary = privateRime.appendingPathComponent(".tiny-gloss-\(UUID().uuidString).tmp")
+    defer { try? files.removeItem(at: temporary) }
+    try files.copyItem(at: source, to: temporary)
+    if Darwin.rename(temporary.path, destination.path) != 0 {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
   }
 
