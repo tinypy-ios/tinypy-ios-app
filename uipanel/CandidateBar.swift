@@ -8,7 +8,8 @@ let expandIconRatio = 0.3
 let expandButtonRatio = 0.8
 private let expandWidth: CGFloat = 44
 private let stripTrailingGap: CGFloat = 4
-private let expandedRowHeight: CGFloat = 50
+// The page step and the cell height must stay equal; 50 pt rows misaligned the last page.
+private let expandedRowHeight: CGFloat = 44
 
 private enum CandidateCoordinateSpace: Hashable {
   case grid, strip
@@ -206,7 +207,6 @@ struct CandidateBarView: View {
           }
         }
       }
-      .padding(.bottom, 6)
       .background {
         GeometryReader { geometry in
           let rect = geometry.frame(in: .named(CandidateCoordinateSpace.grid))

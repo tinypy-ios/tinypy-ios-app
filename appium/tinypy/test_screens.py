@@ -674,8 +674,7 @@ class ScreenRun:
                 driver, f"{typing.CANDIDATE_PREFIX}{first_overflow}"
             )
             assert overflow.rect["y"] >= first.rect["y"] + first.rect["height"] - 1
-            # Expanded rows are 50 pt since round 12 (room for the gloss line).
-        assert abs(overflow.rect["height"] - 50) <= 1, overflow.rect
+            assert abs(overflow.rect["height"] - 44) <= 1, overflow.rect
         with self.step("tinypy-delete-menu"):
             source = self.source()
             expand = next(
