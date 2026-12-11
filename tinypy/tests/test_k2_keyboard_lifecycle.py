@@ -31,9 +31,13 @@ def test_dismissal_uses_the_focused_uuid_and_has_no_proxy_read() -> None:
         "Fcitx.focusIn("
     )
     shown = swift_function(source, "  override func viewDidAppear(")
+    replay = swift_function(source, "  private func replayQueuedInputEvents(")
     assert shown.index(
         "let documentIdentifier = currentDocumentIdentifier()"
-    ) < shown.index("focusInputContext(documentIdentifier)")
+    ) < shown.index("replayQueuedInputEvents(for: documentIdentifier")
+    assert replay.index("guard !documentIdentifier.isEmpty else") < replay.index(
+        "focusInputContext(documentIdentifier)"
+    )
 
 
 def test_callbacks_check_lifecycle_before_they_read_the_host() -> None:
@@ -75,7 +79,7 @@ def test_pending_input_is_scoped_to_the_current_appearance() -> None:
         "isAwaitingAppearance = true"
     )
     assert disappear.index("appearanceGeneration &+= 1") < disappear.index(
-        "discardQueuedInputEvents()"
+        'discardQueuedInputEvents(reason: "appearance_ended")'
     )
     assert "isAwaitingAppearance = false" in disappear
     assert did_appear.index(
@@ -89,71 +93,101 @@ def test_pending_input_is_scoped_to_the_current_appearance() -> None:
     assert drop.index("queuedInputEvents.count") < drop.index(
         "queuedInputEvents.removeAll()"
     )
-    assert "event=appearance_cancelled queue_dropped=" in drop
+    assert (
+        r"event=appearance_cancelled reason=\(reason) queue_dropped=\(dropped)" in drop
+    )
 
 
-def test_replay_filters_snapshot_and_drains_before_key_dispatch() -> None:
+def test_opening_keys_bind_to_the_first_verified_document() -> None:
     source = without_comments(controller())
     enqueue = swift_function(source, "  private func enqueueInputEvent(")
-    assert enqueue.index("guard isAwaitingAppearance") < enqueue.index(
-        "queuedInputEvents.append("
+    assert (
+        "isAwaitingAppearance || (acceptsFcitxCommands && focusedDocumentIdentifier == nil)"
+        in (enqueue)
     )
-    assert "generation: appearanceGeneration" in enqueue
-    assert "documentIdentifier: queuedDocumentIdentifier" in enqueue
-    assert "layer: vm.inputLayerSnapshot" in enqueue
+    assert 'isAwaitingAppearance ? "" : currentDocumentIdentifier()' in enqueue
+    assert (
+        enqueue.index("queuedDocumentIdentifier != documentIdentifier")
+        < enqueue.index('discardQueuedInputEvents(reason: "document_changed")')
+        < enqueue.index("queuedInputEvents.append(action)")
+        < enqueue.index("updateInputDocument(documentIdentifier)")
+    )
 
+    shown = swift_function(source, "  override func viewDidAppear(")
+    assert (
+        shown.index("let documentIdentifier = currentDocumentIdentifier()")
+        < shown.index("queuedDocumentIdentifier = documentIdentifier")
+        < shown.index("replayQueuedInputEvents(for:")
+    )
     replay = swift_function(source, "  private func replayQueuedInputEvents(")
-    clear = replay.index("queuedInputEvents.removeAll()")
-    loop = replay.index("for event in events")
-    dispatch = replay.index("switch event.action")
-    assert replay.index("let events = queuedInputEvents") < clear < loop < dispatch
-    for condition in (
-        "acceptsFcitxCommands",
-        "event.generation == appearanceGeneration",
-        "event.documentIdentifier == documentIdentifier",
-        "event.layer == vm.inputLayerSnapshot",
-    ):
-        assert loop < replay.index(condition) < dispatch, condition
-    assert "queuedDocumentIdentifier == documentIdentifier" in replay
-    assert "submitKey(key, code, modifiers, matching: documentIdentifier)" in replay
-    assert replay.index(
-        "guard currentDocumentIdentifier() == documentIdentifier"
-    ) < replay.index("Fcitx.forwardQueuedKey(")
-    assert "return (replayed, events.count - replayed)" in replay
-
-    will_change = swift_function(source, "  override func textWillChange(")
-    did_change = swift_function(source, "  override func textDidChange(")
-    assert "invalidateQueuedDocument()" in will_change
-    assert did_change.index("invalidateQueuedDocument()") < did_change.index(
-        "hostTextBefore()"
+    assert (
+        replay.index("guard !documentIdentifier.isEmpty else { return (0, 0) }")
+        < replay.index("let target = queuedDocumentIdentifier ?? documentIdentifier")
+        < replay.index("queuedDocumentIdentifier = target")
+        < replay.index("guard target == documentIdentifier else")
+        < replay.index("let state = currentDocumentState()")
+        < replay.index("guard !state.identifier.isEmpty else { return (0, 0) }")
+        < replay.index("guard target == state.identifier else")
+        < replay.index("let events = queuedInputEvents")
     )
-    invalidate = swift_function(source, "  private func invalidateQueuedDocument(")
-    assert "isAwaitingAppearance, !queuedInputEvents.isEmpty" in invalidate
-    assert "queuedDocumentIdentifier = nil" in invalidate
+    assert replay.count('discardQueuedInputEvents(reason: "document_changed")') == 2
+    assert "inputLayerSnapshot" not in replay
+    assert "appearanceGeneration" not in replay
 
 
-def test_trait_cache_is_bounded_by_document_and_first_frame_is_neutral() -> None:
+def test_replay_drains_once_and_dispatches_the_original_key_in_order() -> None:
     source = without_comments(controller())
-    assert "private static let inputTraitsCacheCapacity = 8" in source
-
-    cache = swift_function(source, "  private func cacheInputTraits(")
-    assert cache.index("guard !documentIdentifier.isEmpty") < cache.index(
-        "Self.recentInputTraits.insert("
+    replay = swift_function(source, "  private func replayQueuedInputEvents(")
+    assert (
+        replay.index("let events = queuedInputEvents")
+        < replay.index("queuedInputEvents.removeAll()")
+        < replay.index("focusInputContext(target)")
+        < replay.index("Fcitx.resetInput(program, target)")
+        < replay.index("for event in events")
     )
-    assert "$0.documentIdentifier == documentIdentifier" in cache
-    assert cache.index("count > Self.inputTraitsCacheCapacity") < cache.index(
-        "Self.recentInputTraits.removeLast()"
-    )
-    lookup = swift_function(source, "  private func cachedInputTraits(")
-    assert "$0.documentIdentifier == documentIdentifier" in lookup
-    assert lookup.index("remove(at: index)") < lookup.index("insert(entry, at: 0)")
+    assert "submitKey(key, code, modifiers, documentSnapshot: state)" in replay
+    assert "Fcitx.forwardQueuedKey(program, target, key, code)" in replay
+    assert "return (events.count, 0)" in replay
 
-    first = swift_function(source, "  private func applyCachedInputTraits(")
-    assert "lastDocumentIdentifier.flatMap" in first
+    callback = swift_function(source, "  public func isCurrentDocument(")
+    assert (
+        callback.index("guard isCurrentProgram(program)")
+        < callback.index("let currentIdentifier = currentDocumentIdentifier()")
+        < callback.index("documentIdentifier != currentIdentifier")
+        < callback.index('logLatency("host_callback_document_changed")')
+        < callback.index("return currentIdentifier == documentIdentifier")
+    )
+
+
+def test_visible_notifications_retry_pending_keys() -> None:
+    source = without_comments(controller())
+    assert "invalidateQueuedDocument" not in source
+    for name in ("selectionDidChange", "textDidChange"):
+        callback = swift_function(source, f"  override func {name}(")
+        assert callback.index("acceptsFcitxCommands") < callback.index(
+            "updateInputDocument(currentDocumentIdentifier())"
+        )
+    poll = swift_function(source, "  private func startDocumentPolling(")
+    assert "self.updateInputDocument(currentDocumentState.identifier)" in poll
+    update = swift_function(source, "  private func updateInputDocument(")
+    assert update.index("refreshInputTraits(for: documentIdentifier)") < update.index(
+        "replayQueuedInputEvents(for: documentIdentifier)"
+    )
+
+
+def test_first_frame_is_neutral_even_after_a_numeric_field() -> None:
+    source = without_comments(controller())
+    first = swift_function(source, "  private func applyNeutralInputTraits(")
+    assert "verifiedInputTraits = nil" in first
+    assert "traitsDocumentIdentifier = nil" in first
+    assert "vm.setDisplayMode(.initial, resetReturnMode: true)" in first
     assert "vm.setNeutralReturnKey()" in first
-    assert "vm.setReturnKeyType(" not in first
     assert "readInputTraits(" not in first
     assert "vm.setInputLayoutShown(true)" in first
+    appear = swift_function(source, "  override func viewWillAppear(")
+    assert appear.index("applyNeutralInputTraits()") < appear.index(
+        "installHostingController()"
+    )
 
     refresh = swift_function(source, "  private func refreshInputTraits(")
     assert (

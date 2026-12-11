@@ -76,15 +76,7 @@ public class ViewModel: ObservableObject {
   private var orderedKeyPressOrder = [Int]()
   private var shiftPresses = [Int: ShiftPress]()
 
-  private var inputLayerRevision: UInt64 = 0
-
-  @Published var mode: DisplayMode = .initial {
-    didSet {
-      if mode != oldValue {
-        inputLayerRevision &+= 1
-      }
-    }
-  }
+  @Published var mode: DisplayMode = .initial
   @Published var returnMode: DisplayMode = .initial  // or .candidates
   @Published var symbolLocked = false
 
@@ -120,13 +112,7 @@ public class ViewModel: ObservableObject {
   @Published var clipboardEntries = [ClipboardEntry]()
   @Published var clipboardError: String?
   @Published private(set) var clipboardSuggestionText: String?
-  @Published var layer = "default" {
-    didSet {
-      if displayedLayer(oldValue) != displayedLayer(layer) {
-        inputLayerRevision &+= 1
-      }
-    }
-  }
+  @Published var layer = "default"
   @Published var lock = false
   var keyPressTracker = KeyPressTracker()
 
@@ -207,18 +193,6 @@ public class ViewModel: ObservableObject {
     if !shown {
       VoiceRuntime.shared.releaseWebView()
       VoiceRuntime.shared.clearStatus()
-    }
-  }
-
-  public var inputLayerSnapshot: (mode: DisplayMode, layer: String, revision: UInt64) {
-    (mode, displayedLayer(layer), inputLayerRevision)
-  }
-
-  private func displayedLayer(_ letterLayer: String) -> String {
-    switch mode {
-    case .numpad, .numbers: return "numpad"
-    case .symbols: return "symbol"
-    default: return letterLayer
     }
   }
 
