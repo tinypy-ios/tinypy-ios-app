@@ -188,6 +188,9 @@ struct SpaceView: View {
     )
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     .allowsHitTesting(false)
+    // One element the size of the key: while composing, the faded legend alone collapsed
+    // to a 0x0 node, so VoiceOver and tests lost the space key.
+    .accessibilityElement(children: .ignore)
     .accessibilityIdentifier("TinyPYKey-Space")
     .accessibilityLabel(Text(verbatim: label.isEmpty ? "空格" : "空格 \(label)"))
     .keyProperties(

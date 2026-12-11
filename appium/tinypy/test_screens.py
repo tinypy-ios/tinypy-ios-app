@@ -358,7 +358,7 @@ class ScreenRun:
         # Evidence only: a Settings layout change must not fail the screen scenario.
         try:
             self.capture_settings_icon_once()
-        except Exception as error:  # noqa: BLE001
+        except (Exception, pytest.fail.Exception) as error:  # noqa: BLE001
             (self.destination / "icon-settings-error.txt").write_text(
                 f"{type(error).__name__}: {error}"[:2000] + "\n", encoding="utf-8"
             )
