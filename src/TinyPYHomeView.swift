@@ -207,6 +207,7 @@ struct TinyPYHomeView: View {
 
   var body: some View {
     let canEditPartOfSpeech = model.canEditSharedData && model.glossEnabled
+    let posLockedNote = model.canEditSharedData ? "先开释义" : "需完全访问"
     List {
       brandHeader
       setupSection
@@ -232,7 +233,7 @@ struct TinyPYHomeView: View {
         )
         .accessibilityIdentifier("TinyPYHome-GlossToggle")
         glossToggle(
-          "显示词性（n. / v.）", enabled: canEditPartOfSpeech,
+          "显示词性（n. / v.）", enabled: canEditPartOfSpeech, lockedNote: posLockedNote,
           isOn: Binding(
             get: { model.partOfSpeechEnabled },
             set: { model.setGloss(hints: model.glossEnabled, pos: $0) })
@@ -354,12 +355,21 @@ struct TinyPYHomeView: View {
     }
   }
 
-  private func glossToggle(_ title: String, enabled: Bool, isOn: Binding<Bool>) -> some View {
+  private func toggleStateText(_ on: Bool, enabled: Bool, lockedNote: String) -> String {
+    let state = on ? "开" : "关"
+    return enabled ? state : state + " · " + lockedNote
+  }
+
+  private func glossToggle(
+    _ title: String, enabled: Bool, lockedNote: String = "在键盘里改", isOn: Binding<Bool>
+  ) -> some View {
     Toggle(isOn: isOn) {
       HStack(spacing: 8) {
         Text(title)
         Spacer(minLength: 0)
-        Text(isOn.wrappedValue ? "开" : "关")
+        // Greyed without Full Access: say where it can still be changed, so "开" is not
+        // read as permission already granted.
+        Text(toggleStateText(isOn.wrappedValue, enabled: enabled, lockedNote: lockedNote))
           .font(.body)
           .foregroundStyle(.secondary)
           .accessibilityHidden(true)
