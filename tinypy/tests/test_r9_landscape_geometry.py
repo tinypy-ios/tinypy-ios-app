@@ -163,7 +163,7 @@ def test_what_sits_in_the_landscape_height_fits(metrics: dict[str, float]) -> No
     # the four controls beside the grid still fill the measured key area.
     bar = source("CandidateBar.swift")
     assert "let stripHeight = hasAuxPreedit ? barHeight - preeditHeight : barHeight" in bar
-    assert "height: keyboardHeight, first: widths.count" in bar
+    assert "height: gridHeight, first: widths.count" in bar
     assert "keyHeight: keyboardHeight / 4" in bar
     assert "rowPitch: expandedRowHeight, rowCount: rows" in bar
     for preedit in (0, 11, metrics["bar"] * 0.32):

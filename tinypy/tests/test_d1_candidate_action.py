@@ -1,9 +1,11 @@
 """Host-side checks for the delete result and candidate-action bridge."""
 
 import re
+import sys
 from pathlib import Path
 
-from test_w26_recovery import Keyboard
+import pytest
+from test_w26_recovery import STORE, Keyboard
 
 REPO = Path(__file__).resolve().parents[2]
 UI = REPO / "uipanel"
@@ -86,6 +88,7 @@ def test_confirmation_captures_text_but_logs_only_the_outcome():
         candidate,
     )
     report = body(candidate, "public func reportCandidateAction(")
+    assert 'result != "applied" && result != "applied_by_text"' in report
     assert (
         'let fields = failed ? "result=failed reason=\\(reason)" : "result=\\(result)"'
         in report
@@ -163,8 +166,98 @@ def test_lua_acknowledges_only_a_recorded_blacklist_entry(tmp_path):
     assert delete("苹果", "pingguo", True) == (1, "applied", True, True)
     assert keyboard.hidden("pingguo")
     assert b"\t" + "苹果".encode() in keyboard.rows()
+    assert Keyboard(tmp_path).hidden("pingguo")
     assert delete("苹", "ping", True) == (1, "pending", False, False)
-    assert delete("中文", "", True) == (1, "pending", True, True)
+    assert delete("中文", "", True) == (1, "pending", False, False)
     assert delete("键盘", "jianpan", False) == (1, "", True, True)
+    log = keyboard.log()
     keyboard.store.path = (tmp_path / "missing" / "deleted_phrases.tsv").as_posix()
-    assert delete("文字", "wenzi", True) == (1, "pending", True, True)
+    # Neither a failed delete nor a retry can report success from an unsaved in-memory entry.
+    for _ in range(2):
+        assert delete("文字", "wenzi", True) == (1, "pending", False, False)
+        assert not keyboard.store.is_deleted("wenzi", "文字")
+    assert keyboard.log() == log
+
+
+@pytest.mark.parametrize("fault", ["header", "row", "flush", "close", "rename"])
+def test_blacklist_io_failure_keeps_the_last_snapshot_and_allows_retry(tmp_path, fault):
+    keyboard = Keyboard(tmp_path)
+    keyboard.delete("pingguo")
+    assert keyboard.store.add("shuru", "输入")
+    assert keyboard.spell() == (1, 0)
+    before = keyboard.rows()
+    keyboard.lua.globals().fault = fault
+    restore = keyboard.lua.execute("""
+        local open, rename = io.open, os.rename
+        io.open = function(path, mode)
+            local fh, err, code = open(path, mode)
+            if not fh or path ~= store.path .. ".tmp" then return fh, err, code end
+            local writes = 0
+            return {
+                write = function(_, ...)
+                    writes = writes + 1
+                    if fault == "header" and writes == 1 or fault == "row" and writes == 2 then
+                        return nil, "forced write failure"
+                    end
+                    return fh:write(...)
+                end,
+                flush = function()
+                    if fault == "flush" then return nil, "forced flush failure" end
+                    return fh:flush()
+                end,
+                close = function()
+                    local ok = fh:close()
+                    if fault == "close" then return nil, "forced close failure" end
+                    return ok
+                end,
+            }
+        end
+        os.rename = function(from, to)
+            if fault == "rename" and from == store.path .. ".tmp" then
+                return nil, "forced rename failure"
+            end
+            return rename(from, to)
+        end
+        return function() io.open, os.rename = open, rename end
+    """)
+    assert not keyboard.store.add("wenzi", "文字")
+    assert not keyboard.store.is_deleted("wenzi", "文字")
+    assert not keyboard.store.add("pingguo", "苹果")
+    assert not keyboard.store.remove("pingguo", "苹果")
+    assert keyboard.spell() == (0, 0)
+    assert keyboard.hidden("pingguo")
+    assert keyboard.rows() == before
+    assert not (tmp_path / f"{STORE}.tmp").exists()
+
+    restore()
+    assert keyboard.store.add("wenzi", "文字")
+    assert keyboard.spell() == (1, 1)
+    reloaded = Keyboard(tmp_path)
+    assert reloaded.store.is_deleted("wenzi", "文字")
+    assert not reloaded.hidden("pingguo")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows rename cannot replace a file")
+def test_windows_reads_backup_when_publish_and_rollback_both_fail(tmp_path):
+    keyboard = Keyboard(tmp_path)
+    keyboard.delete("pingguo")
+    before = keyboard.rows()
+    restore = keyboard.lua.execute("""
+        local rename = os.rename
+        os.rename = function(from, to)
+            if to == store.path then return nil, "forced rename failure" end
+            return rename(from, to)
+        end
+        return function() os.rename = rename end
+    """)
+    assert not keyboard.store.add("wenzi", "文字")
+    assert keyboard.rows() is None
+    assert (tmp_path / f"{STORE}.previous").read_bytes() == before
+    assert Keyboard(tmp_path).hidden("pingguo")
+
+    restore()
+    assert keyboard.store.add("wenzi", "文字")
+    reloaded = Keyboard(tmp_path)
+    assert reloaded.hidden("pingguo")
+    assert reloaded.store.is_deleted("wenzi", "文字")
+    assert not (tmp_path / f"{STORE}.previous").exists()
