@@ -33,7 +33,8 @@ func syncDocumentsToAppGroup() -> Bool {
             at: rime, includingPropertiesForKeys: nil)) ?? []
         {
           let name = item.lastPathComponent
-          if name == "rime_ice.userdb" || name == "deleted_phrases.tsv" || name == userGlossIndexFile
+          if name == "rime_ice.userdb" || name == "deleted_phrases.tsv"
+            || name == userGlossIndexFile
           {
             continue
           }

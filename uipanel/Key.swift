@@ -431,8 +431,8 @@ struct NextKeyboardView: View {
         horizontalGap: modernPhoneKeycaps ? modernPhoneKeyColumnGap : columnGap,
         verticalGap: modernPhoneKeycaps ? modernPhoneKeyRowGap : rowGap
       )
-        .frame(width: width, height: height)
-        .position(x: x + width / 2, y: y + height / 2)
+      .frame(width: width, height: height)
+      .position(x: x + width / 2, y: y + height / 2)
     }
   }
 }

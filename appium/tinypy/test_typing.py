@@ -157,7 +157,7 @@ def by_id(driver: WebDriver, identifier: str) -> list[WebElement]:
             f'OR name == "{TINY_GLOBE}")',
         )
         system = [item for item in globes if item.get_attribute("name") != TINY_GLOBE]
-        return system or globes
+        return system or visible(driver, AppiumBy.ACCESSIBILITY_ID, TINY_GLOBE)
     return visible(driver, AppiumBy.ACCESSIBILITY_ID, identifier)
 
 

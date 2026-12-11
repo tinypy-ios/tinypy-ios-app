@@ -346,9 +346,8 @@ enum UserGlossIndex {
     // An exact lowercase spelling always wins over an alias from a different spelling.
     for (key, gloss) in aliases where glosses[key] == nil { glosses[key] = gloss }
     let records = glosses.map { key, gloss in
-      Record(key: key, gloss: gloss, hash: key.reduce(UInt32(2_166_136_261)) {
-        ($0 ^ UInt32($1)) &* 16_777_619
-      })
+      let hash = key.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
+      return Record(key: key, gloss: gloss, hash: hash)
     }.sorted { left, right in
       if left.bucket != right.bucket { return left.bucket < right.bucket }
       if left.hash != right.hash { return left.hash < right.hash }
