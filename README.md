@@ -8,14 +8,14 @@ TinyPY is a standalone Simplified Chinese Pinyin keyboard. It brings TinyPY’s 
 
 **Install (beta):** Install Apple’s TestFlight from the App Store, then open the [TinyPY public test link](https://testflight.apple.com/join/Js2aVv2V) on the iPhone and tap Accept, then Install. No device registration or Developer Mode is needed. Add **TinyPY 拼音** in Settings → General → Keyboard → Keyboards. Full Access lets the keyboard share its dictionary, deletion records, and settings with the app, and the voice key needs it; typing works without it.
 
-This beta is 2.1.4 (4301). **关于 TinyPY** shows commit `8f76dfa`. The simulator results below are from this build on iOS 27 simulators. Updating from build 3401 or 3801 has yet to be tested on an iPhone, so whether settings, deletion records, and personal glosses carry over is still open. The download grows from about 44 MB to about 384 MB (our own CI-built package; TestFlight may show a slightly different figure) because of the grammar model, so use Wi-Fi.
+This beta is 2.1.4 (4301). **关于 TinyPY** shows commit `8f76dfa`. The simulator results below are from this build on iOS 27 simulators. Updating from build 3401 or 3801 has yet to be tested on an iPhone, so whether settings, deletion records, and personal glosses carry over is still open. The download is about 384 MB, the same as 3801 (3401 was about 44 MB) (our own CI-built package; TestFlight may show a slightly different figure) because of the grammar model, so use Wi-Fi.
 
 - Changed since build 3801:
   - The grammar model's settings are tuned. On 520 everyday sentences, first-candidate hits went from 410 (3801) to 425 (370 without the model). 我想去买东西 and 不好意思我迟到了 are right again; 26 sentences are still worse than without the model, for example 我今天在家待着 comes out as 带着.
   - After a long-press delete the candidate strip shows 已删除「…」 for a little over a second; when nothing was deleted it asks for another long-press.
-  - Keys pressed while the keyboard is still appearing are queued and replayed once it is ready, unless you switched between letters, numbers or symbols in between. Hiding the keyboard no longer reads the text field.
+  - Keys pressed while the keyboard is still appearing are queued and replayed once it is ready, unless you moved to another field or switched between letters, numbers or symbols in between; then they are dropped rather than typed into the wrong place. Hiding the keyboard no longer reads the text field.
   - The last row of glosses in the expanded candidates no longer touches the edge.
-  - Personal gloss tables are limited to 5,000 entries. With 5,000 imported, the keyboard peaked at 46 MiB in the simulator.
+  - Personal gloss tables are limited to 5,000 entries. With 5,000 imported, the keyboard peaked at 46 MiB in the simulator. **If your table is larger, stay on 3801 for now:** 3801 used tables up to 20,000 entries and 1 MiB, while this build ignores a table over either limit entirely. TestFlight keeps 3801 under Previous Builds.
 - Changed since build 3401 (already in 3801):
   - The space bar reads **TinyPY 拼音** or **TinyPY English**, so you can tell which keyboard is on; the label dims after about 2.5 s and hides while you compose.
   - Long-press the 中/英 key for a menu item that turns the English gloss line off or on, without Full Access.
