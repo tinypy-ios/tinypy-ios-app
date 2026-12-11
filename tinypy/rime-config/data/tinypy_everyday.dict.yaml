@@ -1,0 +1,45 @@
+# Rime dictionary
+# encoding: utf-8
+# Reweight existing rime-ice phrases for everyday sentence construction.
+# These entries participate in normal composition and user learning.
+
+---
+name: tinypy_everyday
+version: '1'
+...
+
+在家待着	zai jia dai zhe	16000
+待在家里	dai zai jia li	16000
+待一会儿	dai yi hui er	16000
+坐一会儿	zuo yi hui er	16000
+再等一会儿	zai deng yi hui er	16000
+再等一下	zai deng yi xia	16000
+再商量	zai shang liang	16000
+再出门	zai chu men	16000
+再联系	zai lian xi	16000
+再确认	zai que ren	16000
+再试一次	zai shi yi ci	16000
+先不买	xian bu mai	16000
+回我	hui wo	16000
+回电话	hui dian hua	16000
+回消息	hui xiao xi	16000
+看漏	kan lou	16000
+漏看	lou kan	16000
+看邮件	kan you jian	16000
+确认一下	que ren yi xia	16000
+确认时间	que ren shi jian	16000
+网上买	wang shang mai	16000
+去买东西	qu mai dong xi	16000
+买一束花	mai yi shu hua	16000
+一束花	yi shu hua	16000
+这家店	zhe jia dian	16000
+赶上末班车	gan shang mo ban che	16000
+最后一班车	zui hou yi ban che	16000
+取车	qu che	16000
+请一天假	qing yi tian jia	16000
+一天假	yi tian jia	16000
+锁好门	suo hao men	16000
+冰箱门	bing xiang men	16000
+薄一点	bao yi dian	16000
+多加一点	duo jia yi dian	16000
+拉上窗帘	la shang chuang lian	16000

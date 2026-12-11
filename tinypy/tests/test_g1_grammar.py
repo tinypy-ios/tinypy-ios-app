@@ -8,12 +8,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+DATA = Path(__file__).with_name("data")
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "tinypy/rime-config"
 
 
 def test_daily_grammar_corpus() -> None:
-    path = Path(__file__).with_name("data") / "grammar-daily.tsv"
+    path = DATA / "grammar-daily.tsv"
     with path.open(encoding="utf-8", newline="") as file:
         reader = csv.DictReader(file, delimiter="\t")
         assert reader.fieldnames == ["pinyin", "expected", "category", "source"]
@@ -31,6 +32,87 @@ def test_daily_grammar_corpus() -> None:
     assert len(short) == 40
     assert all(row["source"] == "daily" and len(row["expected"]) <= 2 for row in short)
     assert sources["daily"] - len(short) >= 300
+
+
+def test_heldout_grammar_corpus_is_separate() -> None:
+    corpora = {}
+    for name in ("daily", "confirmation", "heldout"):
+        with (DATA / f"grammar-{name}.tsv").open(encoding="utf-8", newline="") as file:
+            reader = csv.DictReader(file, delimiter="\t")
+            assert reader.fieldnames == ["pinyin", "expected", "category", "source"]
+            corpora[name] = list(reader)
+
+    assert len(corpora["daily"]) == 440
+    assert len(corpora["confirmation"]) == 80
+    heldout = corpora["heldout"]
+    assert len(heldout) >= 200
+    assert {row["category"] for row in heldout} == {
+        "chat",
+        "shopping",
+        "time",
+        "plans",
+        "food",
+        "work",
+    }
+    assert all(row["source"] == "heldout" for row in heldout)
+
+    all_rows = corpora["daily"] + corpora["confirmation"] + heldout
+    assert len({row["pinyin"] for row in all_rows}) == len(all_rows)
+    assert all(re.fullmatch("[a-z]+", row["pinyin"]) for row in all_rows)
+    old_text = {row["expected"] for row in corpora["daily"] + corpora["confirmation"]}
+    new_text = {row["expected"] for row in heldout}
+    assert len(new_text) == len(heldout)
+    assert not (old_text & new_text)
+
+
+def test_paired_grammar_replays() -> None:
+    for corpus_names, paired_name in (
+        (("daily", "confirmation"), "ab-paired"),
+        (("heldout",), "heldout-paired"),
+    ):
+        expected = []
+        for corpus_name in corpus_names:
+            with (DATA / f"grammar-{corpus_name}.tsv").open(
+                encoding="utf-8", newline=""
+            ) as file:
+                expected.extend(
+                    (row["pinyin"], row["expected"])
+                    for row in csv.DictReader(file, delimiter="\t")
+                )
+        with (DATA / f"grammar-{paired_name}.tsv").open(
+            encoding="utf-8", newline=""
+        ) as file:
+            reader = csv.DictReader(file, delimiter="\t")
+            assert reader.fieldnames == [
+                "pinyin",
+                "expected",
+                "no_model",
+                "4301",
+                "new",
+            ]
+            rows = list(reader)
+
+        assert [(row["pinyin"], row["expected"]) for row in rows] == expected
+        hits = {
+            arm: sum(row[arm] == row["expected"] for row in rows)
+            for arm in ("no_model", "4301", "new")
+        }
+        if paired_name == "ab-paired":
+            assert hits["no_model"] == 370
+            assert hits["4301"] == 425
+            assert hits["new"] >= 425
+            assert (
+                sum(
+                    row["no_model"] == row["expected"] and row["new"] != row["expected"]
+                    for row in rows
+                )
+                <= 8
+            )
+            by_expected = {row["expected"]: row for row in rows}
+            for sentence in ("我今天在家待着", "我们买好票再出门"):
+                assert by_expected[sentence]["new"] == sentence
+        else:
+            assert hits["new"] >= hits["4301"]
 
 
 def test_grammar_defaults_and_filter_order() -> None:
@@ -57,7 +139,7 @@ def test_grammar_defaults_and_filter_order() -> None:
         grammar["non_collocation_penalty"],
         grammar["weak_collocation_penalty"],
         grammar["rear_penalty"],
-    ) == (5, 3, -16, -8, -100, -24)
+    ) == (4, 3, -22, -12, -100, -40)
     assert ice["patch"]["translator/contextual_suggestions"] is True
     assert (CONFIG / "lua/emoji_page_filter.lua").is_file()
 
