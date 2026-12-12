@@ -255,12 +255,13 @@ def test_the_traits_are_read_again_once_shown_and_after_a_failure() -> None:
 
 def test_first_frame_events_wait_for_view_did_appear_and_replay() -> None:
     source = controller()
+    gate = (KEYBOARD / "QueuedInputGate.swift").read_text(encoding="utf-8")
     did_appear = swift_function(source, "  override func viewDidAppear(")
     key = swift_function(source, "  public func keyPressed(")
     forward = swift_function(source, "  public func forwardKey(")
 
-    assert "private enum QueuedInputEvent" in source
-    assert "queuedInputEvents = [QueuedInputEvent]()" in source
+    assert "enum QueuedInputEvent" in gate
+    assert "inputQueue = QueuedInputGate()" in source
     assert "enqueueInputEvent(.keyPressed(key, code, modifiers))" in key
     assert "enqueueInputEvent(.forwardKey(key, code))" in forward
     assert "replayQueuedInputEvents(for:" in did_appear

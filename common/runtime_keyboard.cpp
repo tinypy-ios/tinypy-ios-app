@@ -46,6 +46,9 @@ void processKey(const char *p, const char *d, const char *k, const char *c,
                 unsigned int anchor, bool reset) {
     std::string program = p, documentIdentifier = d, key = k, code = c,
                 surroundingText = text;
+    if (documentIdentifier.empty()) {
+        return;
+    }
     dispatcher->schedule([=] {
         bool accepted = frontend->keyEvent(
             program, documentIdentifier,
@@ -61,7 +64,14 @@ void processKey(const char *p, const char *d, const char *k, const char *c,
 void forwardQueuedKey(const char *p, const char *d, const char *k,
                       const char *c) {
     std::string program = p, documentIdentifier = d, key = k, code = c;
+    if (documentIdentifier.empty()) {
+        return;
+    }
     dispatcher->schedule([=] {
+        auto *ic = frontend->inputContext(program, documentIdentifier);
+        if (!ic || !ic->hasFocus()) {
+            return;
+        }
         frontend->resetInput(program, documentIdentifier);
         frontend->forwardKey(program, documentIdentifier, key, code);
     });

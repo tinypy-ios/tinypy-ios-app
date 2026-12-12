@@ -31,11 +31,11 @@ def test_dismissal_uses_the_focused_uuid_and_has_no_proxy_read() -> None:
         "Fcitx.focusIn("
     )
     shown = swift_function(source, "  override func viewDidAppear(")
-    replay = swift_function(source, "  private func replayQueuedInputEvents(")
     assert shown.index(
         "let documentIdentifier = currentDocumentIdentifier()"
     ) < shown.index("replayQueuedInputEvents(for: documentIdentifier")
-    assert replay.index("guard !documentIdentifier.isEmpty else") < replay.index(
+    apply = swift_function(source, "  private func applyQueuedResolution(")
+    assert apply.index("case .focusOnly(let documentIdentifier):") < apply.index(
         "focusInputContext(documentIdentifier)"
     )
 
@@ -44,6 +44,7 @@ def test_callbacks_check_lifecycle_before_they_read_the_host() -> None:
     source = without_comments(controller())
 
     for name in (
+        "hostHasText",
         "hostTextBefore",
         "hostTextSelected",
         "hostTextAfter",
@@ -78,8 +79,11 @@ def test_pending_input_is_scoped_to_the_current_appearance() -> None:
     assert appear.index("appearanceGeneration &+= 1") < appear.index(
         "isAwaitingAppearance = true"
     )
+    assert appear.index("appearanceGeneration &+= 1") < appear.index(
+        "inputQueue.willAppear(generation: appearanceGeneration)"
+    )
     assert disappear.index("appearanceGeneration &+= 1") < disappear.index(
-        'discardQueuedInputEvents(reason: "appearance_ended")'
+        "inputQueue.willDisappear(generation: appearanceGeneration)"
     )
     assert "isAwaitingAppearance = false" in disappear
     assert did_appear.index(
@@ -89,69 +93,66 @@ def test_pending_input_is_scoped_to_the_current_appearance() -> None:
         "replayQueuedInputEvents("
     )
 
-    drop = swift_function(source, "  private func discardQueuedInputEvents(")
-    assert drop.index("queuedInputEvents.count") < drop.index(
-        "queuedInputEvents.removeAll()"
-    )
-    assert (
-        r"event=appearance_cancelled reason=\(reason) queue_dropped=\(dropped)" in drop
-    )
+    log_drop = swift_function(source, "  private func logQueuedInputDrop(")
+    assert r"event=appearance_cancelled reason=\(dropped.reason.rawValue)" in log_drop
+    assert r"queue_dropped=\(dropped.count)" in log_drop
 
 
-def test_opening_keys_bind_to_the_first_verified_document() -> None:
+def test_opening_keys_delegate_to_queued_input_gate_and_host_signals() -> None:
     source = without_comments(controller())
     enqueue = swift_function(source, "  private func enqueueInputEvent(")
-    assert (
-        "isAwaitingAppearance || (acceptsFcitxCommands && focusedDocumentIdentifier == nil)"
-        in (enqueue)
+    assert enqueue.index("if isAwaitingAppearance {") < enqueue.index(
+        "snapshot: nil, focusedDocumentIdentifier: focusedDocumentIdentifier"
     )
-    assert 'isAwaitingAppearance ? "" : currentDocumentIdentifier()' in enqueue
-    assert (
-        enqueue.index("queuedDocumentIdentifier != documentIdentifier")
-        < enqueue.index('discardQueuedInputEvents(reason: "document_changed")')
-        < enqueue.index("queuedInputEvents.append(action)")
-        < enqueue.index("updateInputDocument(documentIdentifier)")
+    after_appear = enqueue[
+        enqueue.index("let documentIdentifier = currentDocumentIdentifier()") :
+    ]
+    assert after_appear.index("QueuedDocumentSnapshot(") < after_appear.index(
+        "inputQueue.enqueue("
     )
+    assert "updateInputDocument(documentIdentifier)" in after_appear
 
     shown = swift_function(source, "  override func viewDidAppear(")
     assert (
         shown.index("let documentIdentifier = currentDocumentIdentifier()")
-        < shown.index("queuedDocumentIdentifier = documentIdentifier")
+        < shown.index("inputQueue.bindAppearingDocument(")
         < shown.index("replayQueuedInputEvents(for:")
     )
     replay = swift_function(source, "  private func replayQueuedInputEvents(")
-    assert (
-        replay.index("guard !documentIdentifier.isEmpty else { return (0, 0) }")
-        < replay.index("let target = queuedDocumentIdentifier ?? documentIdentifier")
-        < replay.index("queuedDocumentIdentifier = target")
-        < replay.index("guard target == documentIdentifier else")
-        < replay.index("let state = currentDocumentState()")
-        < replay.index("guard !state.identifier.isEmpty else { return (0, 0) }")
-        < replay.index("guard target == state.identifier else")
-        < replay.index("let events = queuedInputEvents")
-    )
-    assert replay.count('discardQueuedInputEvents(reason: "document_changed")') == 2
+    assert "inputQueue.didAppear(" in replay
+    assert "inputQueue.resolve(" in replay
+    assert "currentDocumentSnapshot()" in replay
+    assert "applyQueuedResolution(resolution)" in replay
     assert "inputLayerSnapshot" not in replay
-    assert "appearanceGeneration" not in replay
+
+    for name, signal in (
+        ("selectionWillChange", ".selectionWillChange"),
+        ("selectionDidChange", ".selectionDidChange"),
+        ("textWillChange", ".textWillChange"),
+        ("textDidChange", ".textDidChange"),
+    ):
+        callback = swift_function(source, f"  override func {name}(")
+        assert f"handleHostChangeSignal({signal})" in callback
 
 
 def test_replay_drains_once_and_dispatches_the_original_key_in_order() -> None:
     source = without_comments(controller())
-    replay = swift_function(source, "  private func replayQueuedInputEvents(")
+    apply = swift_function(source, "  private func applyQueuedResolution(")
     assert (
-        replay.index("let events = queuedInputEvents")
-        < replay.index("queuedInputEvents.removeAll()")
-        < replay.index("focusInputContext(target)")
-        < replay.index("Fcitx.resetInput(program, target)")
-        < replay.index("for event in events")
+        apply.index("case .replay(let replay):")
+        < apply.index("focusInputContext(replay.documentIdentifier)")
+        < apply.index("Fcitx.resetInput(program, replay.documentIdentifier)")
+        < apply.index("for event in replay.events")
     )
-    assert "submitKey(key, code, modifiers, documentSnapshot: state)" in replay
-    assert "Fcitx.forwardQueuedKey(program, target, key, code)" in replay
-    assert "return (events.count, 0)" in replay
+    assert "submitKey(key, code, modifiers, documentSnapshot: state)" in apply
+    assert (
+        "Fcitx.forwardQueuedKey(program, replay.documentIdentifier, key, code)" in apply
+    )
+    assert "return (replay.events.count, 0)" in apply
 
     callback = swift_function(source, "  public func isCurrentDocument(")
     assert (
-        callback.index("guard isCurrentProgram(program)")
+        callback.index("guard isCurrentProgram(program), !documentIdentifier.isEmpty")
         < callback.index("let currentIdentifier = currentDocumentIdentifier()")
         < callback.index("documentIdentifier != currentIdentifier")
         < callback.index('logLatency("host_callback_document_changed")')
