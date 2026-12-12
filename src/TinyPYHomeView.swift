@@ -4,6 +4,138 @@ import SwiftUI
 import SwiftUtil
 import UIKit
 
+// TinyPYHomeSwitchState start
+enum TinyPYHomeSettingDisplay: Equatable, Sendable {
+  case editable
+  case savedWithNote(String, interactive: Bool)
+  case unreadable(String)
+}
+
+enum TinyPYHomeSwitchState {
+  static func gloss(
+    appGroupAvailable: Bool,
+    keyboardEnabled: Bool,
+    fullAccess: Bool?
+  ) -> TinyPYHomeSettingDisplay {
+    if appGroupAvailable && keyboardEnabled && fullAccess == true {
+      return .editable
+    }
+    if !keyboardEnabled {
+      return .unreadable("先启用键盘")
+    }
+    return .unreadable("在键盘里查看或更改")
+  }
+
+  static func partOfSpeech(
+    appGroupAvailable: Bool,
+    keyboardEnabled: Bool,
+    fullAccess: Bool?,
+    glossEnabled: Bool,
+    partOfSpeechEnabled: Bool
+  ) -> TinyPYHomeSettingDisplay {
+    if appGroupAvailable && keyboardEnabled && fullAccess == true {
+      if glossEnabled {
+        return .editable
+      }
+      return .savedWithNote(
+        partOfSpeechEnabled
+          ? "已打开 · 需先打开「显示英文释义」才会显示"
+          : "已关闭 · 需先打开「显示英文释义」才能改",
+        interactive: false
+      )
+    }
+    if !keyboardEnabled {
+      return .unreadable("先启用键盘")
+    }
+    if !appGroupAvailable {
+      return .unreadable("这个版本里无法更改")
+    }
+    if fullAccess == false {
+      return .unreadable("需完全访问才能查看或更改")
+    }
+    return .unreadable("确认完全访问后才能查看或更改")
+  }
+
+  static func toolbar(
+    appGroupAvailable: Bool,
+    keyboardEnabled: Bool,
+    fullAccess: Bool?,
+    showsKeyboardToolbar: Bool
+  ) -> TinyPYHomeSettingDisplay {
+    if appGroupAvailable && keyboardEnabled && fullAccess == true {
+      return .editable
+    }
+    if !appGroupAvailable {
+      return .unreadable("这个版本里无法使用")
+    }
+    if !keyboardEnabled {
+      return .unreadable("先启用键盘")
+    }
+    if fullAccess == false {
+      return .savedWithNote(
+        showsKeyboardToolbar
+          ? "已打开 · 需完全访问才会出现"
+          : "已关闭 · 需完全访问才能改",
+        interactive: false
+      )
+    }
+    return .savedWithNote(
+      showsKeyboardToolbar
+        ? "已打开 · 需确认完全访问"
+        : "已关闭 · 确认完全访问后才能改",
+      interactive: false
+    )
+  }
+
+  static func voice(
+    appGroupAvailable: Bool,
+    relayConfigured: Bool,
+    keyboardEnabled: Bool,
+    fullAccess: Bool?,
+    voiceEnabled: Bool,
+    microphoneGranted: Bool
+  ) -> TinyPYHomeSettingDisplay {
+    if !appGroupAvailable {
+      return .savedWithNote("这个版本里不可用", interactive: false)
+    }
+    if !relayConfigured {
+      return .savedWithNote("当前安装包未开启语音服务", interactive: false)
+    }
+    if !voiceEnabled {
+      return .editable
+    }
+    if !keyboardEnabled {
+      return .savedWithNote(
+        microphoneGranted
+          ? "已打开 · 需先启用键盘并开启完全访问"
+          : "已打开 · 需先启用键盘并开启完全访问，录音还需麦克风",
+        interactive: true
+      )
+    }
+    if fullAccess == false {
+      return .savedWithNote(
+        microphoneGranted
+          ? "已打开 · 需完全访问才会出现"
+          : "已打开 · 需完全访问才会出现，录音还需麦克风",
+        interactive: true
+      )
+    }
+    if fullAccess == nil {
+      return .savedWithNote(
+        microphoneGranted
+          ? "已打开 · 需确认完全访问"
+          : "已打开 · 需确认完全访问，录音还需麦克风",
+        interactive: true
+      )
+    }
+    if !microphoneGranted {
+      return .savedWithNote("已打开 · 需允许麦克风才能录音", interactive: true)
+    }
+    return .editable
+  }
+}
+// TinyPYHomeSwitchState end
+
 private struct DeletedPhrase: Identifiable, Equatable {
   let code: String
   let word: String
@@ -206,8 +338,18 @@ struct TinyPYHomeView: View {
   @State private var showingRestoreAll = false
 
   var body: some View {
-    let canEditPartOfSpeech = model.canEditSharedData && model.glossEnabled
-    let posLockedNote = model.canEditSharedData ? "先开释义" : "需完全访问"
+    let glossDisplay = TinyPYHomeSwitchState.gloss(
+      appGroupAvailable: appGroupAvailable,
+      keyboardEnabled: model.keyboardEnabled,
+      fullAccess: model.fullAccess
+    )
+    let partOfSpeechDisplay = TinyPYHomeSwitchState.partOfSpeech(
+      appGroupAvailable: appGroupAvailable,
+      keyboardEnabled: model.keyboardEnabled,
+      fullAccess: model.fullAccess,
+      glossEnabled: model.glossEnabled,
+      partOfSpeechEnabled: model.partOfSpeechEnabled
+    )
     List {
       brandHeader
       setupSection
@@ -225,25 +367,24 @@ struct TinyPYHomeView: View {
         }
       }
       Section {
-        glossToggle(
-          "显示英文释义", enabled: model.canEditSharedData,
+        settingRow(
+          "显示英文释义",
+          display: glossDisplay,
           isOn: Binding(
             get: { model.glossEnabled },
-            set: { model.setGloss(hints: $0, pos: model.partOfSpeechEnabled) })
+            set: { model.setGloss(hints: $0, pos: model.partOfSpeechEnabled) }
+          ),
+          identifier: "TinyPYHome-GlossToggle"
         )
-        .accessibilityIdentifier("TinyPYHome-GlossToggle")
-        glossToggle(
-          "显示词性（n. / v.）", enabled: canEditPartOfSpeech, lockedNote: posLockedNote,
+        settingRow(
+          "显示词性（n. / v.）",
+          display: partOfSpeechDisplay,
           isOn: Binding(
             get: { model.partOfSpeechEnabled },
-            set: { model.setGloss(hints: model.glossEnabled, pos: $0) })
+            set: { model.setGloss(hints: model.glossEnabled, pos: $0) }
+          ),
+          identifier: "TinyPYHome-PartOfSpeechToggle"
         )
-        .accessibilityIdentifier("TinyPYHome-PartOfSpeechToggle")
-        if model.canEditSharedData && !model.glossEnabled {
-          Text("先打开「显示英文释义」。")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-        }
         NavigationLink {
           UserGlossView(canEdit: model.canEditSharedData, fullAccess: model.fullAccess)
         } label: {
@@ -255,7 +396,7 @@ struct TinyPYHomeView: View {
       } footer: {
         if !model.canEditSharedData {
           HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Label("需要完全访问才能改。", systemImage: "lock.fill")
+            Label("需要完全访问才能在这里改。", systemImage: "lock.fill")
               .foregroundStyle(.secondary)
             Button("去确认 ›") { showingAccessCheck = true }
               .foregroundStyle(.tint)
@@ -355,28 +496,40 @@ struct TinyPYHomeView: View {
     }
   }
 
-  private func toggleStateText(_ on: Bool, enabled: Bool, lockedNote: String) -> String {
-    let state = on ? "开" : "关"
-    return enabled ? state : state + " · " + lockedNote
-  }
-
-  private func glossToggle(
-    _ title: String, enabled: Bool, lockedNote: String = "在键盘里改", isOn: Binding<Bool>
+  @ViewBuilder
+  private func settingRow(
+    _ title: String,
+    display: TinyPYHomeSettingDisplay,
+    isOn: Binding<Bool>,
+    identifier: String
   ) -> some View {
-    Toggle(isOn: isOn) {
-      HStack(spacing: 8) {
-        Text(title)
-        Spacer(minLength: 0)
-        // Greyed without Full Access: say where it can still be changed, so "开" is not
-        // read as permission already granted.
-        Text(toggleStateText(isOn.wrappedValue, enabled: enabled, lockedNote: lockedNote))
-          .font(.body)
-          .foregroundStyle(.secondary)
-          .accessibilityHidden(true)
+    switch display {
+    case .editable:
+      Toggle(title, isOn: isOn)
+        .accessibilityIdentifier(identifier)
+    case .savedWithNote(let note, let interactive):
+      Toggle(isOn: isOn) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title)
+          Text(note)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
       }
+      .tint(Color(uiColor: .systemGray))
+      .disabled(!interactive)
+      .accessibilityIdentifier(identifier)
+    case .unreadable(let note):
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title)
+        Text(note)
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+      }
+      .accessibilityElement(children: .combine)
+      .accessibilityValue(note)
+      .accessibilityIdentifier(identifier)
     }
-    .tint(enabled ? nil : Color(uiColor: .systemGray))
-    .disabled(!enabled)
   }
 
   private var setupSection: some View {
@@ -503,20 +656,26 @@ struct TinyPYHomeView: View {
     }
   }
 
-  private var sharedControlNote: some View {
-    TinyPYSharedControlNote(fullAccess: model.fullAccess, canEdit: model.canEditSharedData)
-  }
-
   private var voiceSection: some View {
-    Section("语音输入") {
-      Toggle(
+    let voiceAvailable = appGroupAvailable && VoiceRelayConfig.isConfigured
+    let voiceDisplay = TinyPYHomeSwitchState.voice(
+      appGroupAvailable: appGroupAvailable,
+      relayConfigured: VoiceRelayConfig.isConfigured,
+      keyboardEnabled: model.keyboardEnabled,
+      fullAccess: model.fullAccess,
+      voiceEnabled: model.voiceEnabled,
+      microphoneGranted: model.microphonePermission == .granted
+    )
+    return Section("语音输入") {
+      settingRow(
         "显示语音键",
+        display: voiceDisplay,
         isOn: Binding(
-          get: { model.voiceEnabled },
-          set: { model.setVoiceEnabled($0) })
+          get: { voiceAvailable ? model.voiceEnabled : false },
+          set: { model.setVoiceEnabled($0) }
+        ),
+        identifier: "TinyPYHome-VoiceToggle"
       )
-      .disabled(!appGroupAvailable || !VoiceRelayConfig.isConfigured)
-      .accessibilityIdentifier("TinyPYHome-VoiceToggle")
       Text("空格键左边是 TinyPY 的麦克风，右下角是苹果听写。")
         .font(.footnote)
         .foregroundStyle(.secondary)
@@ -544,17 +703,22 @@ struct TinyPYHomeView: View {
   }
 
   private var moreSection: some View {
-    Section("更多") {
-      Toggle(
+    let toolbarDisplay = TinyPYHomeSwitchState.toolbar(
+      appGroupAvailable: appGroupAvailable,
+      keyboardEnabled: model.keyboardEnabled,
+      fullAccess: model.fullAccess,
+      showsKeyboardToolbar: model.showsKeyboardToolbar
+    )
+    return Section("更多") {
+      settingRow(
         "键盘上方显示工具栏",
+        display: toolbarDisplay,
         isOn: Binding(
           get: { model.showsKeyboardToolbar },
-          set: { model.setKeyboardToolbar($0) })
+          set: { model.setKeyboardToolbar($0) }
+        ),
+        identifier: "TinyPYHome-KeyboardToolbarToggle"
       )
-      .tint(model.canEditSharedData ? nil : Color(uiColor: .systemGray))
-      .disabled(!model.canEditSharedData)
-      .accessibilityIdentifier("TinyPYHome-KeyboardToolbarToggle")
-      sharedControlNote
       ConfigLinkView(title: "剪贴板", uri: "fcitx://config/addon/iosfrontend/Clipboard")
         .accessibilityIdentifier("TinyPYHome-More-Clipboard")
       NavigationLink("数据管理", destination: DataManagerView())

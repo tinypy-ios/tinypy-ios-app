@@ -38,6 +38,7 @@ private final class UserGlossModel: ObservableObject {
   @Published private(set) var storedLimitExceeded = false
   @Published private(set) var importMessage: String?
   @Published private(set) var inboxCount: Int?
+  @Published private(set) var inboxLimited = false
   @Published private(set) var inboxRenameFailed = false
   private let inbox = documents.appendingPathComponent(userGlossFile)
 
@@ -139,13 +140,17 @@ private final class UserGlossModel: ObservableObject {
 
   private func refreshInbox() {
     do {
-      inboxCount = try UserGlossTable.readImport(at: inbox).entries.count
+      let table = try UserGlossTable.readImport(at: inbox)
+      inboxCount = table.entries.count
+      inboxLimited = table.limited
     } catch let error as CocoaError
       where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
     {
       inboxCount = nil
+      inboxLimited = false
     } catch {
       inboxCount = nil
+      inboxLimited = false
       importReadFailed(error)
     }
   }
@@ -163,18 +168,19 @@ private final class UserGlossModel: ObservableObject {
   @discardableResult
   private func merge(_ source: UserGlossTable) -> Bool {
     let result: UserGlossImportResult
-    if source.entries.isEmpty && !source.limited {
-      result = UserGlossImportResult(imported: 0, replaced: 0, skipped: source.skipped)
+    if source.entries.isEmpty {
+      result = UserGlossImportResult(
+        imported: 0,
+        replaced: 0,
+        skipped: source.skipped,
+        overLimit: source.overLimit,
+        inputTruncated: source.inputTruncated
+      )
     } else {
       guard let merged = update(change: { $0.merge(source) }) else { return false }
       result = merged
     }
-    if result.limited {
-      importMessage =
-        "文件超出上限，本次保留 \(result.imported) 条，替换 \(result.replaced) 条，跳过 \(result.skipped) 行。"
-    } else {
-      importMessage = "导入 \(result.imported) 条，替换 \(result.replaced) 条，跳过 \(result.skipped) 行"
-    }
+    importMessage = result.message
     return true
   }
 
@@ -284,11 +290,12 @@ struct UserGlossView: View {
         .disabled(!canEdit || importTask != nil)
         .accessibilityIdentifier("TinyPYGlossImportFile")
         if let count = model.inboxCount {
+          let countLabel = model.inboxLimited ? "\(count)+ 条" : "\(count) 条"
           Button {
             model.importInbox(allowed: canEdit)
           } label: {
             HStack {
-              Text("发现 user_english_gloss.tsv（\(count) 条）").foregroundStyle(.primary)
+              Text("发现 user_english_gloss.tsv（\(countLabel)）").foregroundStyle(.primary)
               Spacer()
               Text("导入")
             }
