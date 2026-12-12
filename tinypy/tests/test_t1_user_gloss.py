@@ -65,6 +65,8 @@ input.append(contentsOf: [0xff, 0x0a])
 let source = UserGlossTable(input, preservingOtherLines: false)
 let result = current.merge(source)
 check(result == UserGlossImportResult(imported: 6, replaced: 2, skipped: 5), "bad counts")
+check(!result.limited && result.overLimit == 0 && !result.inputTruncated, "unexpected limit flag")
+check(result.message == "导入 6 条，替换 2 条，跳过 5 行", "unexpected message: \(result.message)")
 check(source.invalidUTF8, "invalid UTF-8 was not detected")
 let expected = "# local note\n保留\t*\tkeep\n行\thang\tline\n行\txing\tto go\n"
   + "重庆\tchong_qing\tChongqing\nen\tHello\t新释义\nen\thello\t你好\n"
@@ -102,8 +104,50 @@ let duplicates = String(repeating: "词0\t*\tnew\n", count: UserGlossTable.maxEn
 _ = existing.merge(UserGlossTable(Data(duplicates.utf8), preservingOtherLines: false))
 check(existing.dataForImport != nil, "exact entry limit or duplicate input refused")
 let overflow = existing.merge(UserGlossTable(Data("额外\t*\textra\n".utf8)))
-check(overflow.imported == 0 && overflow.limited, "allowed more than the entry limit")
+check(
+  overflow == UserGlossImportResult(imported: 0, replaced: 0, skipped: 0, overLimit: 1)
+    && overflow.limited,
+  "allowed more than the entry limit"
+)
+check(
+  overflow.message == "导入 0 条，替换 0 条，跳过 0 行；超出上限没导入 1 条",
+  "wrong overflow message: \(overflow.message)"
+)
 check(existing.entries.count == UserGlossTable.maxEntries, "lost existing glosses")
+
+let mixedExisting = existing.merge(
+  UserGlossTable(
+    Data("词0\t*\trep0\n词1\t*\trep1\n额外2\t*\textra2\n".utf8),
+    preservingOtherLines: false
+  )
+)
+check(
+  mixedExisting == UserGlossImportResult(imported: 2, replaced: 2, skipped: 0, overLimit: 1)
+    && mixedExisting.limited,
+  "wrong counts when replacing inside a full table"
+)
+check(
+  mixedExisting.message == "导入 2 条，替换 2 条，跳过 0 行；超出上限没导入 1 条",
+  "wrong mixed-full message: \(mixedExisting.message)"
+)
+
+var nearFull = UserGlossTable(Data((0..<(UserGlossTable.maxEntries - 2)).map {
+  "旧\($0)\t*\told\n"
+}.joined().utf8))
+let nearFullSource = UserGlossTable(
+  Data("旧0\t*\tupdated\n新0\t*\ta\n新1\t*\tb\n新2\t*\tc\n新3\t*\td\nbad row\n".utf8),
+  preservingOtherLines: false
+)
+let nearFullResult = nearFull.merge(nearFullSource)
+check(
+  nearFullResult == UserGlossImportResult(imported: 3, replaced: 1, skipped: 1, overLimit: 2)
+    && nearFullResult.limited,
+  "wrong counts merging into near-full table"
+)
+check(
+  nearFullResult.message == "导入 3 条，替换 1 条，跳过 1 行；超出上限没导入 2 条",
+  "wrong near-full message: \(nearFullResult.message)"
+)
 
 let overhead = "词\t*\t\n".utf8.count
 let gloss = String(repeating: "x", count: UserGlossTable.maxBytes - overhead)
@@ -111,24 +155,117 @@ let exact = UserGlossTable(Data("词\t*\t\(gloss)\n".utf8))
 check(exact.data.count == UserGlossTable.maxBytes, "bad byte-limit fixture")
 check(exact.dataForImport?.count == UserGlossTable.maxBytes, "exact byte limit refused")
 var tooBig = UserGlossTable(Data("# existing comment\n".utf8))
-check(tooBig.merge(exact).limited, "ignored stored comment bytes above the limit")
+let tooBigResult = tooBig.merge(exact)
+check(
+  tooBigResult == UserGlossImportResult(imported: 0, replaced: 0, skipped: 0, overLimit: 1)
+    && tooBigResult.limited,
+  "ignored stored comment bytes above the limit"
+)
 check(tooBig.entries.isEmpty, "saved a row that did not fit")
 
 let source = UserGlossTable(Data((0...UserGlossTable.maxEntries).map {
   "词\($0)\t*\tfirst\n"
 }.joined().utf8), preservingOtherLines: false)
+check(source.overLimit == 1 && !source.inputTruncated && source.skipped == 0,
+  "20,001-row source did not record one over-limit entry")
 var imported = UserGlossTable()
 let receipt = imported.merge(source)
-check(receipt.imported == 20_000 && receipt.limited, "lost the accepted prefix")
+check(
+  receipt == UserGlossImportResult(imported: 20_000, replaced: 0, skipped: 0, overLimit: 1)
+    && receipt.limited,
+  "lost the accepted prefix or over-limit count"
+)
+check(
+  receipt.message == "导入 20,000 条，替换 0 条，跳过 0 行；超出上限没导入 1 条",
+  "wrong 20,001-row message: \(receipt.message)"
+)
 check(imported.entries.first?.word == "词0" && imported.entries.last?.word == "词19999",
   "kept the wrong rows")
+
+var existingHundred = UserGlossTable(Data((0..<100).map {
+  "原\($0)\t*\told\n"
+}.joined().utf8))
+let mergedLarge = existingHundred.merge(source)
+check(
+  mergedLarge == UserGlossImportResult(imported: 19_900, replaced: 0, skipped: 0, overLimit: 101)
+    && mergedLarge.limited,
+  "wrong combined parse + merge over-limit count"
+)
+check(
+  mergedLarge.message == "导入 19,900 条，替换 0 条，跳过 0 行；超出上限没导入 101 条",
+  "wrong combined over-limit message: \(mergedLarge.message)"
+)
+
+let dupOverflow = UserGlossTable(Data(((0..<UserGlossTable.maxEntries).map {
+  "词\($0)\t*\tv\n"
+} + ["溢出\t*\ta\n", "溢出\t*\tb\n"]).joined().utf8), preservingOtherLines: false)
+check(dupOverflow.overLimit == 1 && dupOverflow.skipped == 0,
+  "duplicate overflow entry should count once")
 
 var byteBound = UserGlossTable()
 let oversized = UserGlossTable(Data(("首\t*\tfirst\n词\t*\t" + gloss + "\n尾\t*\tlast\n").utf8),
   preservingOtherLines: false)
 let byteReceipt = byteBound.merge(oversized)
-check(byteReceipt.imported == 1 && byteReceipt.limited && byteBound.entries.first?.word == "首",
-  "the byte limit did not keep the matching prefix")
+check(
+  byteReceipt == UserGlossImportResult(imported: 1, replaced: 0, skipped: 0, overLimit: 2)
+    && byteReceipt.limited && byteBound.entries.first?.word == "首",
+  "the byte limit did not keep the matching prefix and count both unimported rows"
+)
+check(
+  byteReceipt.message == "导入 1 条，替换 0 条，跳过 0 行；超出上限没导入 2 条",
+  "wrong byte-limit message: \(byteReceipt.message)"
+)
+
+var truncatedText = "首\t*\tfirst\n次\t*\tsecond\n"
+let commentRow = "# " + String(repeating: "c", count: 100) + "\n"
+while truncatedText.utf8.count <= UserGlossTable.maxInputBytes + 512 {
+  truncatedText += commentRow
+}
+let truncatedSource = UserGlossTable(Data(truncatedText.utf8), preservingOtherLines: false)
+check(
+  truncatedSource.entries.count == 2 && truncatedSource.overLimit == 0
+    && truncatedSource.inputTruncated && truncatedSource.limited,
+  "truncated 2 MiB scan did not report unread tail"
+)
+var truncatedDest = UserGlossTable()
+let truncatedResult = truncatedDest.merge(truncatedSource)
+check(
+  truncatedResult.imported == 2 && truncatedResult.overLimit == 0
+    && truncatedResult.inputTruncated && truncatedResult.limited,
+  "merge lost inputTruncated flag"
+)
+check(
+  truncatedResult.message.hasSuffix("；文件太长，后面没读完")
+    && !truncatedResult.message.contains("超出上限没导入"),
+  "wrong truncated-only message: \(truncatedResult.message)"
+)
+
+var bothText = (0..<(UserGlossTable.maxEntries + 5)).map { "词\($0)\t*\tv\n" }.joined()
+while bothText.utf8.count <= UserGlossTable.maxInputBytes + 512 {
+  bothText += commentRow
+}
+let bothSource = UserGlossTable(Data(bothText.utf8), preservingOtherLines: false)
+var bothDest = UserGlossTable()
+let bothResult = bothDest.merge(bothSource)
+check(
+  bothResult.imported == 20_000 && bothResult.overLimit == 5
+    && bothResult.inputTruncated && bothResult.limited,
+  "failed to report both overLimit and inputTruncated"
+)
+check(
+  bothResult.message.contains("超出上限没导入 5 条；文件太长，后面没读完"),
+  "wrong combined overLimit + truncated message: \(bothResult.message)"
+)
+
+let noNewlineHuge = UserGlossTable(
+  Data(repeating: UInt8(ascii: "a"), count: UserGlossTable.maxInputBytes + 10),
+  preservingOtherLines: false
+)
+check(
+  noNewlineHuge.entries.isEmpty && noNewlineHuge.overLimit == 0
+    && noNewlineHuge.inputTruncated && noNewlineHuge.limited,
+  "huge single line without newline was not marked truncated"
+)
 ''')
 
 
@@ -182,8 +319,9 @@ try handle.seek(toOffset: 128 * 1024 * 1024)
 try handle.write(contentsOf: Data([0x61]))
 try handle.close()
 let importPrefix = try UserGlossTable.readImport(at: tsv)
-check(importPrefix.limited && !importPrefix.invalidUTF8 && importPrefix.entries.count == 3,
-  "large import did not preserve the complete prefix")
+check(importPrefix.limited && importPrefix.inputTruncated && importPrefix.overLimit == 0
+  && !importPrefix.invalidUTF8 && importPrefix.entries.count == 3,
+  "large import did not preserve the complete prefix and truncated flag")
 let oversized = try UserGlossIndex.prepare(at: tsv)
 check(oversized, "oversized legacy table was not migrated")
 let trimmed = try UserGlossTable.readStored(at: tsv)

@@ -31,11 +31,39 @@ struct UserGlossEntry: Identifiable, Equatable, Sendable {
   }
 }
 
-struct UserGlossImportResult: Equatable {
+struct UserGlossImportResult: Equatable, Sendable {
   let imported: Int
   let replaced: Int
   let skipped: Int
-  var limited = false
+  var overLimit = 0
+  var inputTruncated = false
+
+  var limited: Bool { overLimit > 0 || inputTruncated }
+
+  var message: String {
+    let kept = Self.grouped(imported)
+    let updated = Self.grouped(replaced)
+    let bad = Self.grouped(skipped)
+    var parts = ["导入 \(kept) 条，替换 \(updated) 条，跳过 \(bad) 行"]
+    if overLimit > 0 {
+      parts.append("超出上限没导入 \(Self.grouped(overLimit)) 条")
+    }
+    if inputTruncated {
+      parts.append("文件太长，后面没读完")
+    }
+    return parts.joined(separator: "；")
+  }
+
+  private static func grouped(_ value: Int) -> String {
+    let digits = String(value)
+    guard digits.count > 3 else { return digits }
+    var result = ""
+    for (offset, char) in digits.enumerated() {
+      if offset > 0 && (digits.count - offset) % 3 == 0 { result.append(",") }
+      result.append(char)
+    }
+    return result
+  }
 }
 
 struct UserGlossTable: Sendable {
@@ -46,6 +74,8 @@ struct UserGlossTable: Sendable {
 
   var entries: [UserGlossEntry] = []
   private(set) var skipped = 0
+  private(set) var overLimit = 0
+  private(set) var inputTruncated = false
   private(set) var invalidUTF8 = false
   private(set) var limited = false
   private var otherLines: [String] = []
@@ -55,17 +85,19 @@ struct UserGlossTable: Sendable {
   init(_ data: Data = Data(), preservingOtherLines: Bool = true) {
     let header = UserGlossIndex.header(in: data)
     let start = header.map { $0.count } ?? 0
-    limited = header?.dropLast().last == UInt8(ascii: "1")
+    limited = preservingOtherLines && header?.dropLast().last == UInt8(ascii: "1")
     let available = data.count - start
     var source = data.dropFirst(start).prefix(Self.maxInputBytes)
     if available > Self.maxInputBytes {
       limited = true
+      inputTruncated = true
       // The last line in the prefix may end inside a field or a UTF-8 scalar.
       source = source.prefix(upTo: source.lastIndex(of: UInt8(ascii: "\n")) ?? source.startIndex)
     }
     let bom: [UInt8] = [0xef, 0xbb, 0xbf]
     var lines = source.starts(with: bom) ? source.dropFirst(bom.count) : source[...]
     var latest: [Data: (line: Int, entry: UserGlossEntry)] = [:]
+    var overflowIDs = Set<Data>()
     var lineNumber = 0
     while !lines.isEmpty {
       let end = lines.firstIndex(of: UInt8(ascii: "\n")) ?? lines.endIndex
@@ -84,6 +116,7 @@ struct UserGlossTable: Sendable {
           latest[id] = (lineNumber, entry)
         } else {
           limited = true
+          overflowIDs.insert(id)
         }
       } else {
         skipped += 1
@@ -92,6 +125,7 @@ struct UserGlossTable: Sendable {
         }
       }
     }
+    overLimit = overflowIDs.count
     entries = latest.values.sorted { $0.line < $1.line }.map(\.entry)
     if preservingOtherLines { fitStoredPrefix() }
   }
@@ -153,12 +187,14 @@ struct UserGlossTable: Sendable {
     var accepted: [UserGlossEntry] = []
     var replaced = 0
     var importLimited = source.limited
+    var mergeOverLimit = 0
     for entry in source.entries {
       let previous = existing[entry.id]
       let nextBytes = byteCount + entry.line.utf8.count + 1 - (previous ?? 0)
       let nextCount = count + (previous == nil ? 1 : 0)
       guard nextBytes <= Self.maxBytes, nextCount <= Self.maxEntries else {
         importLimited = true
+        mergeOverLimit = source.entries.count - accepted.count
         break
       }
       accepted.append(entry)
@@ -172,8 +208,12 @@ struct UserGlossTable: Sendable {
     entries.append(contentsOf: accepted)
     limited = limited || importLimited
     return UserGlossImportResult(
-      imported: accepted.count, replaced: replaced,
-      skipped: source.skipped, limited: importLimited)
+      imported: accepted.count,
+      replaced: replaced,
+      skipped: source.skipped,
+      overLimit: source.overLimit + mergeOverLimit,
+      inputTruncated: source.inputTruncated
+    )
   }
 
   private mutating func fitStoredPrefix() {
@@ -183,9 +223,11 @@ struct UserGlossTable: Sendable {
       return remaining >= 0
     }
     if kept.count < entries.count {
+      let dropped = entries.count - kept.count
       remaining += entries[kept.count].line.utf8.count + 1
       entries = Array(kept)
       limited = true
+      overLimit += dropped
     }
     let comments = otherLines.filter { line in
       let bytes = line.utf8.count + 1
