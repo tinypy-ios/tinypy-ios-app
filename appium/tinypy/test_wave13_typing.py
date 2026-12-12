@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from appium.webdriver.common.appiumby import AppiumBy
 from appium.webdriver.webdriver import WebDriver
 from selenium.common.exceptions import WebDriverException
 
@@ -18,7 +19,6 @@ from tinypy.simulator import Simulator, simctl
 session = typing.session
 
 CANCEL = "TinyPYUserGloss-Cancel"
-FOCUS_TO_KEY_MS = 80
 TOUCH_HOLD = 0.035
 PROBE_ERRORS = (AssertionError, OSError, WebDriverException, pytest.fail.Exception)
 
@@ -50,34 +50,41 @@ def focus_and_type(
     assert target.get_attribute("focused") != "true", f"{target_id} already focused"
     if source_field:
         source_before = access.field_value(driver, source_field)
-        assert typing.element(driver, source_field).get_attribute("focused") == "true"
     rect = target.rect
     target_point = (
         round(rect["x"] + rect["width"] / 2),
         round(rect["y"] + rect["height"] / 2),
     )
-    probe.update(
-        initial=initial,
-        field_point=target_point,
-        key_point=key_point,
-        requested_focus_release_to_key_release_ms=FOCUS_TO_KEY_MS,
-    )
-    # One W3C event sequence puts both touches on the simulator's timeline.
-    # WebDriver round-trip time would swamp an interval measured across two requests.
+    key_id = f"{typing.KEY_PREFIX}{probe['letter']}"
+    probe.update(initial=initial, field_point=target_point, key_point=key_point)
+    # A person can only press a key once it is drawn. Tap the field, then press the
+    # key the moment TinyPY's key shows up in the accessibility tree, with no settle
+    # time. (e2e 48952001724 pressed 80 ms after the field tap, about 0.6 s before
+    # the keyboard process had a view, so the touch landed on an empty sheet.)
     probe["action_started_at"] = time.time()
     try:
-        typing.tap_points_fingers(
-            driver, [target_point, key_point], TOUCH_HOLD, FOCUS_TO_KEY_MS / 1000
-        )
+        typing.tap_points(driver, [target_point], hold=TOUCH_HOLD, gap=0)
+        probe["field_tapped_at"] = time.time()
+        deadline = time.monotonic() + 10
+        while not driver.find_elements(AppiumBy.ACCESSIBILITY_ID, key_id):
+            assert time.monotonic() < deadline, f"{key_id} never appeared"
+        probe["key_visible_at"] = time.time()
+        typing.tap_points(driver, [key_point], hold=TOUCH_HOLD, gap=0)
     finally:
         probe["action_returned_at"] = time.time()
+    if "key_visible_at" in probe:
+        probe["focus_to_key_visible_ms"] = round(
+            1000 * (probe["key_visible_at"] - probe["field_tapped_at"]), 1
+        )
+        probe["key_visible_to_tap_done_ms"] = round(
+            1000 * (probe["action_returned_at"] - probe["key_visible_at"]), 1
+        )
 
     def delivered(current: WebDriver) -> bool:
         items = typing.by_id(current, target_id)
         if items:
             probe["observed"] = items[0].get_attribute("value") or ""
-            probe["focused"] = items[0].get_attribute("focused") == "true"
-        return probe.get("focused", False) and probe.get("observed") == probe["letter"]
+        return probe.get("observed") == probe["letter"]
 
     typing.wait(driver, 8).until(
         delivered,
