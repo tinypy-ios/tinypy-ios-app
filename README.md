@@ -10,9 +10,12 @@ TinyPY is a standalone Simplified Chinese Pinyin keyboard. It brings TinyPY’s 
 
 On iPhones without a Home button, iOS draws a globe key at the lower left and a microphone (Apple dictation) at the lower right below every third-party keyboard. No third-party keyboard can remove or move them. Tap the globe to switch to the next keyboard; long-press it to pick from the list.
 
-This beta is 2.1.4 ({BUILD}). **关于 TinyPY** shows commit `{SHA}`. The simulator results below are from build 4301 on iOS 27 simulators; results for {BUILD} are added after its test run:
+This beta is 2.1.4 (4801). **关于 TinyPY** shows commit `947eef7`. Its results on iOS 27 simulators:
 
-{SIM_NOTES}
+- All 14 simulator jobs passed on 947eef7 (e2e 48978008272): typing on three iPhones, the keyboard lifecycle, migration from older builds, and the screens of iPhone 18 Pro Max, iPhone 17, iPhone 17e and both iPhone Duo screens. Keyboard crash reports: 0.
+- Keyboard memory while typing in Messages peaked at 53.3–55.6 MiB (our budget is 60). With a 20,000-entry personal gloss table it was 48.8 MiB after 200 characters; 4301 used 46.2 MiB with 5,000 entries.
+- A key pressed as soon as TinyPY's keys appear in a newly opened field landed in that field 10 times out of 10.
+- After a long-press delete, 已删除「苹果」 appeared 0.16–0.58 s after the tap on every screen size.
 
 A personal gloss table saved by 3801 or 4301 keeps working after the update without re-importing (open TinyPY once). Updating from 4301 or earlier has yet to be tested on an iPhone, so whether settings and deletion records carry over is still open. Builds 3801 and 4301 were about 384 MB (3401 was about 44 MB; our own CI-built package, TestFlight may show a slightly different figure) because of the grammar model, which this build also carries, so use Wi-Fi. TestFlight keeps 4301 under Previous Builds.
 
@@ -21,6 +24,7 @@ A personal gloss table saved by 3801 or 4301 keeps working after the update with
   - A key pressed the moment a text field opens, while the keyboard is still appearing, now goes into that field. The keyboard shows letters first and switches to the number or symbol layout as soon as it knows the field needs it.
   - VoiceOver: Space, Return, Delete and TinyPY’s own globe key can be found anywhere on the key, and a double-tap presses them.
   - Expanded candidates show only whole rows, so the last row’s English gloss is no longer cut off. Glosses in dark mode and the faded 「TinyPY 拼音」 label on the space bar are easier to read.
+  - After a long-press delete, 已删除「…」 now stays for 2 seconds (4301: about 1.2 s), long enough to read.
   - If saving a deletion fails, the candidate strip says 「没删掉，请再长按一次」 instead of 「已删除」.
   - Ranking: on 520 everyday sentences the first candidate is right for 439 (4301: 425, 3801: 410, no model: 370), and sentences the model made worse than no model fell from 26 to 7. On 216 new sentences not used for tuning, 125 are right (4301: 120) and 2 are worse than no model (4301: 13). 我今天在家待着 and 我们买好票再出门 now come first.
   - Voice key: the relay access key is no longer built into the app. On first use each phone gets its own credentials from the relay; access tokens are short-lived and renew automatically. Each device has its own daily voice allowance, and the relay has a total daily allowance. The first recognition after updating may take a little longer. If 「每日语音额度已用完」 appears, voice works again after midnight Beijing time.
