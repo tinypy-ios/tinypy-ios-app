@@ -868,6 +868,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     SwiftFrontend.setClient(self)
     KeyboardUI.setClient(self)
     vm.refreshVoiceKey(fullAccess: hasFullAccess)
+    attachVoiceRuntime()
     // UIKit's proxy crashed inside viewWillAppear on 2026-12-03 and 2026-12-04 (iOS 27 simulator).
     // Set presentation before mounting SwiftUI. Read the actual traits in viewDidAppear.
     applyNeutralInputTraits()
@@ -979,6 +980,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     inputTraitsReadFailed = false
     stopClipboardMonitoring()
     vm.hideClipboardSuggestion()
+    VoiceRuntime.shared.disappear(ownerID: uuid)
     uninstallHostingController()
   }
 
@@ -1048,6 +1050,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func keyPressed(_ key: String, _ code: String, _ modifiers: UInt32 = 0) {
+    VoiceRuntime.shared.dismissTransientStatus()
     if enqueueInputEvent(.keyPressed(key, code, modifiers)) { return }
     submitKey(key, code, modifiers)
   }
@@ -1070,6 +1073,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func forwardKey(_ key: String, _ code: String) {
+    VoiceRuntime.shared.dismissTransientStatus()
     if enqueueInputEvent(.forwardKey(key, code)) { return }
     guard acceptsFcitxCommands else { return }
     // documentContextBeforeInput could be all text or text in current line before cursor.
@@ -1280,6 +1284,45 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     hasMarkedText = false
     observeCurrentDocumentState()
     updateTextIsEmpty()
+  }
+
+  private func attachVoiceRuntime() {
+    VoiceRuntime.shared.attachHost(
+      ownerID: uuid,
+      currentDestination: { [weak self] in
+        self?.currentVoiceDestination()
+      },
+      commit: { [weak self] text, expectedDestination, requireSameAppearance in
+        self?.commitVoiceString(
+          text,
+          expectedDestination: expectedDestination,
+          requireSameAppearance: requireSameAppearance
+        ) ?? false
+      }
+    )
+  }
+
+  private func currentVoiceDestination() -> VoiceDestination? {
+    guard acceptsFcitxCommands, hasAppearedForCurrentAppearance else { return nil }
+    return VoiceDestination(
+      documentIdentifier: currentDocumentIdentifier(),
+      appearanceGeneration: appearanceGeneration
+    )
+  }
+
+  private func commitVoiceString(
+    _ text: String, expectedDestination: VoiceDestination?, requireSameAppearance: Bool
+  ) -> Bool {
+    guard acceptsFcitxCommands, hasAppearedForCurrentAppearance else { return false }
+    if let expected = expectedDestination {
+      guard !expected.documentIdentifier.isEmpty else { return false }
+      if requireSameAppearance, appearanceGeneration != expected.appearanceGeneration {
+        return false
+      }
+      guard currentDocumentIdentifier() == expected.documentIdentifier else { return false }
+    }
+    commitString(text)
+    return true
   }
 
   public func deleteSurroundingText(_ offset: Int, _ size: Int) {

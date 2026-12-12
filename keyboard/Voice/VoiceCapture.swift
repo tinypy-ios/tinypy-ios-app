@@ -6,12 +6,13 @@ import SwiftUtil
 import WebKit
 
 @MainActor
-final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate,
+public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate,
   WKScriptMessageHandler
 {
-  static let shared = VoiceRuntime()
+  public static let shared = VoiceRuntime()
   @Published private(set) var status = "idle"
   @Published private(set) var message: String?
+  @Published private(set) var pendingInsertText: String?
   @Published private(set) var level: Float = 0
 
   // Built on the first hold of the mic key, never while the key is off: a WKWebView made at
@@ -25,9 +26,25 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   private var stopping = false
   private var fallbackTimer: Timer?
   private var recognitionTask: Task<Void, Never>?
+  private var activeDirectRequest: VoiceRequestStamp?
+  private var pendingFallbackRequest: VoiceRequestStamp?
+  private var errorGeneration: UInt64 = 0
+  private var activeHostID: String?
+  private var destinationProvider: (@MainActor () -> VoiceDestination?)?
+  private var voiceCommitter: (@MainActor (String, VoiceDestination?, Bool) -> Bool)?
 
   private override init() {
     super.init()
+  }
+
+  public func attachHost(
+    ownerID: String,
+    currentDestination: @escaping @MainActor () -> VoiceDestination?,
+    commit: @escaping @MainActor (String, VoiceDestination?, Bool) -> Bool
+  ) {
+    activeHostID = ownerID
+    destinationProvider = currentDestination
+    voiceCommitter = commit
   }
 
   private func loadWebView() {
@@ -52,6 +69,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
   func releaseWebView() {
     guard let webView else { return }
+    webView.evaluateJavaScript("cancelCapture()")
     webView.stopLoading()
     webView.configuration.userContentController.removeScriptMessageHandler(forName: "voice")
     self.webView = nil
@@ -61,32 +79,85 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
   var statusShown: Bool { status != "idle" && status != "done" }
 
+  public func dismissTransientStatus() {
+    if status == "error" || status == "pendingInsert" {
+      reset()
+    } else if status == "fallback", TinyPYVoice.state().status == "fallback" {
+      clearFallbackRequest()
+      reset()
+    }
+  }
+
   // A setting change can arrive while recognition or an app fallback is in flight.
-  func clearStatus() {
-    disappear()
-    recognitionTask?.cancel()
-    recognitionTask = nil
-    pendingStart = false
+  public func clearStatus() {
+    fallbackTimer?.invalidate()
+    fallbackTimer = nil
+    cancelDirectRequest()
+    clearFallbackRequest()
     reset()
   }
 
-  func appear() {
+  public func appear() {
     fallbackTimer?.invalidate()
     fallbackTimer = nil
-    if status == "error" { reset() }
+    if status == "error" || status == "pendingInsert" { reset() }
     guard vm.voiceKeyShown else {
       releaseWebView()
       clearStatus()
       return
     }
+    if pendingFallbackRequest == nil, let stored = TinyPYVoice.pendingRequest() {
+      pendingFallbackRequest = stored
+      let state = TinyPYVoice.state()
+      if state.requestID == nil || state.requestID == stored.requestID {
+        if state.status == "fallback" || state.status == "recording"
+          || state.status == "recognizing"
+        {
+          status = state.status
+          message = state.message
+          level = state.level
+        }
+      }
+    }
+    refreshFallbackState()
     fallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
       Task { @MainActor in self?.refreshFallbackState() }
     }
   }
 
-  func disappear() {
+  public func disappear(ownerID: String? = nil) {
+    if let ownerID, let activeHostID, ownerID != activeHostID { return }
     fallbackTimer?.invalidate()
     fallbackTimer = nil
+    cancelDirectRequest()
+    if status == "pendingInsert" || status == "error" {
+      reset()
+    }
+  }
+
+  private func cancelDirectRequest() {
+    let hadDirect =
+      activeDirectRequest != nil || recognitionTask != nil || pendingStart || routeA || stopping
+    recognitionTask?.cancel()
+    recognitionTask = nil
+    if routeA || stopping {
+      webView?.evaluateJavaScript("cancelCapture()")
+    }
+    activeDirectRequest = nil
+    pendingStart = false
+    routeA = false
+    stopping = false
+    startedAt = nil
+    pcm.removeAll(keepingCapacity: true)
+    if hadDirect && pendingFallbackRequest == nil {
+      reset()
+    }
+  }
+
+  private func clearFallbackRequest() {
+    pendingFallbackRequest = nil
+    TinyPYVoice.clearPendingRequest()
+    TinyPYVoice.clearResult()
   }
 
   func start() {
@@ -95,6 +166,17 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       showError("先在 TinyPY App 里允许麦克风")
       return
     }
+    cancelDirectRequest()
+    clearFallbackRequest()
+    pendingInsertText = nil
+    let destination = destinationProvider?()
+    let stamp = VoiceRequestStamp(
+      requestID: UUID().uuidString,
+      documentIdentifier: destination?.documentIdentifier ?? "",
+      appearanceGeneration: destination?.appearanceGeneration ?? 0,
+      isFallback: false
+    )
+    activeDirectRequest = stamp
     guard loaded else {
       // First hold in this keyboard session: build the page, start when it reports ready.
       pendingStart = true
@@ -106,7 +188,9 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       loadWebView()
       Task { @MainActor [weak self] in
         try? await Task.sleep(nanoseconds: 3_000_000_000)
-        guard let self, self.startedAt == holdStartedAt, self.pendingStart else { return }
+        guard let self, self.startedAt == holdStartedAt, self.pendingStart,
+          self.activeDirectRequest?.requestID == stamp.requestID
+        else { return }
         self.pendingStart = false
         self.useFallback()
       }
@@ -116,6 +200,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   }
 
   private func beginCapture() {
+    guard let stamp = activeDirectRequest else { return }
     guard let webView else {
       useFallback()
       return
@@ -131,29 +216,30 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     webView.evaluateJavaScript("startCapture(); true") { [weak self] _, error in
       guard let self, error != nil else { return }
       Task { @MainActor in
-        guard self.startedAt == holdStartedAt else { return }
+        guard self.startedAt == holdStartedAt,
+          self.activeDirectRequest?.requestID == stamp.requestID
+        else { return }
         self.useFallback()
       }
     }
     Task { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: 2_000_000_000)
       guard let self, self.startedAt == holdStartedAt, self.routeA, self.pcm.isEmpty,
-        self.status == "recording"
+        self.status == "recording", self.activeDirectRequest?.requestID == stamp.requestID
       else { return }
       self.useFallback()
     }
   }
 
   func cancel() {
-    if pendingStart {
-      pendingStart = false
+    if pendingStart || routeA || activeDirectRequest != nil {
+      cancelDirectRequest()
       reset()
       return
     }
-    if routeA {
-      webView?.evaluateJavaScript("cancelCapture()")
-    } else {
-      openURL("fcitx://voice/cancel")
+    if let pending = pendingFallbackRequest {
+      clearFallbackRequest()
+      openURL("fcitx://voice/cancel?request=\(pending.requestID)")
     }
     reset()
   }
@@ -161,7 +247,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   func finish() {
     guard status == "recording" else { return }
     if pendingStart {
-      pendingStart = false
+      cancelDirectRequest()
       showError("等出现“正在听”再说话")
       return
     }
@@ -174,12 +260,14 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       status = "recognizing"
       message = "识别中…"
       webView?.evaluateJavaScript("stopCapture()")
+    } else if let pending = pendingFallbackRequest {
+      openURL("fcitx://voice/stop?request=\(pending.requestID)")
     } else {
       openURL("fcitx://voice/stop")
     }
   }
 
-  func userContentController(
+  public func userContentController(
     _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
   ) {
     guard vm.voiceKeyShown, let webView,
@@ -189,16 +277,20 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     switch event {
     case "ready":
       loaded = true
-      if pendingStart {
+      if pendingStart && activeDirectRequest != nil {
         pendingStart = false
         beginCapture()
       }
     case "started":
+      guard activeDirectRequest != nil else { return }
       routeA = true
       status = "recording"
       self.message = "正在听… 松开发送"
     case "pcm":
-      guard let encoded = body["data"] as? String, let bytes = Data(base64Encoded: encoded) else {
+      guard activeDirectRequest != nil,
+        let encoded = body["data"] as? String,
+        let bytes = Data(base64Encoded: encoded)
+      else {
         return
       }
       pcm.append(bytes)
@@ -209,19 +301,21 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       stopping = false
       transcribe()
     case "error":
+      guard activeDirectRequest != nil else { return }
       let error = body["name"] as? String ?? "NotSupportedError"
       if ["NotAllowedError", "NotSupportedError", "SecurityError", "TypeError", "WebViewError"]
         .contains(error)
       {
         useFallback()
       } else {
+        activeDirectRequest = nil
         showError("无法打开麦克风")
       }
     default: break
     }
   }
 
-  func webView(
+  public func webView(
     _ webView: WKWebView,
     requestMediaCapturePermissionFor origin: WKSecurityOrigin,
     initiatedByFrame frame: WKFrameInfo,
@@ -235,13 +329,15 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     decisionHandler(type == .microphone ? .grant : .deny)
   }
 
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+  public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     webView.evaluateJavaScript(
       "window.isSecureContext ? window.webkit.messageHandlers.voice.postMessage({event:'ready'}) : window.webkit.messageHandlers.voice.postMessage({event:'error',name:'WebViewError'})"
     )
   }
 
-  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+  public func webView(
+    _ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error
+  ) {
     loaded = false
     failPending()
   }
@@ -252,7 +348,7 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     useFallback()
   }
 
-  func webView(
+  public func webView(
     _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
     withError error: Error
   ) {
@@ -261,7 +357,12 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   }
 
   private func transcribe() {
+    guard let request = activeDirectRequest else {
+      reset()
+      return
+    }
     guard !pcm.isEmpty else {
+      activeDirectRequest = nil
       showError("没有录到声音")
       return
     }
@@ -273,74 +374,167 @@ final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       }
       do {
         let text = try await VoiceRelayClient.transcribe(audio: audio)
-        guard !Task.isCancelled, vm.voiceKeyShown else { return }
-        guard !text.isEmpty else { throw VoiceRelayError.invalidResponse }
-        client.commitString(text)
-        reset()
+        guard !Task.isCancelled else { return }
+        deliverResult(text, for: request)
       } catch {
-        guard !Task.isCancelled, vm.voiceKeyShown else { return }
-        switch error as? VoiceRelayError {
-        case .network?:
-          showError("没有网络")
-        case .refused(_, let status, let hasLimit)?:
-          showError(status == 429 || hasLimit ? "每日语音额度已用完" : "语音中继拒绝了请求")
-        default:
-          showError("语音识别没有成功")
-        }
+        guard !Task.isCancelled, vm.voiceKeyShown,
+          activeDirectRequest?.requestID == request.requestID
+        else { return }
+        activeDirectRequest = nil
+        showError(VoiceRelayClient.errorMessage(for: error))
       }
+    }
+  }
+
+  private func deliverResult(_ text: String, for request: VoiceRequestStamp) {
+    let currentRequestID =
+      request.isFallback ? pendingFallbackRequest?.requestID : activeDirectRequest?.requestID
+    let currentDestination = destinationProvider?()
+    let decision = VoiceDestinationPolicy.decide(
+      request: request,
+      currentRequestID: currentRequestID,
+      currentDestination: currentDestination,
+      voiceEnabled: vm.voiceKeyShown
+    )
+    if request.isFallback {
+      clearFallbackRequest()
+    } else if activeDirectRequest?.requestID == request.requestID {
+      activeDirectRequest = nil
+    }
+    switch decision {
+    case .insert:
+      let inserted = voiceCommitter?(text, request.destination, !request.isFallback) ?? false
+      if inserted {
+        reset()
+      } else if vm.voiceKeyShown, destinationProvider?() != nil {
+        presentPendingInsert(text)
+      } else {
+        reset()
+      }
+    case .offerInsert:
+      presentPendingInsert(text)
+    case .drop:
+      reset()
     }
   }
 
   private func useFallback() {
     guard vm.voiceKeyShown else { return }
+    let origin = activeDirectRequest
+    let fallbackDestination = destinationProvider?()
+    let stamp = VoiceRequestStamp(
+      requestID: origin?.requestID ?? UUID().uuidString,
+      documentIdentifier: origin?.documentIdentifier
+        ?? fallbackDestination?.documentIdentifier ?? "",
+      appearanceGeneration: origin?.appearanceGeneration
+        ?? fallbackDestination?.appearanceGeneration ?? 0,
+      isFallback: true
+    )
+    activeDirectRequest = nil
+    pendingFallbackRequest = stamp
     routeA = false
+    stopping = false
+    pcm.removeAll(keepingCapacity: true)
     status = "fallback"
     message = "录完后从左上角返回原来的 App"
-    _ = TinyPYVoice.takeResult()
-    TinyPYVoice.writeState("fallback", message: message)
-    openURL("fcitx://voice/record")
+    TinyPYVoice.clearResult()
+    TinyPYVoice.setPendingRequest(stamp)
+    TinyPYVoice.writeState("fallback", message: message, requestID: stamp.requestID)
+    openURL("fcitx://voice/record?request=\(stamp.requestID)")
   }
 
   private func refreshFallbackState() {
-    guard vm.voiceKeyShown, !routeA, status == "fallback" || status == "recognizing" else {
+    guard vm.voiceKeyShown, !routeA else { return }
+    guard let pending = pendingFallbackRequest else {
+      if TinyPYVoice.peekResult() != nil {
+        TinyPYVoice.clearResult()
+      }
+      return
+    }
+    if let peeked = TinyPYVoice.peekResult() {
+      guard peeked.requestID == pending.requestID else {
+        TinyPYVoice.clearResult()
+        return
+      }
+      guard destinationProvider?() != nil else { return }
+      guard let result = TinyPYVoice.takeResult(), result.requestID == pending.requestID else {
+        return
+      }
+      deliverResult(result.text, for: pending)
       return
     }
     let state = TinyPYVoice.state()
+    if let stateRequestID = state.requestID, stateRequestID != pending.requestID {
+      return
+    }
     if state.status == "error" {
-      showError(state.message ?? "语音识别没有成功")
+      clearFallbackRequest()
+      showError(state.message ?? VoiceRelayErrorCategory.other.message)
     } else if state.status == "idle" {
       // The app's recorder was cancelled: nothing will come back.
+      clearFallbackRequest()
       reset()
-      return
     } else if state.status == "recognizing" || state.status == "recording" {
       status = state.status
       message = state.message ?? (state.status == "recording" ? "正在听…" : "识别中…")
       level = state.level
     }
-    guard let result = TinyPYVoice.takeResult() else { return }
-    client.commitString(result)
+  }
+
+  private func presentPendingInsert(_ text: String) {
+    guard vm.voiceKeyShown else {
+      reset()
+      return
+    }
+    routeA = false
+    stopping = false
+    startedAt = nil
+    pcm.removeAll(keepingCapacity: true)
+    errorGeneration &+= 1
+    pendingInsertText = text
+    status = "pendingInsert"
+    message = "插入：\(text)"
+    level = 0
+  }
+
+  func insertPendingResult() {
+    guard status == "pendingInsert", let text = pendingInsertText else { return }
+    let inserted = voiceCommitter?(text, nil, false) ?? false
+    if inserted {
+      reset()
+    }
+  }
+
+  func dismissPendingResult() {
+    guard status == "pendingInsert" else { return }
     reset()
   }
 
   private func showError(_ text: String) {
     guard vm.voiceKeyShown else { return }
     routeA = false
+    stopping = false
+    pendingInsertText = nil
     status = "error"
     message = text
     level = 0
-    // An error stays readable for 5 s, then the bar comes back.
+    errorGeneration &+= 1
+    let generation = errorGeneration
+    // An error stays readable for 5 s unless the next key press dismisses it sooner.
     Task { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: 5_000_000_000)
-      guard let self, self.status == "error", self.message == text else { return }
+      guard let self, self.status == "error", self.errorGeneration == generation else { return }
       self.reset()
     }
   }
 
   private func reset() {
+    errorGeneration &+= 1
     routeA = false
     stopping = false
     startedAt = nil
     pcm.removeAll(keepingCapacity: true)
+    pendingInsertText = nil
     status = "idle"
     message = nil
     level = 0
@@ -458,20 +652,54 @@ struct VoiceBarSlot<Bar: View>: View {
 }
 
 struct VoiceStatusView: View {
+  @Environment(\.colorScheme) private var colorScheme
   @ObservedObject private var voice = VoiceRuntime.shared
 
   var body: some View {
     if voice.statusShown {
-      HStack(spacing: 8) {
-        Text(voice.message ?? (voice.status == "recording" ? "正在听… 松开发送" : "识别中…"))
-        if voice.status == "recording" {
-          ProgressView(value: Double(voice.level)).frame(width: 80)
+      if voice.status == "pendingInsert", let text = voice.pendingInsertText {
+        HStack(spacing: 4) {
+          Button {
+            voice.insertPendingResult()
+          } label: {
+            Text("插入：\(text)")
+              .font(.system(size: candidateFontSize))
+              .lineLimit(1)
+              .truncationMode(.tail)
+              .foregroundStyle(getNormalForeground(colorScheme))
+              .padding(.horizontal, 12)
+              .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+          }
+          .accessibilityLabel("插入：\(text)")
+          .accessibilityIdentifier("TinyPYVoicePendingInsert")
+          Button {
+            voice.dismissPendingResult()
+          } label: {
+            Image(systemName: "xmark")
+              .font(.footnote)
+              .foregroundStyle(Color.secondary)
+              .frame(width: 36, height: 36)
+          }
+          .accessibilityLabel("关闭语音结果")
+          .accessibilityIdentifier("TinyPYVoiceDismissPending")
         }
+        .frame(maxWidth: .infinity, minHeight: 28)
+        .accessibilityIdentifier("TinyPYVoiceStatus")
+      } else {
+        HStack(spacing: 8) {
+          Text(voice.message ?? (voice.status == "recording" ? "正在听… 松开发送" : "识别中…"))
+            .lineLimit(1)
+            .truncationMode(.tail)
+          if voice.status == "recording" {
+            ProgressView(value: Double(voice.level)).frame(width: 80)
+          }
+        }
+        .font(.footnote)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 28)
+        .foregroundStyle(voice.status == "error" ? Color.red : Color.secondary)
+        .accessibilityIdentifier("TinyPYVoiceStatus")
       }
-      .font(.footnote)
-      .frame(maxWidth: .infinity, minHeight: 28)
-      .foregroundStyle(voice.status == "error" ? Color.red : Color.secondary)
-      .accessibilityIdentifier("TinyPYVoiceStatus")
     }
   }
 }

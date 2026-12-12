@@ -13,10 +13,93 @@ import Foundation
   }
 #endif
 
+public struct VoiceDestination: Equatable, Sendable, Codable {
+  public let documentIdentifier: String
+  public let appearanceGeneration: UInt64
+
+  public init(documentIdentifier: String, appearanceGeneration: UInt64) {
+    self.documentIdentifier = documentIdentifier
+    self.appearanceGeneration = appearanceGeneration
+  }
+}
+
+public struct VoiceRequestStamp: Equatable, Sendable, Codable {
+  public let requestID: String
+  public let documentIdentifier: String
+  public let appearanceGeneration: UInt64
+  public let isFallback: Bool
+
+  public init(
+    requestID: String,
+    documentIdentifier: String,
+    appearanceGeneration: UInt64,
+    isFallback: Bool = false
+  ) {
+    self.requestID = requestID
+    self.documentIdentifier = documentIdentifier
+    self.appearanceGeneration = appearanceGeneration
+    self.isFallback = isFallback
+  }
+
+  public var destination: VoiceDestination {
+    VoiceDestination(
+      documentIdentifier: documentIdentifier,
+      appearanceGeneration: appearanceGeneration
+    )
+  }
+}
+
+public struct VoiceFallbackResult: Equatable, Sendable, Codable {
+  public let requestID: String
+  public let text: String
+
+  public init(requestID: String, text: String) {
+    self.requestID = requestID
+    self.text = text
+  }
+}
+
+public enum VoiceDeliveryDecision: Equatable, Sendable {
+  case insert
+  case offerInsert
+  case drop
+}
+
+public enum VoiceDestinationPolicy {
+  public static func decide(
+    request: VoiceRequestStamp,
+    currentRequestID: String?,
+    currentDestination: VoiceDestination?,
+    voiceEnabled: Bool
+  ) -> VoiceDeliveryDecision {
+    guard voiceEnabled, let currentRequestID, request.requestID == currentRequestID else {
+      return .drop
+    }
+    guard let current = currentDestination else {
+      return .drop
+    }
+    if !request.isFallback && current.appearanceGeneration != request.appearanceGeneration {
+      return .drop
+    }
+    if !request.documentIdentifier.isEmpty
+      && current.documentIdentifier == request.documentIdentifier
+    {
+      return .insert
+    }
+    return .offerInsert
+  }
+}
+
 // The app and the keyboard pass voice settings, state and the recognised text through small
 // files in the app group, like the other TinyPY settings. Shared UserDefaults were read stale
 // by the keyboard: switching the key off in the app left it on screen (e2e 47753523376).
 public enum TinyPYVoice {
+  private struct PendingRequestRecord: Codable {
+    let stamp: VoiceRequestStamp
+    let createdAt: TimeInterval
+  }
+
+  private static let pendingRequestLifetime: TimeInterval = 600
   public static let stateChanged = Notification.Name("TinyPYVoiceStateChanged")
   public static let enabledSettingChanged = "app.tinypy.ios.voice-enabled"
   /// Posted in this process when the app changes the voice switch (a Darwin notification from
@@ -71,9 +154,20 @@ public enum TinyPYVoice {
     )
   }
 
-  public static func writeState(_ status: String, message: String? = nil, level: Float = 0) {
+  public static func requestID(from url: URL) -> String? {
+    guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+      let value = items.first(where: { $0.name == "request" })?.value,
+      !value.isEmpty
+    else { return nil }
+    return value
+  }
+
+  public static func writeState(
+    _ status: String, message: String? = nil, level: Float = 0, requestID: String? = nil
+  ) {
     var state: [String: Any] = ["status": status, "level": level]
     if let message { state["message"] = message }
+    if let requestID { state["request_id"] = requestID }
     if let data = try? JSONSerialization.data(withJSONObject: state),
       let text = String(data: data, encoding: .utf8)
     {
@@ -82,7 +176,9 @@ public enum TinyPYVoice {
     NotificationCenter.default.post(name: stateChanged, object: nil)
   }
 
-  public static func state() -> (status: String, message: String?, level: Float) {
+  public static func state() -> (
+    status: String, message: String?, level: Float, requestID: String?
+  ) {
     var value: [String: Any] = [:]
     if let text = read("voice_state.json"),
       let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
@@ -92,17 +188,63 @@ public enum TinyPYVoice {
     return (
       value["status"] as? String ?? "idle",
       value["message"] as? String,
-      (value["level"] as? NSNumber)?.floatValue ?? 0
+      (value["level"] as? NSNumber)?.floatValue ?? 0,
+      value["request_id"] as? String
     )
   }
 
-  public static func setResult(_ text: String) {
-    write(text, "voice_result.txt")
+  public static func setPendingRequest(_ stamp: VoiceRequestStamp) {
+    let record = PendingRequestRecord(stamp: stamp, createdAt: Date().timeIntervalSince1970)
+    guard let data = try? JSONEncoder().encode(record),
+      let text = String(data: data, encoding: .utf8)
+    else { return }
+    write(text, "voice_request.json")
   }
 
-  public static func takeResult() -> String? {
-    guard let text = read("voice_result.txt"), !text.isEmpty else { return nil }
+  public static func pendingRequest() -> VoiceRequestStamp? {
+    guard let text = read("voice_request.json"),
+      let record = try? JSONDecoder().decode(PendingRequestRecord.self, from: Data(text.utf8))
+    else { return nil }
+    let age = Date().timeIntervalSince1970 - record.createdAt
+    if age > pendingRequestLifetime || age < -60 {
+      clearPendingRequest()
+      clearResult()
+      return nil
+    }
+    return record.stamp
+  }
+
+  public static func clearPendingRequest() {
+    guard appGroupAvailable else { return }
+    try? FileManager.default.removeItem(at: file("voice_request.json"))
+  }
+
+  public static func setResult(_ text: String, requestID: String) {
+    let payload = VoiceFallbackResult(requestID: requestID, text: text)
+    guard let data = try? JSONEncoder().encode(payload),
+      let encoded = String(data: data, encoding: .utf8)
+    else { return }
+    write(encoded, "voice_result.json")
     try? FileManager.default.removeItem(at: file("voice_result.txt"))
-    return text
+  }
+
+  public static func peekResult() -> VoiceFallbackResult? {
+    guard let text = read("voice_result.json"),
+      let result = try? JSONDecoder().decode(VoiceFallbackResult.self, from: Data(text.utf8)),
+      !result.text.isEmpty, !result.requestID.isEmpty
+    else { return nil }
+    return result
+  }
+
+  public static func takeResult() -> VoiceFallbackResult? {
+    let result = peekResult()
+    clearResult()
+    return result
+  }
+
+  public static func clearResult() {
+    guard appGroupAvailable else { return }
+    try? FileManager.default.removeItem(at: file("voice_result.json"))
+    try? FileManager.default.removeItem(at: file("voice_result.txt"))
   }
 }
