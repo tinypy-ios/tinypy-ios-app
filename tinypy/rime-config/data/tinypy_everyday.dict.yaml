@@ -1,45 +1,96 @@
 # Rime dictionary
 # encoding: utf-8
-# Reweight existing rime-ice phrases for everyday sentence construction.
-# These entries participate in normal composition and user learning.
+# Reweight existing rime-ice everyday phrases across spoken classes for sentence construction.
+# Every entry exists in upstream rime-ice cn_dicts and participates in normal composition and user learning.
 
 ---
 name: tinypy_everyday
-version: '1'
+version: '2'
 ...
 
-在家待着	zai jia dai zhe	16000
-待在家里	dai zai jia li	16000
-待一会儿	dai yi hui er	16000
-坐一会儿	zuo yi hui er	16000
-再等一会儿	zai deng yi hui er	16000
-再等一下	zai deng yi xia	16000
-再商量	zai shang liang	16000
-再出门	zai chu men	16000
-再联系	zai lian xi	16000
-再确认	zai que ren	16000
-再试一次	zai shi yi ci	16000
-先不买	xian bu mai	16000
-回我	hui wo	16000
-回电话	hui dian hua	16000
-回消息	hui xiao xi	16000
-看漏	kan lou	16000
-漏看	lou kan	16000
-看邮件	kan you jian	16000
-确认一下	que ren yi xia	16000
-确认时间	que ren shi jian	16000
-网上买	wang shang mai	16000
-去买东西	qu mai dong xi	16000
-买一束花	mai yi shu hua	16000
-一束花	yi shu hua	16000
-这家店	zhe jia dian	16000
-赶上末班车	gan shang mo ban che	16000
-最后一班车	zui hou yi ban che	16000
+# Spoken stay and duration (待/坐 vs 带/做)
+在家待着	zai jia dai zhe	450000
+待在家里	dai zai jia li	450000
+待一会儿	dai yi hui er	450000
+坐一会儿	zuo yi hui er	450000
+
+# Spoken 再 + verb continuation (再 vs 在)
+再等一会儿	zai deng yi hui er	450000
+再等一下	zai deng yi xia	450000
+再商量	zai shang liang	450000
+再出门	zai chu men	450000
+再联系	zai lian xi	450000
+再确认	zai que ren	450000
+再试一次	zai shi yi ci	450000
+再检查	zai jian cha	450000
+再讨论	zai tao lun	450000
+再走	zai zou	120000
+再聊	zai liao	120000
+再说	zai shuo	500000
+
+# Spoken communication and messaging (回/回复/讲 vs 会/恢复/将)
+回我	hui wo	200000
+回电话	hui dian hua	450000
+回消息	hui xiao xi	450000
+回微信	hui wei xin	450000
+回邮件	hui you jian	450000
+回复了	hui fu le	450000
+跟你讲	gen ni jiang	450000
+看漏	kan lou	80000
+漏看	lou kan	80000
+看邮件	kan you jian	450000
+
+# Spoken light-verb aspect (一下/一遍/一点) and household actions
+确认一下	que ren yi xia	450000
+确认时间	que ren shi jian	450000
+开一下	kai yi xia	450000
+查一下	cha yi xia	450000
+改一下	gai yi xia	450000
+洗一下	xi yi xia	450000
+检查一遍	jian cha yi bian	450000
+看一遍	kan yi bian	450000
+说一遍	shuo yi bian	450000
+关紧	guan jin	80000
+薄一点	bao yi dian	450000
+多加一点	duo jia yi dian	450000
+少放一点	shao fang yi dian	450000
+便宜一点	pian yi yi dian	450000
+锁好门	suo hao men	450000
+冰箱门	bing xiang men	450000
+放冰箱	fang bing xiang	450000
+拉上窗帘	la shang chuang lian	450000
+下楼了	xia lou le	450000
+牵过来	qian guo lai	450000
+
+# Spoken time and clock-hour expressions (preserves standalone 起点)
+晚些	wan xie	40000
+晚些时候	wan xie shi hou	450000
+早些时候	zao xie shi hou	450000
+晚上七点	wan shang qi dian	450000
+晚上八点	wan shang ba dian	450000
+晚上九点	wan shang jiu dian	450000
+晚上十点	wan shang shi dian	450000
+晚上十一点	wan shang shi yi dian	450000
+早上七点	zao shang qi dian	450000
+早上八点	zao shang ba dian	450000
+早上九点	zao shang jiu dian	450000
+十一点前	shi yi dian qian	450000
+请一天假	qing yi tian jia	450000
+一天假	yi tian jia	450000
+赶上末班车	gan shang mo ban che	450000
+最后一班车	zui hou yi ban che	450000
 取车	qu che	16000
-请一天假	qing yi tian jia	16000
-一天假	yi tian jia	16000
-锁好门	suo hao men	16000
-冰箱门	bing xiang men	16000
-薄一点	bao yi dian	16000
-多加一点	duo jia yi dian	16000
-拉上窗帘	la shang chuang lian	16000
+
+# Spoken 得 complements, demonstratives and everyday shopping
+说得很好	shuo de hen hao	450000
+写得很好	xie de hen hao	450000
+做得很好	zuo de hen hao	450000
+这个表	zhe ge biao	450000
+先不买	xian bu mai	450000
+网上买	wang shang mai	450000
+在网上买	zai wang shang mai	450000
+去买东西	qu mai dong xi	450000
+买一束花	mai yi shu hua	450000
+一束花	yi shu hua	450000
+这家店	zhe jia dian	450000
+那家店	na jia dian	450000

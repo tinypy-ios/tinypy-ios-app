@@ -36,7 +36,7 @@ def test_daily_grammar_corpus() -> None:
 
 def test_heldout_grammar_corpus_is_separate() -> None:
     corpora = {}
-    for name in ("daily", "confirmation", "heldout"):
+    for name in ("daily", "confirmation", "heldout", "heldout-r14"):
         with (DATA / f"grammar-{name}.tsv").open(encoding="utf-8", newline="") as file:
             reader = csv.DictReader(file, delimiter="\t")
             assert reader.fieldnames == ["pinyin", "expected", "category", "source"]
@@ -56,19 +56,34 @@ def test_heldout_grammar_corpus_is_separate() -> None:
     }
     assert all(row["source"] == "heldout" for row in heldout)
 
-    all_rows = corpora["daily"] + corpora["confirmation"] + heldout
+    heldout_r14 = corpora["heldout-r14"]
+    assert len(heldout_r14) >= 150
+    assert {row["category"] for row in heldout_r14} == {
+        "chat",
+        "food",
+        "travel",
+        "work",
+        "time",
+        "particles",
+    }
+    assert all(row["source"] == "heldout_r14" for row in heldout_r14)
+
+    all_rows = corpora["daily"] + corpora["confirmation"] + heldout + heldout_r14
     assert len({row["pinyin"] for row in all_rows}) == len(all_rows)
     assert all(re.fullmatch("[a-z]+", row["pinyin"]) for row in all_rows)
-    old_text = {row["expected"] for row in corpora["daily"] + corpora["confirmation"]}
-    new_text = {row["expected"] for row in heldout}
-    assert len(new_text) == len(heldout)
-    assert not (old_text & new_text)
+    all_text = [row["expected"] for row in all_rows]
+    assert len(set(all_text)) == len(all_text)
 
 
 def test_paired_grammar_replays() -> None:
-    for corpus_names, paired_name in (
-        (("daily", "confirmation"), "ab-paired"),
-        (("heldout",), "heldout-paired"),
+    for corpus_names, paired_name, arms in (
+        (("daily", "confirmation"), "ab-paired", ("no_model", "4301", "new")),
+        (("heldout",), "heldout-paired", ("no_model", "4301", "new")),
+        (
+            ("heldout-r14",),
+            "heldout-r14-paired",
+            ("no_model", "4301", "4801", "new"),
+        ),
     ):
         expected = []
         for corpus_name in corpus_names:
@@ -83,36 +98,45 @@ def test_paired_grammar_replays() -> None:
             encoding="utf-8", newline=""
         ) as file:
             reader = csv.DictReader(file, delimiter="\t")
-            assert reader.fieldnames == [
-                "pinyin",
-                "expected",
-                "no_model",
-                "4301",
-                "new",
-            ]
+            assert reader.fieldnames == ["pinyin", "expected", *arms]
             rows = list(reader)
 
         assert [(row["pinyin"], row["expected"]) for row in rows] == expected
-        hits = {
-            arm: sum(row[arm] == row["expected"] for row in rows)
-            for arm in ("no_model", "4301", "new")
-        }
+        hits = {arm: sum(row[arm] == row["expected"] for row in rows) for arm in arms}
+        reg_nm = sum(
+            row["no_model"] == row["expected"] and row["new"] != row["expected"]
+            for row in rows
+        )
+        lost_4301 = sum(
+            row["4301"] == row["expected"] and row["new"] != row["expected"]
+            for row in rows
+        )
         if paired_name == "ab-paired":
             assert hits["no_model"] == 370
             assert hits["4301"] == 425
-            assert hits["new"] >= 425
-            assert (
-                sum(
-                    row["no_model"] == row["expected"] and row["new"] != row["expected"]
-                    for row in rows
-                )
-                <= 8
-            )
+            assert hits["new"] >= 439
+            assert lost_4301 <= 5
+            assert reg_nm <= 7
             by_expected = {row["expected"]: row for row in rows}
-            for sentence in ("我今天在家待着", "我们买好票再出门"):
+            for sentence in (
+                "我今天在家待着",
+                "我们买好票再出门",
+                "你把地址发给我吧",
+                "你那边下雨了吗",
+                "这碗面不要放葱",
+            ):
                 assert by_expected[sentence]["new"] == sentence
+        elif paired_name == "heldout-paired":
+            assert hits["no_model"] == 81
+            assert hits["4301"] == 120
+            assert hits["new"] >= 125
+            assert lost_4301 <= 3
+            assert reg_nm <= 2
+            by_expected = {row["expected"]: row for row in rows}
+            assert by_expected["你还有几站到家"]["new"] == "你还有几站到家"
         else:
             assert hits["new"] >= hits["4301"]
+            assert hits["new"] >= hits["4801"]
 
 
 def test_grammar_defaults_and_filter_order() -> None:
@@ -139,9 +163,13 @@ def test_grammar_defaults_and_filter_order() -> None:
         grammar["non_collocation_penalty"],
         grammar["weak_collocation_penalty"],
         grammar["rear_penalty"],
-    ) == (4, 3, -22, -12, -100, -40)
+    ) == (5, 3, -18, -7, -100, -24)
     assert ice["patch"]["translator/contextual_suggestions"] is True
     assert (CONFIG / "lua/emoji_page_filter.lua").is_file()
+    assert (CONFIG / "data/tinypy_everyday.dict.yaml").is_file()
+    build_pack = (ROOT / "tinypy/tools/build_pack.py").read_text(encoding="utf-8")
+    assert "cn_dicts/tinypy_everyday" in build_pack
+    assert "tinypy_everyday.dict.yaml" in build_pack
 
 
 def test_emoji_filter_moves_only_one_emoji_after_two_words() -> None:

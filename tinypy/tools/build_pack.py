@@ -109,6 +109,19 @@ def main() -> int:
     clean_stats = clean_staged_dicts(
         root / "cn_dicts", cfg / "data" / "typo_banlist.txt", cfg / "data" / "typo_corrector.tsv"
     )
+    # Load everyday spoken phrase overrides before upstream tables so reweights win.
+    everyday = cfg / "data" / "tinypy_everyday.dict.yaml"
+    shutil.copyfile(everyday, root / "cn_dicts" / everyday.name)
+    dictionary = root / "rime_ice.dict.yaml"
+    dict_text = dictionary.read_text(encoding="utf-8")
+    import_tables = "import_tables:\n"
+    if dict_text.count(import_tables) != 1:
+        raise SystemExit("expected one import_tables block in rime_ice.dict.yaml")
+    dictionary.write_text(
+        dict_text.replace(import_tables, import_tables + "  - cn_dicts/tinypy_everyday\n"),
+        encoding="utf-8",
+        newline="",
+    )
     # 2. shared custom config (no weasel.custom.yaml)
     for f in ("default.custom.yaml", "rime_ice.custom.yaml", "personal_symbols.txt"):
         shutil.copy2(cfg / "custom" / f, root / f)
@@ -157,8 +170,16 @@ def main() -> int:
             raise SystemExit("grammar language not found in rime_ice.custom.yaml")
         lines[language_line] = f"    language: {a.grammar_language}\n"
     custom.write_text("".join(lines), encoding="utf-8", newline="")
+    # The iOS upgrade path uses this marker to clear only the cached schema and dictionary.
+    revision = hashlib.sha256(
+        custom.read_bytes().replace(b"\r\n", b"\n")
+        + b"\0"
+        + everyday.read_bytes().replace(b"\r\n", b"\n")
+    )
     (root / ".tinypy-data-version").write_text(
-        prebuilt_data_version(a.version) + "\n", encoding="utf-8", newline=""
+        f"{prebuilt_data_version(a.version)}-{revision.hexdigest()[:12]}\n",
+        encoding="utf-8",
+        newline="",
     )
 
     # 4c. LF line endings everywhere (the Windows package ships CRLF; Android's copy is LF)

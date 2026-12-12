@@ -32,6 +32,7 @@ KEYS = (
 )
 POINT_3801 = (5, 2, -12, -12, -24, -18)
 POINT_4301 = (5, 3, -16, -8, -100, -24)
+POINT_4801 = (4, 3, -22, -12, -100, -40)
 CONFIG = Path(__file__).resolve().parents[1] / "rime-config/custom/rime_ice.custom.yaml"
 ARMS = ("no_model", "3801", "4301", "new")
 PAIRED_ARMS = ("no_model", "4301", "new")
@@ -198,13 +199,28 @@ def compare(args: argparse.Namespace) -> None:
         "4301": {"language": language, **dict(zip(KEYS, POINT_4301, strict=True))},
         "new": grammar,
     }
+    arms = list(ARMS)
+    paired_arms = list(PAIRED_ARMS)
+    if args.pack_4801:
+        settings["4801"] = {
+            "language": language,
+            **dict(zip(KEYS, POINT_4801, strict=True)),
+        }
+        arms.insert(3, "4801")
+        if args.include_4801:
+            paired_arms.insert(2, "4801")
     rankings = {}
-    for name in ARMS:
+    for name in arms:
         user = args.out / name
-        pack = new_pack if name == "new" else args.pack
-        max_homophones = (
-            patch.get("translator/max_homophones") if name == "new" else None
-        )
+        if name == "new":
+            pack = new_pack
+            max_homophones = patch.get("translator/max_homophones")
+        elif name == "4801":
+            pack = args.pack_4801
+            max_homophones = 7
+        else:
+            pack = args.pack
+            max_homophones = None
         prepare(pack, user, settings[name], max_homophones)
         output = args.out / f"{name}.tsv"
         command = [
@@ -228,12 +244,12 @@ def compare(args: argparse.Namespace) -> None:
             raise RuntimeError(f"{name}: unexpected grammar load status, check {user}")
     with (args.out / "paired.tsv").open("w", encoding="utf-8", newline="") as file:
         writer = csv.writer(file, delimiter="\t", lineterminator="\n")
-        writer.writerow(("pinyin", "expected", *PAIRED_ARMS))
+        writer.writerow(("pinyin", "expected", *paired_arms))
         writer.writerows(
             (row["pinyin"], row["expected"], *candidates)
             for row, candidates in zip(
                 corpus,
-                zip(*(rankings[name] for name in PAIRED_ARMS), strict=True),
+                zip(*(rankings[name] for name in paired_arms), strict=True),
                 strict=True,
             )
         )
@@ -241,19 +257,28 @@ def compare(args: argparse.Namespace) -> None:
     no_model_hits = [
         a == b for a, b in zip(rankings["no_model"], expected, strict=True)
     ]
+    hits_4301 = [a == b for a, b in zip(rankings["4301"], expected, strict=True)]
     for name, candidates in rankings.items():
         hits = [a == b for a, b in zip(candidates, expected, strict=True)]
         broken = sum(
             before and not after
             for before, after in zip(no_model_hits, hits, strict=True)
         )
-        print(f"{name}: {sum(hits)}/{len(hits)} hits, {broken} regressions", flush=True)
+        lost_4301 = sum(
+            before and not after for before, after in zip(hits_4301, hits, strict=True)
+        )
+        print(
+            f"{name}: {sum(hits)}/{len(hits)} hits, {broken} regressions vs no_model, {lost_4301} lost vs 4301",
+            flush=True,
+        )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dll", type=Path)
     parser.add_argument("--pack", type=Path)
+    parser.add_argument("--pack-4801", type=Path)
+    parser.add_argument("--include-4801", action="store_true")
     parser.add_argument("--new-pack", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--corpus", type=Path, action="append")
