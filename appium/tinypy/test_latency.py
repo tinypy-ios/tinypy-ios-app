@@ -1,6 +1,13 @@
 import json
 
-from tinypy.latency import format_summary, parse_ndjson, summarize
+from tinypy.latency import (
+    format_summary,
+    parse_log_fields,
+    parse_ndjson,
+    parse_queue_dispositions,
+    summarize,
+    summarize_probe_queue,
+)
 
 
 def records(*rows: tuple[int, str]) -> str:
@@ -71,3 +78,91 @@ def test_parse_and_summarize_recorded_ndjson() -> None:
         "p95_ms": 40.0,
     }
     assert format_summary(summary).startswith("LATENCY keys=2")
+
+
+def test_parse_and_summarize_probe_queue_dispositions() -> None:
+    ndjson = "\n".join(
+        json.dumps(
+            {
+                "timestamp": stamp,
+                "processID": pid,
+                "eventMessage": message,
+            }
+        )
+        for stamp, pid, message in (
+            (
+                "2026-12-12 10:00:01.100000+0000",
+                42,
+                (
+                    "event=view_did_appear_gap_ms t_ns=1000 delay_ms=151.5 "
+                    "queue_replayed=0 queue_dropped=0"
+                ),
+            ),
+            (
+                "2026-12-12 10:00:05.200000+0000",
+                42,
+                "event=appearance_input_replayed queue_replayed=2",
+            ),
+            (
+                "2026-12-12 10:00:10.100000+0000",
+                42,
+                (
+                    "event=appearance_cancelled reason=document_context_changed "
+                    "queue_dropped=1"
+                ),
+            ),
+            (
+                "2026-12-12 10:00:10.102000+0000",
+                42,
+                (
+                    "event=view_did_appear_gap_ms t_ns=2000 delay_ms=80.0 "
+                    "queue_replayed=0 queue_dropped=1"
+                ),
+            ),
+            (
+                "2026-12-12 10:00:10.200000+0000",
+                42,
+                (
+                    "event=appearance_cancelled reason=host_text_did_change "
+                    "queue_dropped=2 queue_deferred=1"
+                ),
+            ),
+        )
+    )
+    assert parse_log_fields(
+        "event=appearance_cancelled reason=document_changed queue_dropped=3"
+    ) == {
+        "event": "appearance_cancelled",
+        "reason": "document_changed",
+        "queue_dropped": 3,
+    }
+    records = parse_queue_dispositions(ndjson)
+    assert len(records) == 5
+
+    # Probe 1: clean appearance, zero replayed, zero dropped.
+    t1 = records[0]["logged_at"]
+    matched1, summary1 = summarize_probe_queue(records, start=t1 - 0.5, end=t1 + 0.5)
+    assert len(matched1) == 1
+    assert summary1["queue_replayed"] == 0
+    assert summary1["queue_dropped"] == 0
+    assert summary1["queue_reasons"] == []
+    assert summary1["queue_events"] == ["view_did_appear_gap_ms"]
+
+    # Probe 2: deferred replay in updateInputDocument.
+    t2 = records[1]["logged_at"]
+    matched2, summary2 = summarize_probe_queue(records, start=t2 - 0.5, end=t2 + 0.5)
+    assert len(matched2) == 1
+    assert summary2["queue_replayed"] == 2
+    assert summary2["queue_dropped"] == 0
+
+    # Probe 3: viewDidAppear drop (echoed on gap line, not double-counted) + host drop.
+    t3 = records[2]["logged_at"]
+    matched3, summary3 = summarize_probe_queue(records, start=t3 - 0.5, end=t3 + 0.5)
+    assert len(matched3) == 3
+    assert summary3["queue_replayed"] == 0
+    assert summary3["queue_dropped"] == 3
+    assert summary3["queue_reasons"] == [
+        "document_context_changed",
+        "host_text_did_change",
+    ]
+    assert summary3["queue_fields"]["queue_deferred"] == 1

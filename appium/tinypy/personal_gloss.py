@@ -12,6 +12,7 @@ from selenium.common.exceptions import WebDriverException
 
 from tinypy import test_full_access as access
 from tinypy import test_typing as typing
+from tinypy.lifecycle_helpers import parse_gloss_import_result
 from tinypy.simulator import Simulator, expect_within_budget, has_sample, memory_sample
 
 LARGE_TABLE_ROWS = 20_000
@@ -67,8 +68,8 @@ def import_table(
             driver,
             AppiumBy.IOS_PREDICATE,
             'type == "XCUIElementTypeStaticText" AND '
-            '(label CONTAINS "不能超过" OR label BEGINSWITH "读不到" '
-            'OR label BEGINSWITH "没存好")',
+            '(label CONTAINS "不能超过" OR label CONTAINS "超出上限" '
+            'OR label BEGINSWITH "读不到" OR label BEGINSWITH "没存好")',
         )
         return (items[0].get_attribute("label") or "") if items else ""
 
@@ -117,9 +118,11 @@ def import_table(
         result = "refused"
     else:
         result = "unverified"
+    parsed_message = parse_gloss_import_result(shown)
     record.update(
         status=result,
         app_message=shown or None,
+        app_message_counts=parsed_message,
         inbox_offered=offered,
         inbox_archived=archived,
         previous_table_rows=sum(
@@ -189,6 +192,9 @@ def measure_trial(
             assert import_record["stored_rows"] == rows, import_record
             assert import_record["inbox_archived"], import_record
             assert import_record.get("index_matches_source"), import_record
+            counts = import_record.get("app_message_counts")
+            assert counts is not None and counts["imported"] == rows, import_record
+            assert not counts["limited"] and counts["over_limit"] == 0, import_record
             assert killed is not None, "The populated-gloss run must replace a live PID"
         typing.open_editor(driver, simulator)
         record["new_pid"] = typing.wait_for_keyboard_pid(

@@ -9,6 +9,7 @@ from tinypy.screen_geometry import (
     Frame,
     extension_offset,
     frame,
+    overlap,
     parents_of,
     screen_size,
     shown,
@@ -17,6 +18,12 @@ from tinypy.screen_geometry import (
 KEY_IDS = ("TinyPYKey-Space", "TinyPYKey-Return", "TinyPYKey-Backspace")
 GLOBE_IDS = ("TinyPYNextKeyboard", "TinyPYKey-Globe")
 TOLERANCE_PT = 2
+SETTINGS_ROW_TAGS = ("XCUIElementTypeButton", "XCUIElementTypeCell")
+SETTINGS_SEARCH_PILL_PAD_PT = 10
+SETTINGS_CLEARANCE_PT = 8
+SETTINGS_ROW_MIN_WIDTH_PT = 100
+SETTINGS_ROW_MIN_HEIGHT_PT = 24
+SETTINGS_SIDEBAR_ID = "com.apple.settings.sidebar.collectionView"
 
 
 def edges(bounds: Frame) -> tuple[int, int, int, int]:
@@ -272,3 +279,300 @@ def check_grid_last_row(folder: Path, first_overflow: int | None) -> None:
         assert top <= cell[1] and cell[1] + cell[3] <= bottom, (
             f"Last visible row is clipped: {row}; viewport {viewport}"
         )
+
+
+def _node_present(node: ElementTree.Element, *, frame_visibility: bool) -> bool:
+    return frame(node) is not None and (frame_visibility or shown(node))
+
+
+def _union_frames(first: Frame, second: Frame) -> Frame:
+    left = min(first[0], second[0])
+    top = min(first[1], second[1])
+    right = max(first[0] + first[2], second[0] + second[2])
+    bottom = max(first[1] + first[3], second[1] + second[3])
+    return (left, top, right - left, bottom - top)
+
+
+def settings_search_frames(
+    source: ElementTree.Element, *, frame_visibility: bool = False
+) -> tuple[list[Frame], list[Frame]]:
+    """Return raw SearchField frames and padded floating search-control frames."""
+    viewport = screen_size(source)
+    search_fields: list[Frame] = []
+    search_controls: list[Frame] = []
+    for node in source.iter("XCUIElementTypeSearchField"):
+        if not _node_present(node, frame_visibility=frame_visibility):
+            continue
+        field = frame(node)
+        assert field is not None
+        search_fields.append(field)
+        padded_top = max(0, field[1] - SETTINGS_SEARCH_PILL_PAD_PT)
+        padded_bottom = field[1] + field[3] + SETTINGS_SEARCH_PILL_PAD_PT
+        if viewport is not None:
+            padded_bottom = min(viewport[1], padded_bottom)
+        control: Frame = (field[0], padded_top, field[2], padded_bottom - padded_top)
+        for parent in parents_of(source, node):
+            if parent.tag in (
+                "XCUIElementTypeToolbar",
+                "XCUIElementTypeWindow",
+                "XCUIElementTypeApplication",
+            ):
+                break
+            if parent.tag != "XCUIElementTypeOther":
+                continue
+            parent_bounds = frame(parent)
+            if (
+                parent_bounds is not None
+                and parent_bounds[3] <= 80
+                and inside(field, parent_bounds)
+            ):
+                control = _union_frames(control, parent_bounds)
+        search_controls.append(control)
+
+    for node in source.iter("XCUIElementTypeButton"):
+        if node.get("name") != "Search" or node.get("label") != "Search":
+            continue
+        if not _node_present(node, frame_visibility=frame_visibility):
+            continue
+        if not any(
+            parent.tag == "XCUIElementTypeToolbar"
+            for parent in parents_of(source, node)
+        ):
+            continue
+        bounds = frame(node)
+        if bounds is not None:
+            search_controls.append(bounds)
+    return search_fields, search_controls
+
+
+def settings_obstruction_frames(
+    source: ElementTree.Element, *, frame_visibility: bool = False
+) -> dict[str, list[Frame]]:
+    """Frames of floating controls, bars and keyboards that can cover a Settings row."""
+    search_fields, search_controls = settings_search_frames(
+        source, frame_visibility=frame_visibility
+    )
+    navigation_bars = [
+        bounds
+        for node in source.iter("XCUIElementTypeNavigationBar")
+        if _node_present(node, frame_visibility=frame_visibility)
+        and (bounds := frame(node)) is not None
+    ]
+    keyboards = [
+        bounds
+        for node in source.iter("XCUIElementTypeKeyboard")
+        if shown(node) and (bounds := frame(node)) is not None
+    ]
+    return {
+        "search_fields": search_fields,
+        "search_controls": search_controls,
+        "navigation_bars": navigation_bars,
+        "keyboards": keyboards,
+    }
+
+
+def _tinypy_name_node(
+    row: ElementTree.Element,
+) -> tuple[Frame | None, bool, bool]:
+    best: tuple[tuple[int, int], Frame, bool, bool] | None = None
+    for text in row.iter("XCUIElementTypeStaticText"):
+        exact = any(text.get(attr) == "TinyPY" for attr in ("name", "label", "value"))
+        prefix = any(
+            (text.get(attr) or "").startswith("TinyPY") for attr in ("label", "value")
+        )
+        if not (exact or prefix):
+            continue
+        bounds = frame(text)
+        if bounds is None:
+            continue
+        visible = shown(text)
+        rank = (int(exact), int(visible))
+        if best is None or rank > best[0]:
+            best = (rank, bounds, visible, exact)
+    if best is None:
+        return None, False, False
+    return best[1], best[2], best[3]
+
+
+def settings_tinypy_row(
+    source: ElementTree.Element, *, frame_visibility: bool = False
+) -> tuple[Frame, Frame | None, bool] | None:
+    """Locate the TinyPY row in Settings and its inner TinyPY StaticText frame."""
+    candidates: list[
+        tuple[tuple[int, int, int, int, int], Frame, Frame | None, bool]
+    ] = []
+    for node in source.iter():
+        if node.tag not in SETTINGS_ROW_TAGS:
+            continue
+        if not _node_present(node, frame_visibility=frame_visibility):
+            continue
+        name = node.get("name") or ""
+        label = node.get("label") or ""
+        if not (
+            name in ("app.tinypy.ios", "TinyPY")
+            or label == "TinyPY"
+            or label.startswith("TinyPY,")
+        ):
+            continue
+        bounds = frame(node)
+        if (
+            bounds is None
+            or bounds[2] < SETTINGS_ROW_MIN_WIDTH_PT
+            or bounds[3] < SETTINGS_ROW_MIN_HEIGHT_PT
+        ):
+            continue
+        name_bounds, name_visible, name_exact = _tinypy_name_node(node)
+        name_inside = name_bounds is not None and inside(name_bounds, bounds)
+        rank = (
+            int(name == "app.tinypy.ios"),
+            int(name_inside and name_visible),
+            int(name_inside),
+            int(name_exact),
+            int(label == "TinyPY"),
+        )
+        candidates.append((rank, bounds, name_bounds, name_visible))
+    if not candidates:
+        return None
+    _, row_bounds, name_bounds, name_visible = max(candidates, key=lambda item: item[0])
+    return row_bounds, name_bounds, name_visible
+
+
+def settings_row_safe_band(
+    source: ElementTree.Element, *, frame_visibility: bool = False
+) -> tuple[int, int, tuple[int, int]]:
+    """Vertical interval in Settings clear of the navigation bar, search bar and keyboard."""
+    viewport = screen_size(source)
+    assert viewport is not None, "Missing Settings viewport"
+    _, screen_height = viewport
+    obstructions = settings_obstruction_frames(
+        source, frame_visibility=frame_visibility
+    )
+    safe_top = 0
+    for nav in obstructions["navigation_bars"]:
+        if nav[1] < screen_height / 2:
+            safe_top = max(safe_top, nav[1] + nav[3] + SETTINGS_CLEARANCE_PT)
+    safe_top = min(safe_top, screen_height // 2 - 40)
+
+    safe_bottom = screen_height
+    for blocker in (*obstructions["search_controls"], *obstructions["keyboards"]):
+        if blocker[1] + blocker[3] > screen_height / 2:
+            safe_bottom = min(safe_bottom, blocker[1] - SETTINGS_CLEARANCE_PT)
+    safe_bottom = max(safe_bottom, safe_top + 60)
+    return safe_top, safe_bottom, viewport
+
+
+def settings_scroll_column(
+    source: ElementTree.Element, row_frame: Frame | None = None
+) -> tuple[int, int]:
+    """Horizontal span (x, width) of the Settings list to drag (sidebar in split view)."""
+    if row_frame is not None:
+        return row_frame[0], row_frame[2]
+    for node in source.iter("XCUIElementTypeCollectionView"):
+        if node.get("name") == SETTINGS_SIDEBAR_ID:
+            bounds = frame(node)
+            if bounds is not None:
+                return bounds[0], bounds[2]
+    viewport = screen_size(source)
+    assert viewport is not None, "Missing Settings viewport"
+    return 0, viewport[0]
+
+
+def settings_row_problems(
+    source: ElementTree.Element, *, frame_visibility: bool = False
+) -> tuple[dict, list[str]]:
+    """Verify the Settings TinyPY row and its name are inside the crop and unobstructed."""
+    viewport = screen_size(source)
+    obstructions = settings_obstruction_frames(
+        source, frame_visibility=frame_visibility
+    )
+    details: dict = {
+        "row_pt": None,
+        "name_pt": None,
+        "name_visible": False,
+        "viewport_pt": viewport,
+        "search_field_frames_pt": obstructions["search_fields"],
+        "search_control_frames_pt": obstructions["search_controls"],
+        "obstruction_frames_pt": obstructions,
+    }
+    problems: list[str] = []
+    if viewport is None:
+        problems.append("Missing Settings viewport")
+        return details, problems
+    found = settings_tinypy_row(source, frame_visibility=frame_visibility)
+    if found is None:
+        problems.append("Missing TinyPY row in Settings page source")
+        return details, problems
+    row_pt, name_pt, name_visible = found
+    details.update(row_pt=row_pt, name_pt=name_pt, name_visible=name_visible)
+    if not inside(row_pt, (0, 0, *viewport)):
+        problems.append(f"TinyPY row {row_pt} leaves viewport {viewport}")
+    if name_pt is None:
+        problems.append(f"Missing TinyPY StaticText inside row {row_pt}")
+    else:
+        if not inside(name_pt, row_pt):
+            problems.append(
+                f"TinyPY name AX frame {name_pt} is outside row crop {row_pt}"
+            )
+        if not frame_visibility and not name_visible:
+            problems.append(
+                f"TinyPY name StaticText {name_pt} is not visible in Settings"
+            )
+    for field in obstructions["search_fields"]:
+        if overlap(row_pt, field, tolerance=0) or (
+            name_pt is not None and overlap(name_pt, field, tolerance=0)
+        ):
+            problems.append(f"TinyPY row {row_pt} overlaps SearchField {field}")
+    for control in obstructions["search_controls"]:
+        if overlap(row_pt, control, tolerance=0) or (
+            name_pt is not None and overlap(name_pt, control, tolerance=0)
+        ):
+            problems.append(
+                f"TinyPY row {row_pt} overlaps floating search control {control}"
+            )
+    for nav in obstructions["navigation_bars"]:
+        if overlap(row_pt, nav, tolerance=0):
+            problems.append(f"TinyPY row {row_pt} overlaps navigation bar {nav}")
+    for keyboard in obstructions["keyboards"]:
+        if overlap(row_pt, keyboard, tolerance=0):
+            problems.append(f"TinyPY row {row_pt} overlaps keyboard {keyboard}")
+    return details, problems
+
+
+def check_settings_row_crop(
+    folder: Path,
+    *,
+    route: str,
+    search_attempts: int,
+    scrolled_clear: int,
+    frame_visibility: bool = False,
+) -> dict:
+    """Verify Settings XML has an unobstructed TinyPY row, then save crop and metadata."""
+    source = ElementTree.parse(folder / "settings-light.xml").getroot()
+    details, problems = settings_row_problems(source, frame_visibility=frame_visibility)
+    row_png = folder / "settings-light-row.png"
+    if problems:
+        if row_png.exists():
+            row_png.unlink()
+        raise AssertionError("; ".join(problems))
+    row_pt = details["row_pt"]
+    viewport = details["viewport_pt"]
+    assert row_pt is not None and viewport is not None
+    crop_points(folder / "settings-light.png", row_png, row_pt, viewport)
+    assert row_png.is_file(), f"Missing {row_png}"
+    metadata = {
+        "route": route,
+        "search_attempts": search_attempts,
+        "scrolled_clear": scrolled_clear,
+        "row_pt": row_pt,
+        "name_pt": details["name_pt"],
+        "name_visible": details["name_visible"],
+        "search_field_frames_pt": details["search_field_frames_pt"],
+        "search_control_frames_pt": details["search_control_frames_pt"],
+        "viewport_pt": viewport,
+        "screenshot": "settings-light-row.png",
+    }
+    (folder / "settings-light-row.json").write_text(
+        json.dumps(metadata, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return metadata

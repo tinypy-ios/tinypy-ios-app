@@ -20,6 +20,7 @@ from tinypy.lifecycle_helpers import (
     candidate_gloss,
     candidate_index,
     candidate_snapshot,
+    parse_gloss_import_result,
 )
 from tinypy.simulator import Simulator, simctl
 
@@ -672,10 +673,15 @@ def import_inbox_glosses(driver: WebDriver, simulator: Simulator, folder: Path) 
         inbox_row.get_attribute("label") or ""
     ), "The inbox row did not show 3 glosses"
     inbox_row.click()
-    result = typing.element(driver, GLOSS_IMPORT_RESULT_ID).get_attribute("label")
-    assert result == "导入 3 条，替换 0 条，跳过 0 行", (
-        "The import result counts were wrong"
-    )
+    result = typing.element(driver, GLOSS_IMPORT_RESULT_ID).get_attribute("label") or ""
+    counts = parse_gloss_import_result(result)
+    assert counts is not None and (
+        counts["imported"],
+        counts["replaced"],
+        counts["skipped"],
+        counts["over_limit"],
+        counts["limited"],
+    ) == (3, 0, 0, 0, False), f"The import result counts were wrong: {result!r}"
     assert not inbox.exists() and archive.is_file(), (
         "The imported inbox file was not renamed"
     )
@@ -691,7 +697,11 @@ def import_inbox_glosses(driver: WebDriver, simulator: Simulator, folder: Path) 
             f"Missing imported gloss for {word}"
         )
     typing.screenshot(simulator, folder, "11a-user-gloss-import")
-    return {"result": result, "words": [word for word, _, _ in IMPORT_GLOSSES]}
+    return {
+        "result": result,
+        "result_counts": counts,
+        "words": [word for word, _, _ in IMPORT_GLOSSES],
+    }
 
 
 def delete_imported_glosses(driver: WebDriver, simulator: Simulator) -> dict:

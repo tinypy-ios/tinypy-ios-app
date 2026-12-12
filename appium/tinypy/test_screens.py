@@ -16,7 +16,16 @@ from selenium.common.exceptions import TimeoutException, WebDriverException
 from tinypy import retries
 from tinypy import test_typing as typing
 from tinypy.duo_screen import DUO_DISPLAYS
-from tinypy.screen_checks import check_grid_last_row, check_key_frames, crop_points
+from tinypy.screen_checks import (
+    check_grid_last_row,
+    check_key_frames,
+    check_settings_row_crop,
+    crop_points,
+    settings_row_problems,
+    settings_row_safe_band,
+    settings_scroll_column,
+    settings_tinypy_row,
+)
 from tinypy.screen_geometry import (
     LETTERS,
     NUMBERS,
@@ -28,6 +37,7 @@ from tinypy.screen_geometry import (
     layout_problems,
     named,
     native_point,
+    overlap,
     screen_orientation,
     screen_size,
     shown,
@@ -63,6 +73,13 @@ DELETE_LABEL = "已删除「苹果」"
 # The notice must appear within DELETE_APPEAR of the tap landing and stays up for 2 s.
 DELETE_WINDOW = 2.0
 DELETE_APPEAR = 1.2
+SETTINGS_SEARCH_ATTEMPTS = 3
+SETTINGS_SEARCH_POLL_SECONDS = 8.0
+SETTINGS_SEARCH_NO_RESULTS_GRACE = 2.0
+SETTINGS_SEARCH_RETRY_PAUSE = 5.0
+SETTINGS_APPS_SCROLL_STEPS = 20
+SETTINGS_TINYPY_SCROLL_STEPS = 24
+SETTINGS_CLEAR_SCROLL_STEPS = 6
 
 
 class ScreenRun:
@@ -377,76 +394,323 @@ class ScreenRun:
     def capture_settings_icon_once(self) -> None:
         driver = self.driver
         typing.bring_to_front(driver, typing.SETTINGS)
-        # Keyboard setup previously left Settings several pages deep.
-        for _ in range(6):
-            back = typing.by_id(driver, "BackButton")
-            if not back:
-                break
-            # The button is replaced while the previous page slides away (e2e
-            # 48952001724, standard: stale BackButton); look it up again next pass.
-            with suppress(WebDriverException):
-                back[0].click()
-        # iOS 27's Settings app exposes the Apps list as a button.
         row_types = '(type == "XCUIElementTypeButton" OR type == "XCUIElementTypeCell")'
-        apps = f'{row_types} AND (name == "com.apple.settings.apps" OR label == "Apps")'
-        tinypy = f'{row_types} AND (name == "TinyPY" OR label == "TinyPY")'
+        apps_predicate = (
+            f'{row_types} AND (name == "com.apple.settings.apps" OR label == "Apps")'
+        )
+        search_field_predicate = 'type == "XCUIElementTypeSearchField"'
+        search_button_predicate = (
+            'type == "XCUIElementTypeButton" AND name == "Search" AND label == "Search"'
+        )
+        clear_text_predicate = (
+            'type == "XCUIElementTypeButton" '
+            'AND (name == "Clear text" OR label == "Clear text")'
+        )
+        close_search_predicate = (
+            'type == "XCUIElementTypeButton" AND '
+            '(name == "close" OR label == "close" OR name == "Cancel" OR label == "Cancel")'
+        )
+        keyboard_search_predicate = (
+            'type == "XCUIElementTypeButton" AND name == "Search" AND label == "search"'
+        )
 
-        def scroll_to(predicate: str, direction: str, pages: int):
-            for page in range(pages + 1):
-                matches = typing.visible(driver, AppiumBy.IOS_PREDICATE, predicate)
-                if matches:
-                    return matches[0]
-                if page < pages:
-                    driver.execute_script("mobile: swipe", {"direction": direction})
+        def drag_list(
+            direction: str,
+            fraction: float = 0.45,
+            row_frame: tuple[int, int, int, int] | None = None,
+        ) -> None:
+            source = self.source()
+            safe_top, safe_bottom, _ = settings_row_safe_band(
+                source, frame_visibility=typing.FRAME_VISIBILITY
+            )
+            col_x, col_w = settings_scroll_column(source, row_frame=row_frame)
+            x = round(col_x + (col_w / 2 if row_frame is not None else col_w * 0.45))
+            band_top = safe_top + 20
+            band_bottom = max(band_top + 40, safe_bottom - 20)
+            span = max(40, round((band_bottom - band_top) * fraction))
+            if direction == "up":
+                from_y, to_y = band_bottom, max(band_top, band_bottom - span)
+            else:
+                from_y, to_y = band_top, min(band_bottom, band_top + span)
+            driver.execute_script(
+                "mobile: dragFromToForDuration",
+                {
+                    "duration": 0.35,
+                    "fromX": x,
+                    "fromY": from_y,
+                    "toX": x,
+                    "toY": to_y,
+                },
+            )
+            time.sleep(0.35)
+
+        def dismiss_search() -> None:
+            for _ in range(2):
+                buttons = typing.visible(
+                    driver, AppiumBy.IOS_PREDICATE, close_search_predicate
+                )
+                if not buttons:
+                    break
+                with suppress(WebDriverException):
+                    buttons[0].click()
+                time.sleep(0.4)
+
+        def unwind_settings() -> None:
+            dismiss_search()
+            # Keyboard setup previously left Settings several pages deep.
+            for _ in range(6):
+                back = typing.by_id(driver, "BackButton")
+                if not back:
+                    break
+                # The button is replaced while the previous page slides away (e2e
+                # 48952001724, standard: stale BackButton); look it up again next pass.
+                with suppress(WebDriverException):
+                    back[0].click()
+                time.sleep(0.3)
+
+        def open_search_field():
+            for step in range(7):
+                fields = typing.visible(
+                    driver, AppiumBy.IOS_PREDICATE, search_field_predicate
+                )
+                if fields:
+                    return fields[0]
+                buttons = typing.visible(
+                    driver, AppiumBy.IOS_PREDICATE, search_button_predicate
+                )
+                if buttons:
+                    with suppress(WebDriverException):
+                        buttons[0].click()
+                    time.sleep(0.4)
+                    fields = typing.visible(
+                        driver, AppiumBy.IOS_PREDICATE, search_field_predicate
+                    )
+                    if fields:
+                        return fields[0]
+                if step < 6:
+                    drag_list("down", fraction=0.5)
             return None
 
-        entry = scroll_to(apps, "up", 12)
-        row = None
-        route = "apps-list"
-        if entry is not None:
+        def scroll_row_clear() -> tuple[int, bool]:
+            scrolled = 0
+            for _ in range(SETTINGS_CLEAR_SCROLL_STEPS):
+                source = self.source()
+                details, problems = settings_row_problems(
+                    source, frame_visibility=typing.FRAME_VISIBILITY
+                )
+                if not problems:
+                    return scrolled, True
+                row_pt = details["row_pt"]
+                if row_pt is None:
+                    return scrolled, False
+                keyboards = details["obstruction_frames_pt"]["keyboards"]
+                if any(overlap(row_pt, kb, tolerance=0) for kb in keyboards):
+                    keys = typing.visible(
+                        driver, AppiumBy.IOS_PREDICATE, keyboard_search_predicate
+                    )
+                    if keys:
+                        with suppress(WebDriverException):
+                            keys[0].click()
+                        time.sleep(0.4)
+                        scrolled += 1
+                        continue
+                safe_top, safe_bottom, _ = settings_row_safe_band(
+                    source, frame_visibility=typing.FRAME_VISIBILITY
+                )
+                row_center = row_pt[1] + row_pt[3] / 2
+                target_center = (safe_top + safe_bottom) / 2
+                delta = row_center - target_center
+                band = max(1, safe_bottom - safe_top)
+                fraction = min(0.55, max(0.25, abs(delta) / band))
+                drag_list(
+                    "up" if delta >= 0 else "down",
+                    fraction=fraction,
+                    row_frame=row_pt,
+                )
+                scrolled += 1
+            _, problems = settings_row_problems(
+                self.source(), frame_visibility=typing.FRAME_VISIBILITY
+            )
+            return scrolled, not problems
+
+        def has_no_results(source: ElementTree.Element) -> bool:
+            return any(
+                "No Results" in (node.get("label") or "")
+                or "No Results" in (node.get("value") or "")
+                for node in source.iter("XCUIElementTypeStaticText")
+            )
+
+        unwind_settings()
+        route: str | None = None
+        search_attempts = 0
+        scrolled_clear = 0
+
+        # Settings search can return nothing on a fresh simulator while its index fills;
+        # wait and retype up to three times before falling back to the Apps list.
+        try:
+            has_search = open_search_field() is not None
+        except WebDriverException:
+            has_search = False
+        if has_search:
+            for attempt in range(1, SETTINGS_SEARCH_ATTEMPTS + 1):
+                search_attempts = attempt
+                try:
+                    field = open_search_field()
+                    if field is None:
+                        break
+                    with suppress(WebDriverException):
+                        field.click()
+                    clear_buttons = typing.visible(
+                        driver, AppiumBy.IOS_PREDICATE, clear_text_predicate
+                    )
+                    if clear_buttons:
+                        with suppress(WebDriverException):
+                            clear_buttons[0].click()
+                        time.sleep(0.25)
+                    elif attempt > 1:
+                        dismiss_search()
+                        field = open_search_field()
+                        if field is None:
+                            break
+                        with suppress(WebDriverException):
+                            field.click()
+                    fields = typing.visible(
+                        driver, AppiumBy.IOS_PREDICATE, search_field_predicate
+                    )
+                    if not fields:
+                        break
+                    fields[0].send_keys("TinyPY")
+                    deadline = time.monotonic() + SETTINGS_SEARCH_POLL_SECONDS
+                    no_results_since: float | None = None
+                    while time.monotonic() < deadline:
+                        source = self.source()
+                        if (
+                            settings_tinypy_row(
+                                source, frame_visibility=typing.FRAME_VISIBILITY
+                            )
+                            is not None
+                        ):
+                            scrolled_clear, clear = scroll_row_clear()
+                            if clear:
+                                route = "settings-search"
+                                break
+                        if has_no_results(source):
+                            if no_results_since is None:
+                                no_results_since = time.monotonic()
+                            elif (
+                                time.monotonic() - no_results_since
+                                >= SETTINGS_SEARCH_NO_RESULTS_GRACE
+                            ):
+                                break
+                        time.sleep(0.5)
+                    reason = "Settings search returned no TinyPY row"
+                except WebDriverException as error:
+                    reason = retries.describe(error)
+                if route is not None:
+                    break
+                if attempt < SETTINGS_SEARCH_ATTEMPTS:
+                    retries.record_retry(
+                        "settings search",
+                        attempt,
+                        SETTINGS_SEARCH_ATTEMPTS,
+                        reason,
+                    )
+                    time.sleep(SETTINGS_SEARCH_RETRY_PAUSE)
+
+        if route is None:
+            unwind_settings()
+            entry = None
+            for direction, limit in (
+                ("up", SETTINGS_APPS_SCROLL_STEPS),
+                ("down", 10),
+            ):
+                for step in range(limit + 1):
+                    matches = typing.visible(
+                        driver, AppiumBy.IOS_PREDICATE, apps_predicate
+                    )
+                    if matches:
+                        entry = matches[0]
+                        break
+                    if step < limit:
+                        drag_list(direction, fraction=0.5)
+                if entry is not None:
+                    break
+            assert entry is not None, (
+                "Missing Apps row in Settings after search returned nothing"
+            )
+            source = self.source()
+            safe_top, safe_bottom, _ = settings_row_safe_band(
+                source, frame_visibility=typing.FRAME_VISIBILITY
+            )
+            entry_rect = entry.rect
+            if entry_rect["y"] + entry_rect["height"] > safe_bottom:
+                drag_list("up", fraction=0.35)
+                matches = typing.visible(driver, AppiumBy.IOS_PREDICATE, apps_predicate)
+                if matches:
+                    entry = matches[0]
+            elif entry_rect["y"] < safe_top:
+                drag_list("down", fraction=0.35)
+                matches = typing.visible(driver, AppiumBy.IOS_PREDICATE, apps_predicate)
+                if matches:
+                    entry = matches[0]
             entry.click()
-            row = scroll_to(tinypy, "up", 12)
-        if row is None:
-            route = "settings-search"
-            if entry is not None:
-                driver.back()
-            field = scroll_to('type == "XCUIElementTypeSearchField"', "down", 14)
-            assert field is not None, "Missing search field at the top of Settings"
-            field.click()
-            field.send_keys("TinyPY")
-            row = self.until(
-                lambda _: next(
-                    iter(typing.visible(driver, AppiumBy.IOS_PREDICATE, tinypy)), None
-                ),
-                "Settings search did not return the TinyPY app row",
-            )
-        rect = row.rect
-        bounds = tuple(round(rect[axis]) for axis in ("x", "y", "width", "height"))
-        assert bounds[2] >= 100 and bounds[3] >= 24, (
-            f"TinyPY match is not a full row: {bounds}"
-        )
+
+            def in_apps_list(_driver) -> bool:
+                current = self.source()
+                return (
+                    any(
+                        node.get("name") == "Apps"
+                        for node in current.iter("XCUIElementTypeNavigationBar")
+                    )
+                    or any(
+                        node.get("name") == "Search Apps"
+                        for node in current.iter("XCUIElementTypeSearchField")
+                    )
+                    or any(
+                        node.get("name")
+                        in (
+                            "com.apple.Settings.Apps.DefaultApps",
+                            "com.apple.Settings.Apps.Hidden",
+                        )
+                        for node in current.iter("XCUIElementTypeButton")
+                    )
+                    or settings_tinypy_row(
+                        current, frame_visibility=typing.FRAME_VISIBILITY
+                    )
+                    is not None
+                )
+
+            self.until(in_apps_list, "Settings did not open the Apps list", seconds=15)
+
+            found = False
+            for direction, limit in (
+                ("up", SETTINGS_TINYPY_SCROLL_STEPS),
+                ("down", 10),
+            ):
+                for step in range(limit + 1):
+                    if (
+                        settings_tinypy_row(
+                            self.source(), frame_visibility=typing.FRAME_VISIBILITY
+                        )
+                        is not None
+                    ):
+                        found = True
+                        break
+                    if step < limit:
+                        drag_list(direction, fraction=0.5)
+                if found:
+                    break
+            assert found, "TinyPY row not found in Settings search or Apps list"
+            scrolled_clear, _ = scroll_row_clear()
+            route = "apps-list"
+
         self.save_icon("settings-light")
-        source = ElementTree.parse(self.destination / "settings-light.xml").getroot()
-        screen = screen_size(source)
-        assert screen is not None, "Missing Settings viewport"
-        crop_points(
-            self.destination / "settings-light.png",
-            self.destination / "settings-light-row.png",
-            bounds,
-            screen,
-        )
-        (self.destination / "settings-light-row.json").write_text(
-            json.dumps(
-                {
-                    "route": route,
-                    "row_pt": bounds,
-                    "viewport_pt": screen,
-                    "screenshot": "settings-light-row.png",
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
+        check_settings_row_crop(
+            self.destination,
+            route=route,
+            search_attempts=search_attempts,
+            scrolled_clear=scrolled_clear,
+            frame_visibility=typing.FRAME_VISIBILITY,
         )
 
     def save_icon(self, name: str) -> None:

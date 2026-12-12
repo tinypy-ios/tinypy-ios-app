@@ -12,6 +12,8 @@ CATEGORY = "latency"
 LOG_PREDICATE = f'subsystem == "{SUBSYSTEM}" AND category == "{CATEGORY}"'
 EVENT_RE = re.compile(r"\bevent=([a-z_]+)\b")
 TIMESTAMP_RE = re.compile(r"\bt_ns=(\d+)\b")
+LOG_FIELD_RE = re.compile(r"\b([a-z_][a-z0-9_]*)=([^\s]+)")
+QUEUE_EVENT_PREFIXES = ("appearance_", "queue_")
 # One record per finished touch (logKeyTouchFinished in uipanel/Key.swift): event_ms is the
 # time between the touch-down and release events, processing_ms the time between handling
 # them. It names no key and carries no text.
@@ -58,13 +60,136 @@ class Event:
 
 def _logged_at(record: dict) -> float | None:
     # `log show --style ndjson` writes "2026-12-03 11:56:38.151744+0000".
+    raw = str(record.get("timestamp", ""))
     try:
-        stamp = datetime.strptime(
-            str(record.get("timestamp")), "%Y-%m-%d %H:%M:%S.%f%z"
-        )
+        stamp = datetime.strptime(raw, "%Y-%m-%d %H:%M:%S.%f%z")
     except ValueError:
-        return None
+        try:
+            stamp = datetime.fromisoformat(raw)
+        except ValueError:
+            return None
     return stamp.timestamp()
+
+
+def _parse_field_value(raw: str) -> int | float | str:
+    if re.fullmatch(r"-?\d+", raw):
+        return int(raw)
+    if re.fullmatch(r"-?\d+\.\d+", raw):
+        return float(raw)
+    return raw
+
+
+def parse_log_fields(message: str) -> dict[str, int | float | str]:
+    """Parse `key=value` tokens from one unified-log eventMessage."""
+    return {
+        key: _parse_field_value(value) for key, value in LOG_FIELD_RE.findall(message)
+    }
+
+
+def parse_queue_dispositions(lines: str) -> list[dict]:
+    """Extract keyboard queue log records (replayed, dropped, cancelled, etc.) from ndjson."""
+    records: list[dict] = []
+    for line in lines.splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        message = record.get("eventMessage") or record.get("message") or ""
+        fields = parse_log_fields(message)
+        event = str(fields.get("event", ""))
+        if not (
+            any(key.startswith("queue_") for key in fields)
+            or event.startswith(QUEUE_EVENT_PREFIXES)
+        ):
+            continue
+        logged_at = _logged_at(record)
+        if logged_at is None:
+            continue
+        records.append(
+            {
+                "logged_at": logged_at,
+                "pid": int(record.get("processID") or 0),
+                "message": message,
+                "fields": fields,
+            }
+        )
+    return records
+
+
+def summarize_probe_queue(
+    records: list[dict], *, start: float, end: float
+) -> tuple[list[dict], dict]:
+    """Filter queue log records to [start, end] and aggregate per-probe queue fields."""
+    matched: list[dict] = []
+    queue_replayed = 0
+    dropped_cancelled = 0
+    dropped_gap = 0
+    dropped_other = 0
+    queue_reasons: list[str] = []
+    queue_events: list[str] = []
+    queue_fields: dict[str, int | float | list[str]] = {
+        "queue_replayed": 0,
+        "queue_dropped": 0,
+    }
+    for item in records:
+        when = item["logged_at"]
+        if not (start <= when <= end):
+            continue
+        fields = item["fields"]
+        matched.append(
+            {
+                "pid": item["pid"],
+                "message": item["message"],
+                "since_request_ms": round((when - start) * 1000, 2),
+                "fields": fields,
+            }
+        )
+        event = fields.get("event")
+        if isinstance(event, str):
+            queue_events.append(event)
+        reason = fields.get("reason")
+        if isinstance(reason, str):
+            queue_reasons.append(reason)
+        replayed = fields.get("queue_replayed")
+        if isinstance(replayed, int):
+            queue_replayed += replayed
+        dropped = fields.get("queue_dropped")
+        if isinstance(dropped, int):
+            # viewDidAppear logs appearance_cancelled inside replayQueuedInputEvents and
+            # echoes the same count on view_did_appear_gap_ms; avoid double-counting it.
+            if event == "appearance_cancelled":
+                dropped_cancelled += dropped
+            elif event == "view_did_appear_gap_ms":
+                dropped_gap += dropped
+            else:
+                dropped_other += dropped
+        for key, value in fields.items():
+            if not key.startswith("queue_") or key in (
+                "queue_replayed",
+                "queue_dropped",
+            ):
+                continue
+            if isinstance(value, (int, float)):
+                previous = queue_fields.get(key, 0)
+                if isinstance(previous, (int, float)):
+                    queue_fields[key] = previous + value
+            else:
+                bucket = queue_fields.setdefault(key, [])
+                if isinstance(bucket, list):
+                    bucket.append(str(value))
+    queue_dropped = max(dropped_cancelled, dropped_gap) + dropped_other
+    queue_fields["queue_replayed"] = queue_replayed
+    queue_fields["queue_dropped"] = queue_dropped
+    summary = {
+        "queue_replayed": queue_replayed,
+        "queue_dropped": queue_dropped,
+        "queue_reasons": queue_reasons,
+        "queue_events": queue_events,
+        "queue_fields": queue_fields,
+    }
+    return matched, summary
 
 
 def _touch(message: str) -> Touch | None:

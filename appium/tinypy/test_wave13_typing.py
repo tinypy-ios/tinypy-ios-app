@@ -2,7 +2,6 @@ import json
 import os
 import subprocess
 import time
-from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -13,7 +12,12 @@ from selenium.common.exceptions import WebDriverException
 from tinypy import personal_gloss
 from tinypy import test_full_access as access
 from tinypy import test_typing as typing
-from tinypy.latency import LOG_PREDICATE, parse_ndjson
+from tinypy.latency import (
+    LOG_PREDICATE,
+    parse_ndjson,
+    parse_queue_dispositions,
+    summarize_probe_queue,
+)
 from tinypy.simulator import Simulator, simctl
 
 session = typing.session
@@ -103,35 +107,9 @@ def focus_and_type(
     probe["screenshot"] = f"{name}.png"
 
 
-def save_early_trace(simulator: Simulator, artifacts: Path, probes: list[dict]) -> None:
-    raw = simctl(
-        "spawn",
-        simulator.udid,
-        "log",
-        "show",
-        "--info",
-        "--style",
-        "ndjson",
-        "--predicate",
-        LOG_PREDICATE,
-        "--last",
-        typing.LOG_WINDOW,
-        timeout=120,
-    )
-    (artifacts / "early-key-trace.ndjson").write_text(raw + "\n", encoding="utf-8")
+def attach_early_trace(raw: str, probes: list[dict]) -> None:
     events = parse_ndjson(raw)
-    queue = []
-    for line in raw.splitlines():
-        if "queue_replayed=" not in line and "queue_dropped=" not in line:
-            continue
-        record = json.loads(line)
-        queue.append(
-            (
-                datetime.fromisoformat(record["timestamp"]).timestamp(),
-                record.get("processID"),
-                record.get("eventMessage", ""),
-            )
-        )
+    queue = parse_queue_dispositions(raw)
     for probe in probes:
         if "action_returned_at" not in probe:
             continue
@@ -151,17 +129,35 @@ def save_early_trace(simulator: Simulator, artifacts: Path, probes: list[dict]) 
             in {
                 "view_will_appear",
                 "view_will_appear_finished",
+                "view_did_appear",
                 "view_did_appear_gap_ms",
                 "keyboard_view_first_frame",
                 "key_touch_received",
                 "key_touch_finished",
             }
         ]
-        probe["queue_dispositions"] = [
-            {"pid": pid, "message": message}
-            for when, pid, message in queue
-            if start <= when <= end
-        ]
+        dispositions, queue_summary = summarize_probe_queue(queue, start=start, end=end)
+        probe["queue_dispositions"] = dispositions
+        probe.update(queue_summary)
+
+
+def save_early_trace(simulator: Simulator, artifacts: Path, probes: list[dict]) -> None:
+    raw = simctl(
+        "spawn",
+        simulator.udid,
+        "log",
+        "show",
+        "--info",
+        "--style",
+        "ndjson",
+        "--predicate",
+        LOG_PREDICATE,
+        "--last",
+        typing.LOG_WINDOW,
+        timeout=120,
+    )
+    (artifacts / "early-key-trace.ndjson").write_text(raw + "\n", encoding="utf-8")
+    attach_early_trace(raw, probes)
 
 
 def test_early_key(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
