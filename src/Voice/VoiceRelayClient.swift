@@ -2,14 +2,84 @@ import CoreFoundation
 import Foundation
 import Security
 
-public enum VoiceRelayError: Error {
+public enum VoiceRelayError: Error, Equatable, Sendable {
   case unavailable
   case network
-  case refused(String, Int, Bool)
+  case refused(String, Int, String?)
+  case installCredentialRejected
   case invalidResponse
+  case emptyTranscript
+}
+
+public enum VoiceRelayErrorCategory: String, Equatable, Sendable {
+  case network
+  case temporaryRefusal
+  case dailyQuota
+  case credentialRejected
+  case other
+
+  public var message: String {
+    switch self {
+    case .network:
+      return "没有网络"
+    case .temporaryRefusal:
+      return "语音暂时不可用，请稍后再试"
+    case .dailyQuota:
+      return "每日语音额度已用完"
+    case .credentialRejected:
+      return "语音授权失效，请稍后再试"
+    case .other:
+      return "语音识别没有成功"
+    }
+  }
+
+  public static func classify(_ error: Error) -> VoiceRelayErrorCategory {
+    guard let relayError = error as? VoiceRelayError else {
+      return .other
+    }
+    switch relayError {
+    case .network:
+      return .network
+    case .installCredentialRejected:
+      return .credentialRejected
+    case .refused(let reason, let status, let limit):
+      let normalizedLimit = limit?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if status == 429 {
+        if normalizedLimit == "daily" {
+          return .dailyQuota
+        }
+        if normalizedLimit == nil {
+          let lower = reason.lowercased()
+          if lower.contains("daily") || lower.contains("quota") || lower.contains("allowance")
+            || lower.contains("额度")
+          {
+            return .dailyQuota
+          }
+        }
+        return .temporaryRefusal
+      }
+      if status == 401 || status == 403 {
+        return .credentialRejected
+      }
+      if status == 408 || status == 502 || status == 503 || status == 504 {
+        return .temporaryRefusal
+      }
+      return .other
+    case .unavailable, .invalidResponse, .emptyTranscript:
+      return .other
+    }
+  }
 }
 
 public enum VoiceRelayClient {
+  public static func errorCategory(for error: Error) -> VoiceRelayErrorCategory {
+    VoiceRelayErrorCategory.classify(error)
+  }
+
+  public static func errorMessage(for error: Error) -> String {
+    errorCategory(for: error).message
+  }
+
   public static func body(
     audio: Data, languages: String = "zh+en", keywords: [String] = []
   ) -> Data {
@@ -35,7 +105,13 @@ public enum VoiceRelayClient {
       return try await upload(payload, token: token)
     } catch VoiceRelayError.refused(_, 401, _) {
       let retry = try await VoiceRelaySession.shared.token()
-      return try await upload(payload, token: retry)
+      do {
+        return try await upload(payload, token: retry)
+      } catch VoiceRelayError.refused(_, 401, _) {
+        await VoiceRelaySession.shared.invalidate(retry)
+        VoiceRelayStore.clearCredentials()
+        throw VoiceRelayError.installCredentialRejected
+      }
     }
   }
 
@@ -51,10 +127,13 @@ public enum VoiceRelayClient {
     request.httpBody = payload
     do {
       let transcript: Transcript = try await VoiceRelayTransport.send(request)
+      guard !transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw VoiceRelayError.emptyTranscript
+      }
       return transcript.text
-    } catch VoiceRelayError.refused(let reason, 401, let hasLimit) {
+    } catch VoiceRelayError.refused(let reason, 401, let limit) {
       await VoiceRelaySession.shared.invalidate(token)
-      throw VoiceRelayError.refused(reason, 401, hasLimit)
+      throw VoiceRelayError.refused(reason, 401, limit)
     }
   }
 }
@@ -97,12 +176,53 @@ private enum VoiceRelayStore: Sendable {
     return try await VoiceRelayStore.appGroup(fallbackDirectory()).install()
   }
 
+  static func clearCredentials() {
+    let identifier = Bundle.main.object(forInfoDictionaryKey: "TinyPYAppGroupIdentifier")
+    if let group = identifier as? String {
+      try? VoiceRelayStore.keychain(group).clear()
+    }
+    if let directory = existingFallbackDirectory() {
+      try? VoiceRelayStore.appGroup(directory).clear()
+    }
+  }
+
   private func install() async throws -> VoiceRelayInstall {
     if let data = try read("install") {
-      return try JSONDecoder().decode(VoiceRelayInstall.self, from: data)
+      if let decoded = try? JSONDecoder().decode(VoiceRelayInstall.self, from: data) {
+        return decoded
+      }
+      try clear()
     }
+    let existingRegistration = try read("registration")
+    let registrationKey: Data
+    if let existingRegistration {
+      registrationKey = existingRegistration
+    } else {
+      registrationKey = try insert(Self.makeRegistrationKey(), for: "registration")
+    }
+    do {
+      return try await registerAndStore(registrationKey: registrationKey)
+    } catch VoiceRelayError.refused(_, 401, _) {
+      try clear()
+      guard existingRegistration != nil else {
+        throw VoiceRelayError.installCredentialRejected
+      }
+      let freshKey = try insert(Self.makeRegistrationKey(), for: "registration")
+      do {
+        return try await registerAndStore(registrationKey: freshKey)
+      } catch VoiceRelayError.refused(_, 401, _) {
+        try clear()
+        throw VoiceRelayError.installCredentialRejected
+      }
+    }
+  }
+
+  private static func makeRegistrationKey() -> Data {
     let key = "\(UUID())\(UUID())".replacingOccurrences(of: "-", with: "").lowercased()
-    let registrationKey = try read("registration") ?? insert(Data(key.utf8), for: "registration")
+    return Data(key.utf8)
+  }
+
+  private func registerAndStore(registrationKey: Data) async throws -> VoiceRelayInstall {
     let registration = VoiceRelayRegistration(
       registrationKey: String(decoding: registrationKey, as: UTF8.self)
     )
@@ -110,7 +230,16 @@ private enum VoiceRelayStore: Sendable {
       "register", payload: registration
     )
     let data = try insert(JSONEncoder().encode(install), for: "install")
-    return try JSONDecoder().decode(VoiceRelayInstall.self, from: data)
+    guard let decoded = try? JSONDecoder().decode(VoiceRelayInstall.self, from: data) else {
+      throw VoiceRelayError.invalidResponse
+    }
+    return decoded
+  }
+
+  private static func existingFallbackDirectory() -> URL? {
+    guard appGroupAvailable else { return nil }
+    let directory = SwiftUtil.appGroup.appendingPathComponent("voice-relay-auth", isDirectory: true)
+    return FileManager.default.fileExists(atPath: directory.path) ? directory : nil
   }
 
   private static func fallbackDirectory() throws -> URL {
@@ -190,6 +319,34 @@ private enum VoiceRelayStore: Sendable {
       }
     }
   }
+
+  private func clear() throws {
+    try remove("install")
+    try remove("registration")
+  }
+
+  private func remove(_ record: String) throws {
+    switch self {
+    case .keychain(let group):
+      let query = Self.keychainQuery(group: group, record: record)
+      switch SecItemDelete(query as CFDictionary) {
+      case errSecSuccess, errSecItemNotFound:
+        return
+      case errSecMissingEntitlement:
+        throw StorageError.keychainGroupUnavailable
+      default:
+        throw VoiceRelayError.unavailable
+      }
+    case .appGroup(let directory):
+      do {
+        try FileManager.default.removeItem(at: directory.appendingPathComponent(record))
+      } catch let error as CocoaError
+        where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile
+      {
+        return
+      }
+    }
+  }
 }
 
 private actor VoiceRelaySession {
@@ -230,6 +387,22 @@ private actor VoiceRelaySession {
 
   private static func fetch() async throws -> Access {
     let install = try await VoiceRelayStore.credentials()
+    do {
+      return try await requestToken(with: install)
+    } catch VoiceRelayError.refused(_, 401, _) {
+      // Stored install credential was rejected: clear and re-register once automatically.
+      VoiceRelayStore.clearCredentials()
+      let refreshed = try await VoiceRelayStore.credentials()
+      do {
+        return try await requestToken(with: refreshed)
+      } catch VoiceRelayError.refused(_, 401, _) {
+        VoiceRelayStore.clearCredentials()
+        throw VoiceRelayError.installCredentialRejected
+      }
+    }
+  }
+
+  private static func requestToken(with install: VoiceRelayInstall) async throws -> Access {
     let started = ContinuousClock.now
     let response: TokenResponse = try await VoiceRelayTransport.post("token", payload: install)
     guard (1...3600).contains(response.expiresIn), !response.accessToken.isEmpty else {
@@ -289,7 +462,15 @@ private enum VoiceRelayTransport {
     if http.statusCode != 200 {
       let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
       let error = object?["error"] as? String ?? "HTTP \(http.statusCode)"
-      throw VoiceRelayError.refused(error, http.statusCode, object?["limit"] != nil)
+      let limit: String?
+      if let value = object?["limit"] as? String {
+        limit = value
+      } else if let flag = object?["limit"] as? Bool, flag {
+        limit = "daily"
+      } else {
+        limit = nil
+      }
+      throw VoiceRelayError.refused(error, http.statusCode, limit)
     }
     guard let value = try? JSONDecoder().decode(Response.self, from: data) else {
       throw VoiceRelayError.invalidResponse

@@ -9,6 +9,10 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
   static let shared = VoiceRecorder()
   @Published var presenting = false
   private var recorder: AVAudioRecorder?
+  private var recordingURL: URL?
+  private var activeRequestID: String?
+  private var startTask: Task<Void, Never>?
+  private var transcriptionTask: Task<Void, Never>?
   private var pendingStop = false
   private var pendingCancel = false
   private var discarding = false
@@ -16,10 +20,11 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
   private override init() {}
 
   func handle(_ url: URL) {
+    let requestID = TinyPYVoice.requestID(from: url)
     switch url.host {
-    case "voice" where url.path == "/record": start()
-    case "voice" where url.path == "/stop": stop()
-    case "voice" where url.path == "/cancel": cancel()
+    case "voice" where url.path == "/record": start(requestID: requestID)
+    case "voice" where url.path == "/stop": stop(requestID: requestID)
+    case "voice" where url.path == "/cancel": cancel(requestID: requestID)
     default: break
     }
   }
@@ -38,27 +43,59 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
     }
   }
 
-  private func start() {
+  private func start(requestID: String?) {
+    startTask?.cancel()
+    startTask = nil
+    transcriptionTask?.cancel()
+    transcriptionTask = nil
+    recorder?.delegate = nil
+    recorder?.stop()
+    recorder = nil
+    if let oldURL = recordingURL {
+      try? FileManager.default.removeItem(at: oldURL)
+      recordingURL = nil
+    }
+    let resolvedRequestID =
+      requestID ?? TinyPYVoice.pendingRequest()?.requestID ?? UUID().uuidString
+    activeRequestID = resolvedRequestID
+    TinyPYVoice.clearResult()
     guard VoiceRelayConfig.isConfigured else {
-      TinyPYVoice.writeState("error", message: "语音中继未配置")
+      TinyPYVoice.writeState(
+        "error",
+        message: VoiceRelayClient.errorMessage(for: VoiceRelayError.unavailable),
+        requestID: resolvedRequestID
+      )
       return
     }
     pendingStop = false
     pendingCancel = false
     discarding = false
     presenting = true
-    Task {
+    startTask = Task { [weak self] in
+      guard let self else { return }
+      defer {
+        if self.activeRequestID == resolvedRequestID {
+          self.startTask = nil
+        }
+      }
       guard await requestPermission() else {
-        TinyPYVoice.writeState("error", message: "麦克风权限被拒绝，请在设置中允许 TinyPY 使用麦克风")
-        presenting = false
+        guard !Task.isCancelled, self.activeRequestID == resolvedRequestID else { return }
+        TinyPYVoice.writeState(
+          "error",
+          message: "麦克风权限被拒绝，请在设置中允许 TinyPY 使用麦克风",
+          requestID: resolvedRequestID
+        )
+        self.presenting = false
         return
       }
-      guard !pendingCancel else {
-        presenting = false
-        TinyPYVoice.writeState("idle")
+      guard !Task.isCancelled, self.activeRequestID == resolvedRequestID else { return }
+      guard !self.pendingCancel else {
+        self.presenting = false
+        TinyPYVoice.writeState("idle", requestID: resolvedRequestID)
         return
       }
-      let url = appGroupTmp.appendingPathComponent("tinypy-voice.wav")
+      let url = appGroupTmp.appendingPathComponent("tinypy-voice-\(resolvedRequestID).wav")
+      self.recordingURL = url
       do {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
@@ -72,21 +109,24 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
           AVLinearPCMIsFloatKey: false,
           AVLinearPCMIsBigEndianKey: false,
         ]
-        recorder = try AVAudioRecorder(url: url, settings: settings)
-        recorder?.delegate = self
-        recorder?.isMeteringEnabled = true
-        recorder?.record(forDuration: 60)
-        TinyPYVoice.writeState("recording")
-        pollMeter()
-        if pendingCancel {
-          cancel()
-        } else if pendingStop {
-          stop()
+        let audioRecorder = try AVAudioRecorder(url: url, settings: settings)
+        audioRecorder.delegate = self
+        audioRecorder.isMeteringEnabled = true
+        audioRecorder.record(forDuration: 60)
+        self.recorder = audioRecorder
+        TinyPYVoice.writeState("recording", requestID: resolvedRequestID)
+        self.pollMeter()
+        if self.pendingCancel {
+          self.cancel(requestID: resolvedRequestID)
+        } else if self.pendingStop {
+          self.stop(requestID: resolvedRequestID)
         }
       } catch {
         try? FileManager.default.removeItem(at: url)
-        TinyPYVoice.writeState("error", message: "无法打开麦克风")
-        presenting = false
+        guard !Task.isCancelled, self.activeRequestID == resolvedRequestID else { return }
+        self.recordingURL = nil
+        TinyPYVoice.writeState("error", message: "无法打开麦克风", requestID: resolvedRequestID)
+        self.presenting = false
       }
     }
   }
@@ -95,11 +135,12 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
     guard let recorder, recorder.isRecording else { return }
     recorder.updateMeters()
     let power = max(0, min(1, (recorder.averagePower(forChannel: 0) + 60) / 60))
-    TinyPYVoice.writeState("recording", level: power)
+    TinyPYVoice.writeState("recording", level: power, requestID: activeRequestID)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.pollMeter() }
   }
 
-  private func stop() {
+  private func stop(requestID: String?) {
+    if let requestID, let activeRequestID, requestID != activeRequestID { return }
     guard let recorder, recorder.isRecording else {
       pendingStop = true
       return
@@ -107,18 +148,36 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
     pendingStop = false
     discarding = false
     recorder.stop()
-    TinyPYVoice.writeState("recognizing")
+    TinyPYVoice.writeState("recognizing", requestID: activeRequestID)
   }
 
-  private func cancel() {
+  private func cancel(requestID: String?) {
+    if let requestID, let activeRequestID, requestID != activeRequestID { return }
+    let cancelledID = activeRequestID ?? requestID
     pendingCancel = true
     pendingStop = false
     discarding = true
+    startTask?.cancel()
+    startTask = nil
+    transcriptionTask?.cancel()
+    transcriptionTask = nil
+    recorder?.delegate = nil
     recorder?.stop()
     recorder = nil
+    if let oldURL = recordingURL {
+      try? FileManager.default.removeItem(at: oldURL)
+      recordingURL = nil
+    }
+    activeRequestID = nil
+    if let url = recordingURL {
+      try? FileManager.default.removeItem(at: url)
+      recordingURL = nil
+    }
     try? FileManager.default.removeItem(at: appGroupTmp.appendingPathComponent("tinypy-voice.wav"))
-    TinyPYVoice.writeState("idle")
+    TinyPYVoice.clearResult()
+    TinyPYVoice.writeState("idle", requestID: cancelledID)
     presenting = false
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
 
   nonisolated func audioRecorderDidFinishRecording(
@@ -129,43 +188,61 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
       if self.discarding {
         self.discarding = false
         self.recorder = nil
+        self.recordingURL = nil
         self.presenting = false
         try? FileManager.default.removeItem(at: url)
+        try? AVAudioSession.sharedInstance().setActive(
+          false, options: .notifyOthersOnDeactivation)
+        return
+      }
+      guard let requestID = self.activeRequestID ?? TinyPYVoice.pendingRequest()?.requestID else {
+        try? FileManager.default.removeItem(at: url)
+        self.recorder = nil
+        self.recordingURL = nil
+        self.presenting = false
         try? AVAudioSession.sharedInstance().setActive(
           false, options: .notifyOthersOnDeactivation)
         return
       }
       guard flag else {
         try? FileManager.default.removeItem(at: url)
-        TinyPYVoice.writeState("error", message: "没有录到声音")
+        TinyPYVoice.writeState("error", message: "没有录到声音", requestID: requestID)
         self.recorder = nil
+        self.recordingURL = nil
         self.presenting = false
         try? AVAudioSession.sharedInstance().setActive(
           false, options: .notifyOthersOnDeactivation)
         return
       }
-      TinyPYVoice.writeState("recognizing")
-      do {
-        let text = try await VoiceRelayClient.transcribe(audio: Data(contentsOf: url))
-        TinyPYVoice.setResult(text)
-        TinyPYVoice.writeState("done")
-      } catch VoiceRelayError.network {
-        TinyPYVoice.writeState("error", message: "没有网络")
-      } catch VoiceRelayError.refused(let reason, let status, let hasLimit) {
-        let lower = reason.lowercased()
-        let quota =
-          status == 429
-          && (hasLimit || lower.contains("limit") || lower.contains("quota")
-            || lower.contains("allowance"))
-        TinyPYVoice.writeState("error", message: quota ? "每日语音额度已用完" : "语音中继拒绝了请求")
-      } catch {
-        TinyPYVoice.writeState("error", message: "语音识别没有成功")
+      TinyPYVoice.writeState("recognizing", requestID: requestID)
+      self.transcriptionTask?.cancel()
+      self.transcriptionTask = Task { @MainActor [weak self] in
+        guard let self else { return }
+        defer {
+          try? FileManager.default.removeItem(at: url)
+          if self.activeRequestID == requestID {
+            self.recorder = nil
+            self.recordingURL = nil
+            self.presenting = false
+            self.transcriptionTask = nil
+            try? AVAudioSession.sharedInstance().setActive(
+              false, options: .notifyOthersOnDeactivation)
+          }
+        }
+        do {
+          let text = try await VoiceRelayClient.transcribe(audio: Data(contentsOf: url))
+          guard !Task.isCancelled, self.activeRequestID == requestID else { return }
+          TinyPYVoice.setResult(text, requestID: requestID)
+          TinyPYVoice.writeState("done", requestID: requestID)
+        } catch {
+          guard !Task.isCancelled, self.activeRequestID == requestID else { return }
+          TinyPYVoice.writeState(
+            "error",
+            message: VoiceRelayClient.errorMessage(for: error),
+            requestID: requestID
+          )
+        }
       }
-      try? FileManager.default.removeItem(at: url)
-      self.recorder = nil
-      self.presenting = false
-      try? AVAudioSession.sharedInstance().setActive(
-        false, options: .notifyOthersOnDeactivation)
     }
   }
 }
