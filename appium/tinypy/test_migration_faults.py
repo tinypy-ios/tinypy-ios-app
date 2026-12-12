@@ -4,14 +4,12 @@ import json
 import os
 import plistlib
 import signal
-import subprocess
 import time
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tinypy import retries
 from tinypy import test_typing as typing
 from tinypy.lifecycle_helpers import candidate_index
 from tinypy.migration_faults import (
@@ -35,7 +33,7 @@ from tinypy.migration_faults import (
     parse_fault_hit,
     read_failure,
 )
-from tinypy.simulator import Simulator, simctl
+from tinypy.simulator import Simulator
 
 artifacts = typing.artifacts
 session = typing.session
@@ -67,14 +65,13 @@ def record(folder: Path, records: list[dict], name: str, detail: dict) -> None:
 
 
 def container_for(simulator: Simulator, identifier: str) -> Path:
-    # `simctl getenv` once hung for its whole 60 s on a free runner (run 46996377928).
-    home = Path(
-        retries.retry_call(
-            lambda: simctl("getenv", simulator.udid, "HOME", timeout=30),
-            "simctl getenv HOME",
-            errors=(RuntimeError, subprocess.TimeoutExpired),
-            between=lambda: time.sleep(5),
-        )
+    # The simulator's HOME is fixed by its UDID. `simctl getenv` hung past 30 s three
+    # times in a row on free runners (runs 46996377928, 48850148435), so read no env.
+    home = (
+        Path.home()
+        / "Library/Developer/CoreSimulator/Devices"
+        / simulator.udid
+        / "data"
     )
     for container_root in (
         home / "Containers/Shared/AppGroup",

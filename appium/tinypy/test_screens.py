@@ -60,7 +60,9 @@ SCREEN_ROLE = os.environ.get("TINYPY_E2E_SCREEN_ROLE")
 SCREEN_NAME = f"{DEVICE_NAME} inner" if SCREEN_ROLE == "duo-inner" else DEVICE_NAME
 DELETE_NOTICE = "TinyPYDeleteConfirmation"
 DELETE_LABEL = "已删除「苹果」"
-DELETE_WINDOW = 1.2
+# The notice must appear within DELETE_APPEAR of the tap landing and stays up for 2 s.
+DELETE_WINDOW = 2.0
+DELETE_APPEAR = 1.2
 
 
 class ScreenRun:
@@ -903,7 +905,8 @@ class ScreenRun:
         )
         evidence = {
             "expected": DELETE_LABEL,
-            "deadline_ms": DELETE_WINDOW * 1000,
+            "deadline_ms": DELETE_APPEAR * 1000,
+            "display_ms": DELETE_WINDOW * 1000,
             "predicate": predicate,
         }
         idle_timeout = driver.get_settings()["waitForIdleTimeout"]
@@ -919,7 +922,15 @@ class ScreenRun:
                 matched = bool(driver.find_elements(AppiumBy.IOS_PREDICATE, predicate))
             evidence["observed"] = DELETE_LABEL if matched else None
             evidence["label_query_ms"] = round(1000 * (time.monotonic() - started), 1)
-            self.simulator.capture_display(raw, timeout=8)
+            # XCUITest's own screenshot takes well under a second; `simctl io` took
+            # 7-8 s on a loaded runner (e2e 48850148435), after the notice had gone.
+            # The Duo needs simctl to pick its display.
+            try:
+                if self.simulator.display_id is not None:
+                    raise WebDriverException("Duo display needs simctl")
+                driver.get_screenshot_as_file(str(raw))
+            except WebDriverException:
+                self.simulator.capture_display(raw, timeout=8)
             evidence["capture_ms"] = round(1000 * (time.monotonic() - started), 1)
             origin = extension_offset(source, anchor) if anchor is not None else None
             assert origin is not None, "Missing keyboard origin for delete strip crop"
@@ -957,11 +968,13 @@ class ScreenRun:
         with self.step("steps/tinypy-space-after-delete"):
             self.tap(SPACE)
             typing.expect_commit(driver, first)
+        # Timed from the moment the tap request returned, i.e. when the tap had landed;
+        # the screenshot is evidence only, its speed belongs to the runner.
         assert (
             evidence["observed"] == DELETE_LABEL
-            and max(evidence["capture_ms"], evidence["label_query_ms"])
+            and evidence["label_query_ms"] - evidence["tap_response_ms"]
             <= evidence["deadline_ms"]
-        ), f"Delete confirmation missed its 1.2 s window: {evidence}"
+        ), f"Delete confirmation did not appear within 1.2 s of the tap: {evidence}"
 
     def legends(self, language: str, space: str) -> None:
         self.until(

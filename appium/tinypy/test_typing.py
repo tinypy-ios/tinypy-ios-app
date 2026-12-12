@@ -215,11 +215,26 @@ def keyboard_setting(driver: WebDriver) -> WebElement:
         predicate = (
             f'type == "XCUIElementTypeCell" AND label BEGINSWITH "{KEYBOARD_NAME}"'
         )
-    for _ in range(12):
+    screen = driver.get_window_size()
+    for attempt in range(12):
         matches = visible(driver, AppiumBy.IOS_PREDICATE, predicate)
         if matches:
             return matches[0]
-        driver.execute_script("mobile: swipe", {"direction": "up"})
+        if attempt % 2:
+            # On the Duo's inner screen `mobile: swipe` left the sheet where it was
+            # (e2e 48850148435); a drag scrolls it.
+            driver.execute_script(
+                "mobile: dragFromToForDuration",
+                {
+                    "duration": 0.5,
+                    "fromX": screen["width"] / 2,
+                    "fromY": screen["height"] * 0.75,
+                    "toX": screen["width"] / 2,
+                    "toY": screen["height"] * 0.30,
+                },
+            )
+        else:
+            driver.execute_script("mobile: swipe", {"direction": "up"})
     dump_step(driver, "missing-tinypy")
     pytest.fail("TinyPY is not listed in Settings > General > Keyboard > Keyboards")
 
@@ -271,7 +286,7 @@ def add_tinypy(driver: WebDriver) -> None:
     fields = visible(
         driver, AppiumBy.IOS_PREDICATE, 'type == "XCUIElementTypeSearchField"'
     )
-    if FRAME_VISIBILITY:
+    if FRAME_VISIBILITY and os.environ.get("TINYPY_E2E_SCREEN_ROLE") != "duo-inner":
         # The Duo cover screen's search (behind a Search button) finds languages
         # only, not third-party keyboards, so the list is scrolled instead.
         fields = []

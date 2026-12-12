@@ -118,7 +118,7 @@ def test_notices_expire_and_key_press_invalidates_pending_notices():
     )
     assert 'Text("已删除「\\(word)」")' in vk
     assert 'accessibilityIdentifier("TinyPYDeleteConfirmation")' in vk
-    assert "case .deleted: duration = 1.2" in notice
+    assert "case .deleted: duration = 2" in notice
     assert "case .failed: duration = 3" in notice
     assert "deadline: .now() + duration" in notice
     assert "dismissCandidateActionNotice()" in body(vk, "func clearInputPanel(")

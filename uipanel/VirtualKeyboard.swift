@@ -255,7 +255,8 @@ public class ViewModel: ObservableObject {
     candidateActionNotice = notice
     let duration: TimeInterval
     switch notice {
-    case .deleted: duration = 1.2
+    // Long enough to read 已删除「X」 once (1.2 s was gone before most people looked up).
+    case .deleted: duration = 2
     case .failed: duration = 3
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in

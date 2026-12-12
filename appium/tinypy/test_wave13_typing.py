@@ -161,6 +161,9 @@ def test_early_key(session: tuple[Simulator, WebDriver], artifacts: Path) -> Non
     simulator, driver = session
     typing.enable_keyboard(driver)
     access.home_screen(driver, simulator)
+    # The gloss editor stays read-only until the keyboard has confirmed Full Access
+    # (e2e 48850148435: 添加一个词 did nothing). Run the app's own check first.
+    access.home_access_state(driver, simulator, True)
     access.open_user_gloss(driver)
 
     def new_modal() -> None:
