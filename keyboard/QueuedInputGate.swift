@@ -1,12 +1,28 @@
 // Explicit decision table for input events tapped while the host field is opening or
-// temporarily unidentified. A queued key is replayed only when the same field is confirmed
-// twice in the same appearance without an intervening host change signal or context change;
-// whenever ownership is uncertain, the batch is dropped and logged rather than typed into a
-// field the user did not choose.
+// temporarily unidentified. A key is delivered only when its originating field is proved:
+// - When the host gives a nonempty documentIdentifier at press time, the batch binds to that
+//   exact identifier and replays only if delivery double-confirms the same identifier.
+// - When press-time identity is missing during a transient empty identifier in an already-focused
+//   field, ordinary keys replay only if that same focused identifier returns with consistent text
+//   and no field switch occurred; Return/Send/Go and voice keys are never replayed when ownership
+//   is uncertain.
+// - When no field identity was ever established (including keys tapped before viewDidAppear,
+//   where reading textDocumentProxy is unsafe), the batch is dropped and logged rather than
+//   risking delivery into another field.
 
 enum QueuedInputEvent: Equatable, Sendable {
   case keyPressed(String, String, UInt32)
   case forwardKey(String, String)
+  case voiceKey
+
+  var requiresProvenOwnership: Bool {
+    switch self {
+    case .keyPressed(let key, let code, _), .forwardKey(let key, let code):
+      return code == "Enter" || key == "\r" || key == "\n"
+    case .voiceKey:
+      return true
+    }
+  }
 }
 
 struct QueuedDocumentContext: Equatable, Sendable {
@@ -17,6 +33,10 @@ struct QueuedDocumentContext: Equatable, Sendable {
 
   static let empty = QueuedDocumentContext(
     hasText: nil, contextBeforeInput: nil, selectedText: nil, contextAfterInput: nil)
+
+  var fullText: String {
+    (contextBeforeInput ?? "") + (selectedText ?? "") + (contextAfterInput ?? "")
+  }
 }
 
 struct QueuedDocumentSnapshot: Equatable, Sendable {
@@ -36,6 +56,8 @@ enum QueuedInputDropReason: String, Equatable, Sendable {
   case appearanceEnded = "appearance_ended"
   case configSync = "config_sync"
   case fullAccessProbe = "full_access_probe"
+  case unprovedOrigin = "unproved_origin"
+  case uncertainSensitiveKey = "uncertain_sensitive_key"
   case documentChanged = "document_changed"
   case documentContextChanged = "document_context_changed"
   case hostTextWillChange = "host_text_will_change"
@@ -80,6 +102,7 @@ enum QueuedInputResolution: Equatable, Sendable {
   case waiting
   case focusOnly(String)
   case dropped(QueuedInputDrop)
+  case droppedAndFocus(QueuedInputDrop, String)
   case replay(QueuedInputReplay)
 }
 
@@ -92,24 +115,75 @@ struct QueuedInputGate: Equatable, Sendable {
 
   enum Ownership: Equatable, Sendable {
     case none
-    case unownedBeforeAppear
-    case unownedAfterAppear(QueuedDocumentContext, String?)
-    case owned(String, QueuedDocumentContext?)
+    case unprovedBeforeAppear
+    case unprovedAfterAppear(QueuedDocumentContext)
+    case anchoredToFocused(String, QueuedDocumentContext)
+    case owned(String, QueuedDocumentContext)
   }
+
+  private static let maxHistoryCount = 16
 
   private(set) var phase: Phase = .inactive
   private(set) var activeGeneration: UInt64 = 0
   private(set) var pendingEvents = [QueuedInputEvent]()
   private(set) var ownership: Ownership = .none
+  private(set) var lastDropReason: QueuedInputDropReason?
   private var appearingSnapshot: QueuedDocumentSnapshot?
+  private var historyDocumentIdentifier: String?
+  private var recentEarlierEvents = [QueuedInputEvent]()
+  private var recentOwnContexts = [QueuedDocumentContext]()
 
   var hasPendingEvents: Bool { !pendingEvents.isEmpty }
 
+  func allowsSensitiveAction(for documentIdentifier: String) -> Bool {
+    guard phase == .appeared, !documentIdentifier.isEmpty else { return false }
+    switch ownership {
+    case .none:
+      return true
+    case .owned(let boundIdentifier, _):
+      return boundIdentifier == documentIdentifier
+    case .unprovedBeforeAppear, .unprovedAfterAppear, .anchoredToFocused:
+      return false
+    }
+  }
+
+  func allowsVoiceAction(for documentIdentifier: String) -> Bool {
+    allowsSensitiveAction(for: documentIdentifier)
+  }
+
+  mutating func noteDispatchedEvent(documentIdentifier: String, event: QueuedInputEvent) {
+    guard !documentIdentifier.isEmpty else { return }
+    if historyDocumentIdentifier != documentIdentifier {
+      historyDocumentIdentifier = documentIdentifier
+      recentEarlierEvents.removeAll()
+      recentOwnContexts.removeAll()
+    }
+    recentEarlierEvents.append(event)
+    if recentEarlierEvents.count > Self.maxHistoryCount {
+      recentEarlierEvents.removeFirst(recentEarlierEvents.count - Self.maxHistoryCount)
+    }
+  }
+
+  mutating func noteOwnDocumentContext(_ snapshot: QueuedDocumentSnapshot) {
+    guard !snapshot.identifier.isEmpty else { return }
+    if historyDocumentIdentifier != snapshot.identifier {
+      historyDocumentIdentifier = snapshot.identifier
+      recentEarlierEvents.removeAll()
+      recentOwnContexts.removeAll()
+    }
+    recentOwnContexts.append(snapshot.context)
+    if recentOwnContexts.count > Self.maxHistoryCount {
+      recentOwnContexts.removeFirst(recentOwnContexts.count - Self.maxHistoryCount)
+    }
+  }
+
   mutating func willAppear(generation: UInt64) -> QueuedInputDrop? {
+    lastDropReason = nil
     let dropped = clearQueue(reason: .appearanceRestarted)
     activeGeneration = generation
     phase = .awaitingAppearance
     appearingSnapshot = nil
+    resetHistory()
     return dropped
   }
 
@@ -118,6 +192,7 @@ struct QueuedInputGate: Equatable, Sendable {
     activeGeneration = generation
     phase = .inactive
     appearingSnapshot = nil
+    resetHistory()
     return dropped
   }
 
@@ -125,14 +200,53 @@ struct QueuedInputGate: Equatable, Sendable {
     clearQueue(reason: reason)
   }
 
-  mutating func noteHostChange(_ signal: QueuedHostChangeSignal) -> QueuedInputDrop? {
+  mutating func noteHostChange(
+    _ signal: QueuedHostChangeSignal,
+    snapshot: QueuedDocumentSnapshot? = nil
+  ) -> QueuedInputDrop? {
     guard !pendingEvents.isEmpty else { return nil }
     switch ownership {
     case .none:
       return nil
-    case .unownedBeforeAppear, .unownedAfterAppear:
+    case .unprovedBeforeAppear, .unprovedAfterAppear:
       return clearQueue(reason: .from(signal))
-    case .owned:
+    case .anchoredToFocused(let expectedIdentifier, let anchorContext):
+      guard let snapshot else {
+        return clearQueue(reason: .from(signal))
+      }
+      let consistent = isContextConsistent(
+        for: expectedIdentifier, from: anchorContext, to: snapshot.context)
+      if !snapshot.identifier.isEmpty {
+        if snapshot.identifier != expectedIdentifier {
+          return clearQueue(reason: .documentChanged)
+        }
+        if consistent {
+          ownership = .anchoredToFocused(expectedIdentifier, snapshot.context)
+          return nil
+        }
+        return clearQueue(reason: .from(signal))
+      }
+      if !consistent {
+        return clearQueue(reason: .documentContextChanged)
+      }
+      return nil
+    case .owned(let boundIdentifier, let anchorContext):
+      guard let snapshot else { return nil }
+      let consistent = isContextConsistent(
+        for: boundIdentifier, from: anchorContext, to: snapshot.context)
+      if !snapshot.identifier.isEmpty {
+        if snapshot.identifier != boundIdentifier {
+          return clearQueue(reason: .documentChanged)
+        }
+        if consistent {
+          ownership = .owned(boundIdentifier, snapshot.context)
+          return nil
+        }
+        return clearQueue(reason: .from(signal))
+      }
+      if !consistent {
+        return clearQueue(reason: .documentContextChanged)
+      }
       return nil
     }
   }
@@ -140,17 +254,6 @@ struct QueuedInputGate: Equatable, Sendable {
   mutating func bindAppearingDocument(generation: UInt64, snapshot: QueuedDocumentSnapshot) {
     guard phase == .awaitingAppearance, generation == activeGeneration else { return }
     appearingSnapshot = snapshot
-    guard !pendingEvents.isEmpty else { return }
-    switch ownership {
-    case .unownedBeforeAppear:
-      if snapshot.identifier.isEmpty {
-        ownership = .unownedAfterAppear(snapshot.context, nil)
-      } else {
-        ownership = .owned(snapshot.identifier, snapshot.context)
-      }
-    case .none, .unownedAfterAppear, .owned:
-      break
-    }
   }
 
   mutating func didAppear(
@@ -191,13 +294,6 @@ struct QueuedInputGate: Equatable, Sendable {
       return .noAction
     }
 
-    if case .unownedBeforeAppear = ownership {
-      if resolvedSnapshot.identifier.isEmpty {
-        ownership = .unownedAfterAppear(resolvedSnapshot.context, nil)
-      } else {
-        ownership = .owned(resolvedSnapshot.identifier, resolvedSnapshot.context)
-      }
-    }
     return resolve(
       snapshot: resolvedSnapshot,
       focusedDocumentIdentifier: focusedDocumentIdentifier,
@@ -213,9 +309,13 @@ struct QueuedInputGate: Equatable, Sendable {
     case .inactive:
       return .ignored
     case .awaitingAppearance:
+      if event.requiresProvenOwnership {
+        lastDropReason = .uncertainSensitiveKey
+        return .queued(QueuedInputDrop(count: 1, reason: .uncertainSensitiveKey), false)
+      }
       pendingEvents.append(event)
       if case .none = ownership {
-        ownership = .unownedBeforeAppear
+        ownership = .unprovedBeforeAppear
       }
       return .queued(nil, false)
     case .appeared:
@@ -226,50 +326,93 @@ struct QueuedInputGate: Equatable, Sendable {
         if focusedDocumentIdentifier != nil, !snapshot.identifier.isEmpty {
           return .dispatchDirectly
         }
-        pendingEvents.append(event)
         if snapshot.identifier.isEmpty {
-          ownership = .unownedAfterAppear(snapshot.context, focusedDocumentIdentifier)
+          if event.requiresProvenOwnership {
+            lastDropReason = .uncertainSensitiveKey
+            return .queued(QueuedInputDrop(count: 1, reason: .uncertainSensitiveKey), false)
+          }
+          pendingEvents.append(event)
+          if let focusedDocumentIdentifier, !focusedDocumentIdentifier.isEmpty {
+            ownership = .anchoredToFocused(focusedDocumentIdentifier, snapshot.context)
+          } else {
+            ownership = .unprovedAfterAppear(snapshot.context)
+          }
           return .queued(nil, false)
         }
+        pendingEvents.append(event)
         ownership = .owned(snapshot.identifier, snapshot.context)
         return .queued(nil, true)
       }
 
       var dropped: QueuedInputDrop?
       switch ownership {
-      case .none, .unownedBeforeAppear:
+      case .none, .unprovedBeforeAppear:
         if snapshot.identifier.isEmpty {
-          ownership = .unownedAfterAppear(snapshot.context, focusedDocumentIdentifier)
-        } else {
-          ownership = .owned(snapshot.identifier, snapshot.context)
+          if event.requiresProvenOwnership {
+            lastDropReason = .uncertainSensitiveKey
+            return .queued(QueuedInputDrop(count: 1, reason: .uncertainSensitiveKey), false)
+          }
+          pendingEvents.append(event)
+          return .queued(nil, false)
         }
+        dropped = clearQueue(reason: .unprovedOrigin)
+        ownership = .owned(snapshot.identifier, snapshot.context)
         pendingEvents.append(event)
-        return .queued(nil, !snapshot.identifier.isEmpty)
-      case .unownedAfterAppear(let anchorContext, let previousFocused):
+        return .queued(dropped, true)
+      case .unprovedAfterAppear(let anchorContext):
         if snapshot.identifier.isEmpty {
+          if event.requiresProvenOwnership {
+            lastDropReason = .uncertainSensitiveKey
+            return .queued(QueuedInputDrop(count: 1, reason: .uncertainSensitiveKey), false)
+          }
           if snapshot.context != anchorContext {
             dropped = clearQueue(reason: .documentContextChanged)
-            ownership = .unownedAfterAppear(snapshot.context, previousFocused)
+            ownership = .unprovedAfterAppear(snapshot.context)
           }
           pendingEvents.append(event)
           return .queued(dropped, false)
         }
-        if let previousFocused, previousFocused != snapshot.identifier {
+        dropped = clearQueue(reason: .unprovedOrigin)
+        ownership = .owned(snapshot.identifier, snapshot.context)
+        pendingEvents.append(event)
+        return .queued(dropped, true)
+      case .anchoredToFocused(let previousFocused, let anchorContext):
+        let consistent = isContextConsistent(
+          for: previousFocused, from: anchorContext, to: snapshot.context)
+        if snapshot.identifier.isEmpty {
+          if event.requiresProvenOwnership {
+            lastDropReason = .uncertainSensitiveKey
+            return .queued(QueuedInputDrop(count: 1, reason: .uncertainSensitiveKey), false)
+          }
+          if !consistent {
+            dropped = clearQueue(reason: .documentContextChanged)
+            ownership = .anchoredToFocused(previousFocused, snapshot.context)
+          }
+          pendingEvents.append(event)
+          return .queued(dropped, false)
+        }
+        if snapshot.identifier != previousFocused {
           dropped = clearQueue(reason: .documentChanged)
           ownership = .owned(snapshot.identifier, snapshot.context)
-        } else if snapshot.context != anchorContext {
+        } else if !consistent {
           dropped = clearQueue(reason: .documentContextChanged)
           ownership = .owned(snapshot.identifier, snapshot.context)
         } else {
-          ownership = .owned(snapshot.identifier, anchorContext)
+          ownership = .owned(snapshot.identifier, snapshot.context)
         }
         pendingEvents.append(event)
         return .queued(dropped, true)
       case .owned(let target, let anchorContext):
+        let consistent = isContextConsistent(
+          for: target, from: anchorContext, to: snapshot.context)
         if snapshot.identifier.isEmpty {
-          if let anchorContext, snapshot.context != anchorContext {
+          if event.requiresProvenOwnership {
+            lastDropReason = .uncertainSensitiveKey
+            return .queued(QueuedInputDrop(count: 1, reason: .uncertainSensitiveKey), false)
+          }
+          if !consistent {
             dropped = clearQueue(reason: .documentContextChanged)
-            ownership = .unownedAfterAppear(snapshot.context, target)
+            ownership = .anchoredToFocused(target, snapshot.context)
           }
           pendingEvents.append(event)
           return .queued(dropped, false)
@@ -277,6 +420,11 @@ struct QueuedInputGate: Equatable, Sendable {
         if snapshot.identifier != target {
           dropped = clearQueue(reason: .documentChanged)
           ownership = .owned(snapshot.identifier, snapshot.context)
+        } else if !consistent {
+          dropped = clearQueue(reason: .documentContextChanged)
+          ownership = .owned(snapshot.identifier, snapshot.context)
+        } else {
+          ownership = .owned(target, snapshot.context)
         }
         pendingEvents.append(event)
         return .queued(dropped, true)
@@ -300,73 +448,110 @@ struct QueuedInputGate: Equatable, Sendable {
     }
 
     let target: String
-    let anchorContext: QueuedDocumentContext?
+    let anchorContext: QueuedDocumentContext
     switch ownership {
-    case .none, .unownedBeforeAppear:
-      guard !snapshot.identifier.isEmpty else {
-        ownership = .unownedAfterAppear(snapshot.context, focusedDocumentIdentifier)
-        return .waiting
-      }
-      target = snapshot.identifier
-      anchorContext = snapshot.context
-      ownership = .owned(target, anchorContext)
-    case .unownedAfterAppear(let savedContext, let previousFocused):
+    case .none, .unprovedBeforeAppear:
+      return dropResolution(
+        reason: .unprovedOrigin,
+        focusCandidate: snapshot.identifier,
+        focusedDocumentIdentifier: focusedDocumentIdentifier)
+    case .unprovedAfterAppear(let savedContext):
       if snapshot.identifier.isEmpty {
         if snapshot.context != savedContext {
-          if let dropped = clearQueue(reason: .documentContextChanged) {
-            return .dropped(dropped)
-          }
+          return dropResolution(
+            reason: .documentContextChanged,
+            focusCandidate: "",
+            focusedDocumentIdentifier: focusedDocumentIdentifier)
         }
         return .waiting
       }
-      if let previousFocused, previousFocused != snapshot.identifier {
-        if let dropped = clearQueue(reason: .documentChanged) {
-          return .dropped(dropped)
-        }
-        return .noAction
-      }
-      if snapshot.context != savedContext {
-        if let dropped = clearQueue(reason: .documentContextChanged) {
-          return .dropped(dropped)
-        }
-        return .noAction
-      }
-      target = snapshot.identifier
-      anchorContext = savedContext
-      ownership = .owned(target, anchorContext)
-    case .owned(let boundIdentifier, let savedContext):
+      return dropResolution(
+        reason: .unprovedOrigin,
+        focusCandidate: snapshot.identifier,
+        focusedDocumentIdentifier: focusedDocumentIdentifier)
+    case .anchoredToFocused(let previousFocused, let savedContext):
+      let consistent = isContextConsistent(
+        for: previousFocused, from: savedContext, to: snapshot.context)
       if snapshot.identifier.isEmpty {
-        if let savedContext, snapshot.context != savedContext {
-          if let dropped = clearQueue(reason: .documentContextChanged) {
-            return .dropped(dropped)
-          }
+        if !consistent {
+          return dropResolution(
+            reason: .documentContextChanged,
+            focusCandidate: "",
+            focusedDocumentIdentifier: focusedDocumentIdentifier)
+        }
+        return .waiting
+      }
+      guard snapshot.identifier == previousFocused else {
+        return dropResolution(
+          reason: .documentChanged,
+          focusCandidate: snapshot.identifier,
+          focusedDocumentIdentifier: focusedDocumentIdentifier)
+      }
+      guard consistent else {
+        return dropResolution(
+          reason: .documentContextChanged,
+          focusCandidate: snapshot.identifier,
+          focusedDocumentIdentifier: focusedDocumentIdentifier)
+      }
+      guard !pendingEvents.contains(where: { $0.requiresProvenOwnership }) else {
+        return dropResolution(
+          reason: .uncertainSensitiveKey,
+          focusCandidate: snapshot.identifier,
+          focusedDocumentIdentifier: focusedDocumentIdentifier)
+      }
+      target = previousFocused
+      anchorContext = snapshot.context
+    case .owned(let boundIdentifier, let savedContext):
+      let consistent = isContextConsistent(
+        for: boundIdentifier, from: savedContext, to: snapshot.context)
+      if snapshot.identifier.isEmpty {
+        if !consistent {
+          return dropResolution(
+            reason: .documentContextChanged,
+            focusCandidate: "",
+            focusedDocumentIdentifier: focusedDocumentIdentifier)
         }
         return .waiting
       }
       guard snapshot.identifier == boundIdentifier else {
-        if let dropped = clearQueue(reason: .documentChanged) {
-          return .dropped(dropped)
-        }
-        return .noAction
+        return dropResolution(
+          reason: .documentChanged,
+          focusCandidate: snapshot.identifier,
+          focusedDocumentIdentifier: focusedDocumentIdentifier)
+      }
+      guard consistent else {
+        return dropResolution(
+          reason: .documentContextChanged,
+          focusCandidate: snapshot.identifier,
+          focusedDocumentIdentifier: focusedDocumentIdentifier)
       }
       target = boundIdentifier
-      anchorContext = savedContext
+      anchorContext = snapshot.context
     }
 
     let confirmed = confirm()
+    let confirmConsistent = isContextConsistent(
+      for: target, from: anchorContext, to: confirmed.context)
     if confirmed.identifier.isEmpty {
-      if let anchorContext, confirmed.context != anchorContext {
-        if let dropped = clearQueue(reason: .documentContextChanged) {
-          return .dropped(dropped)
-        }
+      if !confirmConsistent {
+        return dropResolution(
+          reason: .documentContextChanged,
+          focusCandidate: "",
+          focusedDocumentIdentifier: focusedDocumentIdentifier)
       }
       return .waiting
     }
     guard confirmed.identifier == target else {
-      if let dropped = clearQueue(reason: .documentChanged) {
-        return .dropped(dropped)
-      }
-      return .noAction
+      return dropResolution(
+        reason: .documentChanged,
+        focusCandidate: confirmed.identifier,
+        focusedDocumentIdentifier: focusedDocumentIdentifier)
+    }
+    guard confirmConsistent else {
+      return dropResolution(
+        reason: .documentContextChanged,
+        focusCandidate: confirmed.identifier,
+        focusedDocumentIdentifier: focusedDocumentIdentifier)
     }
 
     let events = pendingEvents
@@ -380,11 +565,110 @@ struct QueuedInputGate: Equatable, Sendable {
         snapshot: confirmed))
   }
 
+  private mutating func dropResolution(
+    reason: QueuedInputDropReason,
+    focusCandidate: String,
+    focusedDocumentIdentifier: String?
+  ) -> QueuedInputResolution {
+    guard let dropped = clearQueue(reason: reason) else {
+      if !focusCandidate.isEmpty, focusedDocumentIdentifier != focusCandidate {
+        return .focusOnly(focusCandidate)
+      }
+      return .noAction
+    }
+    if !focusCandidate.isEmpty, focusedDocumentIdentifier != focusCandidate {
+      return .droppedAndFocus(dropped, focusCandidate)
+    }
+    return .dropped(dropped)
+  }
+
   private mutating func clearQueue(reason: QueuedInputDropReason) -> QueuedInputDrop? {
     let count = pendingEvents.count
     pendingEvents.removeAll()
     ownership = .none
     guard count > 0 else { return nil }
+    lastDropReason = reason
     return QueuedInputDrop(count: count, reason: reason)
+  }
+
+  private mutating func resetHistory() {
+    historyDocumentIdentifier = nil
+    recentEarlierEvents.removeAll()
+    recentOwnContexts.removeAll()
+  }
+
+  private func isContextConsistent(
+    for documentIdentifier: String,
+    from anchor: QueuedDocumentContext,
+    to current: QueuedDocumentContext
+  ) -> Bool {
+    if current == anchor {
+      return true
+    }
+    if current.fullText == anchor.fullText {
+      if let anchorHasText = anchor.hasText, let currentHasText = current.hasText,
+        anchorHasText != currentHasText, currentHasText != !current.fullText.isEmpty
+      {
+        return false
+      }
+      return true
+    }
+    guard historyDocumentIdentifier == documentIdentifier else {
+      return false
+    }
+    for recorded in recentOwnContexts {
+      if recorded == current {
+        return true
+      }
+      guard recorded.fullText == current.fullText else { continue }
+      if let recordedHasText = recorded.hasText, let currentHasText = current.hasText,
+        recordedHasText != currentHasText
+      {
+        continue
+      }
+      return true
+    }
+    return matchesEarlierEvents(from: anchor, to: current)
+  }
+
+  private func matchesEarlierEvents(
+    from anchor: QueuedDocumentContext,
+    to current: QueuedDocumentContext
+  ) -> Bool {
+    guard !recentEarlierEvents.isEmpty else { return false }
+    let targetFull = current.fullText
+    if let currentHasText = current.hasText, currentHasText != !targetFull.isEmpty {
+      return false
+    }
+    let targetAfter = current.contextAfterInput ?? ""
+    for start in 0..<recentEarlierEvents.count {
+      var before = anchor.contextBeforeInput ?? ""
+      var selected = anchor.selectedText ?? ""
+      let after = anchor.contextAfterInput ?? ""
+      for index in start..<recentEarlierEvents.count {
+        switch recentEarlierEvents[index] {
+        case .keyPressed(let key, let code, _), .forwardKey(let key, let code):
+          if code == "Backspace" {
+            if !selected.isEmpty {
+              selected = ""
+            } else if !before.isEmpty {
+              before.removeLast()
+            }
+          } else if code == "Enter" || key == "\r" || key == "\n" {
+            before += "\n"
+            selected = ""
+          } else if !key.isEmpty {
+            before += key
+            selected = ""
+          }
+        case .voiceKey:
+          continue
+        }
+        if (before + selected + after) == targetFull, after == targetAfter {
+          return true
+        }
+      }
+    }
+    return false
   }
 }

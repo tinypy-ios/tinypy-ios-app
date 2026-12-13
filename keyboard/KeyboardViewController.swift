@@ -784,12 +784,18 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     guard let dropped, dropped.count > 0 else { return }
     let line =
       "event=appearance_cancelled reason=\(dropped.reason.rawValue)"
-      + " queue_dropped=\(dropped.count)"
+      + " queue_dropped=\(dropped.count) queue_reason=\(dropped.reason.rawValue)"
     latencyLogger.notice("\(line, privacy: .public)")
   }
 
   private func handleHostChangeSignal(_ signal: QueuedHostChangeSignal) {
-    logQueuedInputDrop(inputQueue.noteHostChange(signal))
+    let snapshot = hasAppearedForCurrentAppearance ? currentDocumentSnapshot() : nil
+    logQueuedInputDrop(inputQueue.noteHostChange(signal, snapshot: snapshot))
+  }
+
+  private func recordOwnDocumentContext() {
+    guard hasAppearedForCurrentAppearance else { return }
+    inputQueue.noteOwnDocumentContext(currentDocumentSnapshot())
   }
 
   private func enqueueInputEvent(_ action: QueuedInputEvent) -> Bool {
@@ -850,6 +856,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     case .dropped(let dropped):
       logQueuedInputDrop(dropped)
       return (0, dropped.count)
+    case .droppedAndFocus(let dropped, let documentIdentifier):
+      logQueuedInputDrop(dropped)
+      focusInputContext(documentIdentifier)
+      Fcitx.resetInput(program, documentIdentifier)
+      return (0, dropped.count)
     case .replay(let replay):
       if replay.needsFocus {
         focusInputContext(replay.documentIdentifier)
@@ -865,7 +876,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
         case .keyPressed(let key, let code, let modifiers):
           submitKey(key, code, modifiers, documentSnapshot: state)
         case .forwardKey(let key, let code):
+          inputQueue.noteDispatchedEvent(
+            documentIdentifier: replay.documentIdentifier, event: event)
           Fcitx.forwardQueuedKey(program, replay.documentIdentifier, key, code)
+        case .voiceKey:
+          break
         }
       }
       return (replay.events.count, 0)
@@ -1022,9 +1037,12 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     if acceptsFcitxCommands {
       startClipboardMonitoring()
     }
-    let gapLine =
+    var gapLine =
       "event=view_did_appear_gap_ms t_ns=\(now) delay_ms=\(delayMilliseconds)"
       + " queue_replayed=\(queue.replayed) queue_dropped=\(queue.dropped)"
+    if queue.dropped > 0, let reason = inputQueue.lastDropReason {
+      gapLine += " queue_reason=\(reason.rawValue)"
+    }
     latencyLogger.notice("\(gapLine, privacy: .public)")
   }
 
@@ -1151,6 +1169,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       program, documentIdentifier, key, code, modifiers, surroundingText.text,
       surroundingText.cursor,
       surroundingText.anchor, shouldReset)
+    inputQueue.noteDispatchedEvent(
+      documentIdentifier: documentIdentifier, event: .keyPressed(key, code, modifiers))
   }
 
   public func forwardKey(_ key: String, _ code: String) {
@@ -1254,6 +1274,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       observeCurrentDocumentState()
       textDocumentProxy.deleteBackward()
       observeCurrentDocumentState()
+      recordOwnDocumentContext()
       updateTextIsEmpty()
     case "End":
       let textAfter = hostTextAfter() ?? ""
@@ -1364,6 +1385,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     textDocumentProxy.insertText(commit)
     hasMarkedText = false
     observeCurrentDocumentState()
+    recordOwnDocumentContext()
     updateTextIsEmpty()
   }
 
@@ -1385,8 +1407,12 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   private func currentVoiceDestination() -> VoiceDestination? {
     guard acceptsFcitxCommands, hasAppearedForCurrentAppearance else { return nil }
+    let documentIdentifier = currentDocumentIdentifier()
+    guard !documentIdentifier.isEmpty,
+      inputQueue.allowsVoiceAction(for: documentIdentifier)
+    else { return nil }
     return VoiceDestination(
-      documentIdentifier: currentDocumentIdentifier(),
+      documentIdentifier: documentIdentifier,
       appearanceGeneration: appearanceGeneration
     )
   }
@@ -1454,10 +1480,22 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     } else {
       observeCurrentDocumentState()
     }
+    recordOwnDocumentContext()
     updateTextIsEmpty()
   }
 
   public func carriageReturn() {
+    guard acceptsFcitxCommands, hasAppearedForCurrentAppearance else {
+      logQueuedInputDrop(QueuedInputDrop(count: 1, reason: .uncertainSensitiveKey))
+      return
+    }
+    let documentIdentifier = currentDocumentIdentifier()
+    guard !documentIdentifier.isEmpty,
+      inputQueue.allowsSensitiveAction(for: documentIdentifier)
+    else {
+      logQueuedInputDrop(QueuedInputDrop(count: 1, reason: .uncertainSensitiveKey))
+      return
+    }
     commitString("\r")
   }
 
@@ -1475,6 +1513,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       hasMarkedText = false
       observeCurrentDocumentState()
     }
+    recordOwnDocumentContext()
   }
 
   private func writeToClipboard(_ text: String) {
