@@ -4,9 +4,9 @@ from collections.abc import Iterable, Sequence
 # Accept both the pre-round-13 wording ("文件超出上限，本次保留 N 条…") and the
 # round-13 wording that counts capacity omissions separately ("…；超出上限没导入 K 条").
 GLOSS_IMPORT_RESULT_RE = re.compile(
-    r"^(?:文件超出上限，本次)?(?P<verb>导入|保留) (?P<imported>\d[\d,]*) 条，"
-    r"替换 (?P<replaced>\d[\d,]*) 条，"
-    r"跳过 (?P<skipped>\d[\d,]*) 行"
+    r"^(?:文件超出上限，本次)?(?P<verb>导入|保留) (?P<imported>\d[\d,]*) 条"
+    r"(?:，(?:其中)?替换 (?P<replaced>\d[\d,]*) 条)?"
+    r"(?:，跳过 (?P<skipped>\d[\d,]*) 行(?:（空行、注释或格式不对）)?)?"
     r"(?:[，；]超出上限没导入 (?P<over_limit>\d[\d,]*) [条行])?"
     r"(?:[，；](?P<tail>文件太长，后面没读完))?"
     r"。?$"
@@ -46,8 +46,8 @@ def parse_gloss_import_result(label: str | None) -> dict[str, int | bool] | None
     input_truncated = match.group("tail") is not None
     return {
         "imported": int(match.group("imported").replace(",", "")),
-        "replaced": int(match.group("replaced").replace(",", "")),
-        "skipped": int(match.group("skipped").replace(",", "")),
+        "replaced": int((match.group("replaced") or "0").replace(",", "")),
+        "skipped": int((match.group("skipped") or "0").replace(",", "")),
         "over_limit": over_limit,
         "limited": match.group("verb") == "保留" or over_limit > 0 or input_truncated,
         "input_truncated": input_truncated,

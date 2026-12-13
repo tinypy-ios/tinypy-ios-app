@@ -836,14 +836,12 @@ def format_import_message(
     over_limit: int = 0,
     input_truncated: bool = False,
 ) -> str:
-    skip_text = (
-        f"跳过 {grouped(skipped)} 行（空行、注释或格式不对）"
-        if skipped > 0
-        else "跳过 0 行"
-    )
-    parts = [
-        f"导入 {grouped(imported)} 条，其中替换 {grouped(replaced)} 条，{skip_text}"
-    ]
+    first = f"导入 {grouped(imported)} 条"
+    if replaced > 0:
+        first += f"，其中替换 {grouped(replaced)} 条"
+    if skipped > 0:
+        first += f"，跳过 {grouped(skipped)} 行（空行、注释或格式不对）"
+    parts = [first]
     if over_limit > 0:
         parts.append(f"超出上限没导入 {grouped(over_limit)} 条")
     if input_truncated:
@@ -924,7 +922,7 @@ def test_import_m5_full_table_and_shrinking_replacement_scenarios() -> None:
     assert res["imported"] == 1
     assert res["replaced"] == 1
     assert res["over_limit"] == 1
-    assert res["message"] == "导入 1 条，其中替换 1 条，跳过 0 行；超出上限没导入 1 条"
+    assert res["message"] == "导入 1 条，其中替换 1 条；超出上限没导入 1 条"
     assert "\n" not in res["message"]
     assert any(e.word == "词2" and e.gloss == "updated" for e in final_entries)
     assert not any(e.word == "新词" for e in final_entries)
@@ -1013,7 +1011,7 @@ check(
   "shrinking replacement did not free space for later entry: \(shrinkResult)"
 )
 check(
-  shrinkResult.message == "导入 2 条，其中替换 1 条，跳过 0 行；超出上限没导入 1 条",
+  shrinkResult.message == "导入 2 条，其中替换 1 条；超出上限没导入 1 条",
   "wrong shrinking message: \(shrinkResult.message)"
 )
 check(

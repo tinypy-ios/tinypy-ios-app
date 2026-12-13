@@ -44,8 +44,10 @@ struct UserGlossImportResult: Equatable, Sendable {
     let kept = Self.grouped(imported)
     let updated = Self.grouped(replaced)
     let bad = Self.grouped(skipped)
-    let skippedText = skipped > 0 ? "跳过 \(bad) 行（空行、注释或格式不对）" : "跳过 0 行"
-    var parts = ["导入 \(kept) 条，其中替换 \(updated) 条，\(skippedText)"]
+    var first = "导入 \(kept) 条"
+    if replaced > 0 { first += "，其中替换 \(updated) 条" }
+    if skipped > 0 { first += "，跳过 \(bad) 行（空行、注释或格式不对）" }
+    var parts = [first]
     if overLimit > 0 {
       parts.append("超出上限没导入 \(Self.grouped(overLimit)) 条")
     }

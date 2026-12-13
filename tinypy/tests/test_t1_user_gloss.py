@@ -30,8 +30,7 @@ def run_swift(tmp_path_factory):
             "import Foundation\n"
             "func check(_ ok: @autoclosure () -> Bool, _ message: String) {\n"
             "  guard ok() else { print(message); exit(1) }\n"
-            "}\n"
-            + body,
+            "}\n" + body,
             encoding="utf-8",
         )
         compile_result = subprocess.run(
@@ -50,7 +49,7 @@ def run_swift(tmp_path_factory):
 
 
 def test_swift_merge_and_tsv_bytes(run_swift):
-    run_swift(r'''
+    run_swift(r"""
 var current = UserGlossTable(Data((
   "# local note\n保留\t*\tkeep\n行\t*\told wildcard\n行\tHANG\tline\n"
   + "en\tHello\t旧释义\n"
@@ -66,7 +65,7 @@ let source = UserGlossTable(input, preservingOtherLines: false)
 let result = current.merge(source)
 check(result == UserGlossImportResult(imported: 6, replaced: 2, skipped: 5), "bad counts")
 check(!result.limited && result.overLimit == 0 && !result.inputTruncated, "unexpected limit flag")
-check(result.message == "导入 6 条，替换 2 条，跳过 5 行", "unexpected message: \(result.message)")
+check(result.message == "导入 6 条，其中替换 2 条，跳过 5 行（空行、注释或格式不对）", "unexpected message: \(result.message)")
 check(source.invalidUTF8, "invalid UTF-8 was not detected")
 let expected = "# local note\n保留\t*\tkeep\n行\thang\tline\n行\txing\tto go\n"
   + "重庆\tchong_qing\tChongqing\nen\tHello\t新释义\nen\thello\t你好\n"
@@ -75,11 +74,11 @@ check(current.data == Data(expected.utf8), "wrong order, fields or UTF-8/LF byte
 check(UserGlossTable(current.data).entries == current.entries, "round-trip changed entries")
 check(UserGlossTable(Data("\n\n".utf8)).skipped == 2, "wrong physical line count")
 check(UserGlossTable(Data("en\thi\t你好".utf8)).entries.count == 1, "lost final line")
-''')
+""")
 
 
 def test_swift_reading_normalisation(run_swift):
-    run_swift(r'''
+    run_swift(r"""
 let samples = [("", "*"), (" \t ", "*"), ("*", "*"), (" XING ", "xing"),
   ("CHONG\t  QING", "chong_qing"), ("chong_qing", "chong_qing"), ("LV SE", "lv_se")]
 for (input, wanted) in samples {
@@ -90,11 +89,11 @@ for (input, wanted) in samples {
 for input in ["hello", "zhong1", "chóng qìng", "重庆", "xing!", "_xing", "xing__hang", "x*"] {
   check(UserGlossTable.editorReading(input) == nil, "accepted invalid reading \(input)")
 }
-''')
+""")
 
 
 def test_swift_import_limits_apply_to_merged_table(run_swift):
-    run_swift(r'''
+    run_swift(r"""
 check(UserGlossTable.maxEntries == 20_000, "unexpected entry limit")
 check(UserGlossTable.maxBytes == 1024 * 1024, "unexpected byte limit")
 var existing = UserGlossTable(Data((0..<UserGlossTable.maxEntries).map {
@@ -110,7 +109,7 @@ check(
   "allowed more than the entry limit"
 )
 check(
-  overflow.message == "导入 0 条，替换 0 条，跳过 0 行；超出上限没导入 1 条",
+  overflow.message == "导入 0 条；超出上限没导入 1 条",
   "wrong overflow message: \(overflow.message)"
 )
 check(existing.entries.count == UserGlossTable.maxEntries, "lost existing glosses")
@@ -127,7 +126,7 @@ check(
   "wrong counts when replacing inside a full table"
 )
 check(
-  mixedExisting.message == "导入 2 条，替换 2 条，跳过 0 行；超出上限没导入 1 条",
+  mixedExisting.message == "导入 2 条，其中替换 2 条；超出上限没导入 1 条",
   "wrong mixed-full message: \(mixedExisting.message)"
 )
 
@@ -145,7 +144,7 @@ check(
   "wrong counts merging into near-full table"
 )
 check(
-  nearFullResult.message == "导入 3 条，替换 1 条，跳过 1 行；超出上限没导入 2 条",
+  nearFullResult.message == "导入 3 条，其中替换 1 条，跳过 1 行（空行、注释或格式不对）；超出上限没导入 2 条",
   "wrong near-full message: \(nearFullResult.message)"
 )
 
@@ -176,7 +175,7 @@ check(
   "lost the accepted prefix or over-limit count"
 )
 check(
-  receipt.message == "导入 20,000 条，替换 0 条，跳过 0 行；超出上限没导入 1 条",
+  receipt.message == "导入 20,000 条；超出上限没导入 1 条",
   "wrong 20,001-row message: \(receipt.message)"
 )
 check(imported.entries.first?.word == "词0" && imported.entries.last?.word == "词19999",
@@ -192,7 +191,7 @@ check(
   "wrong combined parse + merge over-limit count"
 )
 check(
-  mergedLarge.message == "导入 19,900 条，替换 0 条，跳过 0 行；超出上限没导入 101 条",
+  mergedLarge.message == "导入 19,900 条；超出上限没导入 101 条",
   "wrong combined over-limit message: \(mergedLarge.message)"
 )
 
@@ -212,7 +211,7 @@ check(
   "the byte limit did not keep the matching prefix and count both unimported rows"
 )
 check(
-  byteReceipt.message == "导入 1 条，替换 0 条，跳过 0 行；超出上限没导入 2 条",
+  byteReceipt.message == "导入 1 条；超出上限没导入 2 条",
   "wrong byte-limit message: \(byteReceipt.message)"
 )
 
@@ -266,11 +265,11 @@ check(
     && noNewlineHuge.inputTruncated && noNewlineHuge.limited,
   "huge single line without newline was not marked truncated"
 )
-''')
+""")
 
 
 def test_swift_read_failures_are_not_empty_tables(run_swift):
-    run_swift(r'''
+    run_swift(r"""
 let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
 let missing = folder.appendingPathComponent("no-directory/no-table.tsv")
 let empty = try UserGlossTable.readStored(at: missing)
@@ -289,11 +288,11 @@ do {
 } catch let error as CocoaError {
   check(error.code == .fileReadInapplicableStringEncoding, "wrong invalid UTF-8 error")
 }
-''')
+""")
 
 
 def test_swift_migrates_and_rebuilds_a_bounded_index(run_swift):
-    run_swift(r'''
+    run_swift(r"""
 let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
 let tsv = folder.appendingPathComponent(userGlossFile)
 let index = folder.appendingPathComponent(userGlossIndexFile)
@@ -329,18 +328,21 @@ check(trimmed.limited && trimmed.entries == importPrefix.entries, "migration los
 let backups = try FileManager.default.contentsOfDirectory(atPath: folder.path)
 check(backups.contains(where: { $0.hasPrefix(".user_english_gloss.untrimmed-") }),
   "an oversized original was not preserved")
-''')
+""")
 
 
 def test_swift_written_index_matches_lua_memory_lookup(run_swift, tmp_path):
     raw, _, zh, en = large_gloss_table()
     source = tmp_path / USER_FILE
     source.write_bytes(raw)
-    run_swift(r'''
+    run_swift(
+        r"""
 let source = URL(fileURLWithPath: CommandLine.arguments[1])
 let indexed = try UserGlossIndex.prepare(at: source)
 check(indexed, "index was not written")
 let table = try UserGlossTable.readStored(at: source)
 check(table.entries.count == 20_000 && !table.limited, "lost a supported gloss")
-''', str(source))
+""",
+        str(source),
+    )
     assert_indexed_parity(tmp_path, raw, zh, en)
