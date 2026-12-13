@@ -68,6 +68,23 @@ def load_identity(api, scratch):
     raise SigningError("DEV_P12_BASE64 is not an active Apple Development certificate for this team.")
 
 
+def enabled_devices(api, wanted):
+    """Register missing devices and keep the ENABLED ones; a newly registered iPhone can sit in PROCESSING."""
+    enabled, ids = {}, []
+    for number, (udid, name) in enumerate(wanted.items(), start=1):
+        items = [item for item in api.items("/v1/devices", {"filter[udid]": udid})
+                 if str(item["attributes"].get("udid", "")).upper() == udid]
+        device = items[0] if items else api.create("devices", {"udid": udid, "name": name, "platform": "IOS"})
+        status = device["attributes"].get("status")
+        print(f"Device {number} ({name}): {status}")
+        if status == "ENABLED":
+            enabled[udid] = name
+            ids.append(device["id"])
+    if len(enabled) != len(wanted):
+        raise SigningError("Not every ADHOC_DEVICES iPhone is ENABLED yet; rerun once Apple finishes processing.")
+    return enabled, ids
+
+
 def bundle_record(api):
     found = [item for item in api.items("/v1/bundleIds", {"filter[identifier]": RUNNER_ID})
              if item["attributes"].get("identifier") == RUNNER_ID]
@@ -180,11 +197,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="tinypy-wda-", dir=os.environ.get("RUNNER_TEMP")) as temp:
         scratch = Path(temp)
         api = AppleAPI(scratch, openssl)
+        udids, device_ids = enabled_devices(api, udids)  # before any certificate is issued
         if os.environ.get("DEV_P12_BASE64", "").strip():
             cert_id, cert_der, pem = load_identity(api, scratch)
         else:
             cert_id, cert_der, pem = issue_identity(api, scratch, args.output)
-        device_ids = api.devices(udids)
         profile_path, profile = provision(api, scratch, team, udids, device_ids, cert_id, cert_der)
         payload, app = unpack_runner(args.runner_zip, scratch)
         sign_runner(api, scratch, app, profile_path, profile, team, cert_der, pem)

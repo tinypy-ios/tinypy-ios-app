@@ -45,3 +45,9 @@ def test_workflow_runs_only_on_tinypy_and_keeps_the_identity_backup_one_day():
     assert "v16.15.3/WebDriverAgentRunner-Runner.zip" in text
     backup = text.split("name: TinyPY-dev-certificate-backup", 1)[1]
     assert "retention-days: 1" in backup and "if-no-files-found: ignore" in backup
+
+
+def test_identity_backup_uploads_even_when_signing_fails():
+    text = WORKFLOW.read_text(encoding="utf-8").replace("\r\n", "\n")
+    backup = text.split("name: Upload the encrypted development identity", 1)[1].split("uses:", 1)[0]
+    assert "if: always()" in backup

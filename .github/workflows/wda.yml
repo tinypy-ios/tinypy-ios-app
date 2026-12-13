@@ -52,6 +52,7 @@ jobs:
           retention-days: 3
 
       - name: Upload the encrypted development identity (first run only)
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: TinyPY-dev-certificate-backup
