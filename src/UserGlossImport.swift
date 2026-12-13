@@ -44,7 +44,8 @@ struct UserGlossImportResult: Equatable, Sendable {
     let kept = Self.grouped(imported)
     let updated = Self.grouped(replaced)
     let bad = Self.grouped(skipped)
-    var parts = ["导入 \(kept) 条，替换 \(updated) 条，跳过 \(bad) 行"]
+    let skippedText = skipped > 0 ? "跳过 \(bad) 行（空行、注释或格式不对）" : "跳过 0 行"
+    var parts = ["导入 \(kept) 条，其中替换 \(updated) 条，\(skippedText)"]
     if overLimit > 0 {
       parts.append("超出上限没导入 \(Self.grouped(overLimit)) 条")
     }
@@ -181,27 +182,28 @@ struct UserGlossTable: Sendable {
   }
 
   mutating func merge(_ source: Self) -> UserGlossImportResult {
-    let existing = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0.line.utf8.count + 1) })
+    var existing = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0.line.utf8.count + 1) })
     var byteCount = existing.values.reduce(0, +) + otherLines.reduce(0) { $0 + $1.utf8.count + 1 }
     var count = entries.count
     var accepted: [UserGlossEntry] = []
     var replaced = 0
     var importLimited = source.limited
-    var mergeOverLimit = 0
     for entry in source.entries {
       let previous = existing[entry.id]
-      let nextBytes = byteCount + entry.line.utf8.count + 1 - (previous ?? 0)
+      let lineBytes = entry.line.utf8.count + 1
+      let nextBytes = byteCount + lineBytes - (previous ?? 0)
       let nextCount = count + (previous == nil ? 1 : 0)
       guard nextBytes <= Self.maxBytes, nextCount <= Self.maxEntries else {
         importLimited = true
-        mergeOverLimit = source.entries.count - accepted.count
-        break
+        continue
       }
       accepted.append(entry)
       if previous != nil { replaced += 1 }
+      existing[entry.id] = lineBytes
       byteCount = nextBytes
       count = nextCount
     }
+    let mergeOverLimit = source.entries.count - accepted.count
     let ids = Set(accepted.map(\.id))
     entries.removeAll { ids.contains($0.id) }
     // Keep the last occurrence order for Lua's lowercase English aliases.
