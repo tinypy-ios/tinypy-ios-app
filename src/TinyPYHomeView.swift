@@ -328,6 +328,11 @@ private struct TinyPYHeaderBottom: PreferenceKey {
   }
 }
 
+private struct FullAccessPoll: Equatable {
+  let inForeground: Bool
+  let fullAccess: Bool?
+}
+
 struct TinyPYHomeView: View {
   @Environment(\.colorScheme) private var colorScheme
   @StateObject private var model = TinyPYHomeModel()
@@ -336,6 +341,10 @@ struct TinyPYHomeView: View {
   @State private var showingAccessCheck = false
   @State private var restoreAllSnapshot: [DeletedPhrase] = []
   @State private var showingRestoreAll = false
+  // The polling loops below stop while the app is in the background: a backgrounded app that
+  // keeps changing its views asks the system for scene updates, and on a busy device those can
+  // run past the 10-second watchdog. Returning to the foreground refreshes everything anyway.
+  @State private var inForeground = UIApplication.shared.applicationState != .background
 
   var body: some View {
     let glossDisplay = TinyPYHomeSwitchState.gloss(
@@ -425,8 +434,8 @@ struct TinyPYHomeView: View {
       }
     }
     .onAppear { model.refresh() }
-    .task(id: model.fullAccess) {
-      guard appGroupAvailable else { return }
+    .task(id: FullAccessPoll(inForeground: inForeground, fullAccess: model.fullAccess)) {
+      guard appGroupAvailable, inForeground else { return }
       while model.fullAccess == nil && !Task.isCancelled {
         model.refreshFullAccess()
         try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -435,6 +444,7 @@ struct TinyPYHomeView: View {
     .onReceive(
       NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
     ) { _ in
+      inForeground = true
       model.invalidateFullAccess()
       model.refresh()
       showingRestoreAll = false
@@ -444,7 +454,13 @@ struct TinyPYHomeView: View {
     ) { _ in
       model.refresh()
     }
-    .task {
+    .onReceive(
+      NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+    ) { _ in
+      inForeground = false
+    }
+    .task(id: inForeground) {
+      guard inForeground else { return }
       while !Task.isCancelled {
         model.refreshDeletedPhrases()
         try? await Task.sleep(nanoseconds: 750_000_000)
