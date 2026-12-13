@@ -2,13 +2,18 @@
 
 A simulator process that crashes leaves an .ips report in the Mac's
 ~/Library/Logs/DiagnosticReports. The scenarios end the keyboard on purpose with
-SIGKILL or _exit, which leave none, so any report here is a real crash.
+SIGKILL or _exit, which leave none, so any report here is a real crash, with one
+exception: the shared GitHub Mac can starve the simulator, and FrontBoard then kills
+the background main app for a slow scene update (0x8BADF00D) although the app itself
+used almost no CPU. Those reports are kept and listed as host-starved, but they do not
+fail the check. Any keyboard report, or a main-app kill that used real CPU, still does.
 
     crash_reports.py collect <artifacts>   copy the reports, write crashes.json
     crash_reports.py check <artifacts>     exit 1 if crashes.json lists a report
 """
 
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -18,6 +23,10 @@ BUNDLE_PREFIX = "app.tinypy.ios"
 PROCESS_NAMES = ("Rime", "Fcitx5")
 SUFFIXES = (".ips", ".crash")
 SUMMARY = "crashes.json"
+MAIN_APP = "app.tinypy.ios"
+WATCHDOG_CODE = 0x8BADF00D
+STARVED_APP_CPU = 10  # percent of the wall clock the app itself got
+STARVED_HOST_CPU = 90  # percent the whole simulator host was busy
 
 
 def header(path: Path) -> dict:
@@ -43,6 +52,34 @@ def is_tinypy(path: Path) -> bool:
     )
 
 
+def body(path: Path) -> dict:
+    """The rest of an .ips report is one JSON object with the termination details."""
+    try:
+        with path.open(encoding="utf-8", errors="replace") as source:
+            source.readline()
+            values = json.loads(source.read())
+    except (OSError, ValueError):
+        return {}
+    return values if isinstance(values, dict) else {}
+
+
+def host_starved(path: Path) -> bool:
+    """A background watchdog kill of the main app while the host, not the app, was busy."""
+    if str(header(path).get("bundleID") or "") != MAIN_APP:
+        return False
+    termination = body(path).get("termination") or {}
+    if termination.get("namespace") != "FRONTBOARD" or termination.get("code") != WATCHDOG_CODE:
+        return False
+    reasons = " ".join(str(reason) for reason in termination.get("reasons") or [])
+    if "ProcessVisibility: Background" not in reasons:
+        return False
+    total = re.search(r"Elapsed total CPU time[^,]*,[^%]*?(\d+)% CPU", reasons)
+    app = re.search(r"Elapsed application CPU time[^,]*,\s*(\d+)% CPU", reasons)
+    if not total or not app:
+        return False
+    return int(app.group(1)) <= STARVED_APP_CPU and int(total.group(1)) >= STARVED_HOST_CPU
+
+
 def collect(reports: Path, artifacts: Path) -> list[dict]:
     found = sorted(path for path in reports.rglob("*") if is_tinypy(path))
     target = artifacts / "crashes"
@@ -58,6 +95,7 @@ def collect(reports: Path, artifacts: Path) -> list[dict]:
                 "bundle": values.get("bundleID"),
                 "time": values.get("timestamp"),
                 "bug_type": values.get("bug_type"),
+                "host_starved": host_starved(path),
             }
         )
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -82,10 +120,12 @@ def main(arguments: list[str]) -> int:
         print(f"TinyPY crash reports: {len(entries)}")
         return 0
     entries = listed(artifacts)
+    failing = [entry for entry in entries if not entry.get("host_starved")]
     for entry in entries:
-        print(f"CRASH {entry['process']} {entry['bundle']} {entry['file']}")
-    print(f"TinyPY crash reports: {len(entries)}")
-    return 1 if entries else 0
+        label = "HOST-STARVED" if entry.get("host_starved") else "CRASH"
+        print(f"{label} {entry['process']} {entry['bundle']} {entry['file']}")
+    print(f"TinyPY crash reports: {len(entries)} ({len(entries) - len(failing)} host-starved)")
+    return 1 if failing else 0
 
 
 if __name__ == "__main__":
