@@ -85,6 +85,17 @@ def enabled_devices(api, wanted):
     return enabled, ids
 
 
+def revoke_orphan(api, expiration):
+    """Revoke the one development certificate with this exact expiry (one whose key was lost), nothing else."""
+    entries = list(api.items("/v1/certificates", {"filter[certificateType]": CERT_TYPE}))
+    print(f"{len(entries)} Apple Development certificates on the team.")
+    matches = [entry for entry in entries if entry["attributes"].get("expirationDate", "").startswith(expiration)]
+    if len(matches) != 1:
+        raise SigningError(f"Expected exactly one development certificate expiring {expiration}; found {len(matches)}.")
+    api.request("DELETE", f"/v1/certificates/{matches[0]['id']}")
+    print(f"Revoked the orphaned development certificate expiring {expiration}.")
+
+
 def bundle_record(api):
     found = [item for item in api.items("/v1/bundleIds", {"filter[identifier]": RUNNER_ID})
              if item["attributes"].get("identifier") == RUNNER_ID]
@@ -188,6 +199,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runner-zip", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--revoke-expiration", default="", help="revoke the orphaned certificate with this expiry")
     args = parser.parse_args()
     os.umask(0o077)
     openssl = os.environ.get("OPENSSL_BIN") or shutil.which("openssl")
@@ -198,6 +210,8 @@ def main():
         scratch = Path(temp)
         api = AppleAPI(scratch, openssl)
         udids, device_ids = enabled_devices(api, udids)  # before any certificate is issued
+        if args.revoke_expiration.strip():
+            revoke_orphan(api, args.revoke_expiration.strip())
         if os.environ.get("DEV_P12_BASE64", "").strip():
             cert_id, cert_der, pem = load_identity(api, scratch)
         else:

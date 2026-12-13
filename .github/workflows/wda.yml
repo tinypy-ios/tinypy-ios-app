@@ -4,6 +4,11 @@ name: TinyPY WDA
 # typing robot can drive TinyPY over USB. The first run also issues the Apple Development identity.
 on:
   workflow_dispatch:
+    inputs:
+      revoke_expiration:
+        description: Revoke the one orphaned Apple Development certificate with this exact expiry (key lost)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -39,10 +44,11 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           DEV_P12_BASE64: ${{ secrets.DEV_P12_BASE64 }}
           DEV_P12_PASSWORD: ${{ secrets.DEV_P12_PASSWORD }}
+          REVOKE_EXPIRATION: ${{ inputs.revoke_expiration }}
         run: |
           export OPENSSL_BIN="$(brew --prefix openssl@3)/bin/openssl"
           python3 -B tinypy/signing/wda.py --runner-zip "$RUNNER_TEMP/WebDriverAgentRunner-Runner.zip" \
-            --output "$RUNNER_TEMP/tinypy-wda"
+            --output "$RUNNER_TEMP/tinypy-wda" --revoke-expiration "$REVOKE_EXPIRATION"
 
       - uses: actions/upload-artifact@v7
         with:
