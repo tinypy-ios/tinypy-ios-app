@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 from tinypy.screen_checks import (
+    APP_ICON_PNG,
     check_settings_row_crop,
     settings_row_problems,
     settings_row_safe_band,
@@ -88,7 +89,14 @@ def settings_xml(
     )
 
 
-def write_fixture(folder: Path, xml: ElementTree.Element, *, scale: int = 3) -> None:
+def write_fixture(
+    folder: Path,
+    xml: ElementTree.Element,
+    *,
+    scale: int = 3,
+    icon_image: Image.Image | None = None,
+    include_icon: bool = True,
+) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "settings-light.xml").write_text(
         ElementTree.tostring(xml, encoding="unicode"), encoding="utf-8"
@@ -96,9 +104,24 @@ def write_fixture(folder: Path, xml: ElementTree.Element, *, scale: int = 3) -> 
     window = xml.find(".//XCUIElementTypeWindow")
     assert window is not None
     w, h = int(window.attrib["width"]), int(window.attrib["height"])
-    Image.new("RGB", (w * scale, h * scale), (255, 255, 255)).save(
-        folder / "settings-light.png"
-    )
+    screenshot = Image.new("RGB", (w * scale, h * scale), (255, 255, 255))
+    row = xml.find('.//XCUIElementTypeButton[@name="app.tinypy.ios"]')
+    if include_icon and row is not None:
+        size = 28 * scale
+        if icon_image is None:
+            with Image.open(APP_ICON_PNG) as ref:
+                tile = ref.convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
+        else:
+            tile = icon_image.convert("RGB").resize(
+                (size, size), Image.Resampling.LANCZOS
+            )
+        row_x = int(row.attrib["x"])
+        row_y = int(row.attrib["y"])
+        row_h = int(row.attrib["height"])
+        icon_x = (row_x + 14) * scale
+        icon_y = row_y * scale + (row_h * scale - size) // 2
+        screenshot.paste(tile, (icon_x, icon_y))
+    screenshot.save(folder / "settings-light.png")
 
 
 def test_rejects_round12_standard_search_apps_overlap(tmp_path: Path) -> None:
@@ -140,8 +163,32 @@ def test_accepts_scrolled_clear_row_and_writes_metadata(tmp_path: Path) -> None:
     )
     assert saved["row_pt"] == [16, 480, 370, 53]
     assert saved["name_pt"] == [30, 492, 95, 29]
+    assert saved["icon"]["passed"] is True
+    assert saved["icon"]["mean_color_distance"] <= 50.0
     with Image.open(tmp_path / "settings-light-row.png") as crop:
         assert crop.size == (370 * 3, 53 * 3)
+
+
+def test_rejects_empty_and_wrong_settings_icon(tmp_path: Path) -> None:
+    xml = settings_xml(row_y=480, name_visible=True, search_y=808)
+
+    empty_dir = tmp_path / "empty"
+    write_fixture(empty_dir, xml, include_icon=False)
+    with pytest.raises(AssertionError, match="Settings icon"):
+        check_settings_row_crop(
+            empty_dir, route="apps-list", search_attempts=1, scrolled_clear=0
+        )
+
+    wrong_dir = tmp_path / "wrong"
+    write_fixture(
+        wrong_dir,
+        xml,
+        icon_image=Image.new("RGB", (84, 84), (210, 40, 40)),
+    )
+    with pytest.raises(AssertionError, match="Settings icon"):
+        check_settings_row_crop(
+            wrong_dir, route="apps-list", search_attempts=1, scrolled_clear=0
+        )
 
 
 def test_rejects_nav_bar_keyboard_and_misplaced_name() -> None:

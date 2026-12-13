@@ -136,9 +136,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: tinypy-e2e-${{ matrix.attempt }}
+          name: tinypy-e2e-${{ matrix.attempt }}-attempt-${{ github.run_attempt }}
           path: artifacts/tinypy/
-          overwrite: true
 
       - name: Preserve JUnit XML for this workflow attempt
         if: always()
@@ -247,9 +246,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: tinypy-lifecycle
+          name: tinypy-lifecycle-attempt-${{ github.run_attempt }}
           path: artifacts/tinypy/
-          overwrite: true
 
       - name: Preserve JUnit XML for this workflow attempt
         if: always()
@@ -368,9 +366,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: tinypy-migration-${{ matrix.part }}
+          name: tinypy-migration-${{ matrix.part }}-attempt-${{ github.run_attempt }}
           path: artifacts/tinypy/
-          overwrite: true
 
       - name: Preserve JUnit XML for this workflow attempt
         if: always()
@@ -487,9 +484,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: tinypy-screens-${{ matrix.role }}
+          name: tinypy-screens-${{ matrix.role }}-attempt-${{ github.run_attempt }}
           path: artifacts/tinypy/
-          overwrite: true
 
       - name: Preserve JUnit XML for this workflow attempt
         if: always()
@@ -529,6 +525,5 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: tinypy-screen-overview
+          name: tinypy-screen-overview-attempt-${{ github.run_attempt }}
           path: artifacts/overview/
-          overwrite: true

@@ -1,11 +1,12 @@
 import json
+import math
 from collections import Counter
 from pathlib import Path
 from xml.etree import ElementTree
 
 from PIL import Image
 
-from tinypy.screen_geometry import (
+from .screen_geometry import (
     Frame,
     extension_offset,
     frame,
@@ -24,6 +25,14 @@ SETTINGS_CLEARANCE_PT = 8
 SETTINGS_ROW_MIN_WIDTH_PT = 100
 SETTINGS_ROW_MIN_HEIGHT_PT = 24
 SETTINGS_SIDEBAR_ID = "com.apple.settings.sidebar.collectionView"
+APP_ICON_PNG = (
+    Path(__file__).resolve().parents[2] / "tinypy" / "branding" / "tinypy-icon-1024.png"
+)
+SETTINGS_ICON_SIZE_PX = 16
+SETTINGS_ICON_MAX_COLOR_DISTANCE = 50.0
+SETTINGS_ICON_MIN_BLUE_SHARE = 0.25
+SETTINGS_ICON_MIN_WHITE_SHARE = 0.30
+SETTINGS_ICON_MIN_BLUE_AND_WHITE_SHARE = 0.75
 
 
 def edges(bounds: Frame) -> tuple[int, int, int, int]:
@@ -538,6 +547,129 @@ def settings_row_problems(
     return details, problems
 
 
+def _rgb_pixels_16(image: Image.Image) -> list[tuple[int, int, int]]:
+    small = image.convert("RGB").resize(
+        (SETTINGS_ICON_SIZE_PX, SETTINGS_ICON_SIZE_PX),
+        Image.Resampling.LANCZOS,
+    )
+    raw = small.tobytes()
+    return [(raw[i], raw[i + 1], raw[i + 2]) for i in range(0, len(raw), 3)]
+
+
+def _icon_metrics(
+    tile: Image.Image, reference_pixels: list[tuple[int, int, int]]
+) -> dict:
+    pixels = _rgb_pixels_16(tile)
+    mean_distance = sum(
+        math.dist(actual, expected)
+        for actual, expected in zip(pixels, reference_pixels, strict=True)
+    ) / len(pixels)
+    blue_share = sum(
+        1 for r, g, b in pixels if b >= 110 and b - r >= 60 and b - g >= 30
+    ) / len(pixels)
+    white_share = sum(
+        1
+        for r, g, b in pixels
+        if min(r, g, b) >= 185 and max(r, g, b) - min(r, g, b) <= 45
+    ) / len(pixels)
+    return {
+        "mean_color_distance": round(mean_distance, 2),
+        "blue_share": round(blue_share, 3),
+        "white_share": round(white_share, 3),
+        "blue_and_white_share": round(blue_share + white_share, 3),
+    }
+
+
+def settings_icon_problems(
+    row_png: Path,
+    row_pt: Frame,
+    name_pt: Frame | None = None,
+    *,
+    reference_icon: Path = APP_ICON_PNG,
+) -> tuple[dict, list[str]]:
+    """Compare the icon tile in a Settings row crop against the app icon PNG."""
+    problems: list[str] = []
+    if not reference_icon.is_file():
+        problems.append(f"Missing reference app icon {reference_icon}")
+        return {"reference": str(reference_icon), "passed": False}, problems
+    if not row_png.is_file():
+        problems.append(f"Missing Settings row crop {row_png}")
+        return {"reference": reference_icon.name, "passed": False}, problems
+
+    with Image.open(reference_icon) as ref_image:
+        reference_pixels = _rgb_pixels_16(ref_image)
+
+    with Image.open(row_png) as row_image:
+        rgb = row_image.convert("RGB")
+        width, height = rgb.size
+        scale = width / row_pt[2]
+        if name_pt is not None and 0 <= name_pt[0] - row_pt[0] <= 24:
+            base_x = (name_pt[0] - row_pt[0]) * scale
+            base_size_pt = min(name_pt[3], row_pt[3])
+            search_pt = 2
+        else:
+            base_x = 16 * scale
+            base_size_pt = min(29, row_pt[3])
+            search_pt = 3
+
+        sizes = sorted(
+            {
+                max(16, min(height, width, round(size_pt * scale)))
+                for size_pt in (28, 29, round(base_size_pt))
+            }
+        )
+        step = max(1, round(scale))
+        best_box: tuple[int, int, int, int] | None = None
+        best_metrics: dict | None = None
+        for size in sizes:
+            center_x = round(base_x)
+            center_y = round((height - size) / 2)
+            for dx in range(-search_pt * step, (search_pt + 1) * step, step):
+                for dy in range(-search_pt * step, (search_pt + 1) * step, step):
+                    x0 = max(0, min(width - size, center_x + dx))
+                    y0 = max(0, min(height - size, center_y + dy))
+                    box = (x0, y0, x0 + size, y0 + size)
+                    metrics = _icon_metrics(rgb.crop(box), reference_pixels)
+                    if (
+                        best_metrics is None
+                        or metrics["mean_color_distance"]
+                        < best_metrics["mean_color_distance"]
+                    ):
+                        best_box = box
+                        best_metrics = metrics
+
+    assert best_box is not None and best_metrics is not None
+    if best_metrics["mean_color_distance"] > SETTINGS_ICON_MAX_COLOR_DISTANCE:
+        problems.append(
+            f"Settings icon color distance {best_metrics['mean_color_distance']:.2f} "
+            f"exceeds {SETTINGS_ICON_MAX_COLOR_DISTANCE:.1f}"
+        )
+    if best_metrics["blue_share"] < SETTINGS_ICON_MIN_BLUE_SHARE:
+        problems.append(
+            f"Settings icon blue share {best_metrics['blue_share']:.3f} "
+            f"is below {SETTINGS_ICON_MIN_BLUE_SHARE:.2f}"
+        )
+    if best_metrics["white_share"] < SETTINGS_ICON_MIN_WHITE_SHARE:
+        problems.append(
+            f"Settings icon white share {best_metrics['white_share']:.3f} "
+            f"is below {SETTINGS_ICON_MIN_WHITE_SHARE:.2f}"
+        )
+    if best_metrics["blue_and_white_share"] < SETTINGS_ICON_MIN_BLUE_AND_WHITE_SHARE:
+        problems.append(
+            "Settings icon blue-and-white share "
+            f"{best_metrics['blue_and_white_share']:.3f} "
+            f"is below {SETTINGS_ICON_MIN_BLUE_AND_WHITE_SHARE:.2f}"
+        )
+
+    details = {
+        "reference": reference_icon.name,
+        "box_px": list(best_box),
+        **best_metrics,
+        "passed": not problems,
+    }
+    return details, problems
+
+
 def check_settings_row_crop(
     folder: Path,
     *,
@@ -545,8 +677,9 @@ def check_settings_row_crop(
     search_attempts: int,
     scrolled_clear: int,
     frame_visibility: bool = False,
+    reference_icon: Path = APP_ICON_PNG,
 ) -> dict:
-    """Verify Settings XML has an unobstructed TinyPY row, then save crop and metadata."""
+    """Verify Settings XML has an unobstructed TinyPY row and matching app icon."""
     source = ElementTree.parse(folder / "settings-light.xml").getroot()
     details, problems = settings_row_problems(source, frame_visibility=frame_visibility)
     row_png = folder / "settings-light-row.png"
@@ -559,6 +692,9 @@ def check_settings_row_crop(
     assert row_pt is not None and viewport is not None
     crop_points(folder / "settings-light.png", row_png, row_pt, viewport)
     assert row_png.is_file(), f"Missing {row_png}"
+    icon_details, icon_problems = settings_icon_problems(
+        row_png, row_pt, details["name_pt"], reference_icon=reference_icon
+    )
     metadata = {
         "route": route,
         "search_attempts": search_attempts,
@@ -570,9 +706,12 @@ def check_settings_row_crop(
         "search_control_frames_pt": details["search_control_frames_pt"],
         "viewport_pt": viewport,
         "screenshot": "settings-light-row.png",
+        "icon": icon_details,
     }
     (folder / "settings-light-row.json").write_text(
         json.dumps(metadata, indent=2) + "\n",
         encoding="utf-8",
     )
+    if icon_problems:
+        raise AssertionError("; ".join(icon_problems))
     return metadata

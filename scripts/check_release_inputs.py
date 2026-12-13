@@ -177,30 +177,66 @@ def latest_jobs(repo, run_id):
     return jobs
 
 
+def attempt_number(artifact_name, base_name):
+    prefix = f"{base_name}-attempt-"
+    if not artifact_name.startswith(prefix):
+        return None
+    suffix = artifact_name.removeprefix(prefix)
+    return int(suffix) if RUN_ID.fullmatch(suffix) else None
+
+
 def attempt_artifact(artifacts, name, job):
     started = datetime.fromisoformat(job["started_at"])
     completed = datetime.fromisoformat(job["completed_at"])
-    matches = [
-        item
+    scoped = [
+        (number, item)
         for item in artifacts
-        if item["name"] == name
-        and started <= datetime.fromisoformat(item["created_at"]) <= completed
+        if (number := attempt_number(item["name"], name)) is not None
     ]
+    if scoped:
+        newest = max(number for number, _ in scoped)
+        target_name = f"{name}-attempt-{newest}"
+        matches = [
+            item
+            for number, item in scoped
+            if number == newest
+            and started <= datetime.fromisoformat(item["created_at"]) <= completed
+        ]
+    else:
+        target_name = name
+        matches = [
+            item
+            for item in artifacts
+            if item["name"] == name
+            and started <= datetime.fromisoformat(item["created_at"]) <= completed
+        ]
     if len(matches) != 1:
         raise InputError(
-            f"expected one {name!r} artifact during {job['name']} attempt {job['run_attempt']}, "
+            f"expected one {target_name!r} artifact during {job['name']} attempt {job['run_attempt']}, "
             f"found {len(matches)}"
         )
     if matches[0]["expired"]:
-        raise InputError(f"{name!r} artifact for attempt {job['run_attempt']} has expired")
+        raise InputError(f"{target_name!r} artifact for attempt {job['run_attempt']} has expired")
     return matches[0]
 
 
+def run_artifacts(repo, run_id):
+    artifacts = []
+    page = 1
+    while True:
+        listing = api(repo, f"actions/runs/{run_id}/artifacts?per_page=100&page={page}")
+        batch = listing["artifacts"]
+        artifacts.extend(batch)
+        if len(artifacts) >= listing["total_count"] or not batch:
+            break
+        page += 1
+    if len(artifacts) != listing["total_count"]:
+        raise InputError(f"run {run_id}: incomplete artifact listing")
+    return artifacts
+
+
 def download(repo, run_id, name, root, job):
-    listing = api(repo, f"actions/runs/{run_id}/artifacts?per_page=100&name={name}")
-    if len(listing["artifacts"]) != listing["total_count"]:
-        raise InputError(f"run {run_id}: incomplete {name!r} artifact listing")
-    artifact = attempt_artifact(listing["artifacts"], name, job)
+    artifact = attempt_artifact(run_artifacts(repo, run_id), name, job)
     root.mkdir()
     archive = root.with_suffix(".zip")
     endpoint = f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"
