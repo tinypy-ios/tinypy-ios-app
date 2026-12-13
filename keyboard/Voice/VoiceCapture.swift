@@ -21,6 +21,10 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   private var loaded = false
   private var pendingStart = false
   private var routeA = false
+  private var captureRunning = false
+  private var captureCancelled = false
+  private var captureGeneration: UInt64 = 0
+  private var activeCaptureGeneration: UInt64?
   private var pcm = Data()
   private var startedAt: Date?
   private var stopping = false
@@ -68,7 +72,15 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   }
 
   func releaseWebView() {
-    guard let webView else { return }
+    captureCancelled = true
+    captureGeneration &+= 1
+    activeCaptureGeneration = nil
+    captureRunning = false
+    guard let webView else {
+      loaded = false
+      pendingStart = false
+      return
+    }
     webView.evaluateJavaScript("cancelCapture()")
     webView.stopLoading()
     webView.configuration.userContentController.removeScriptMessageHandler(forName: "voice")
@@ -110,12 +122,12 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
       pendingFallbackRequest = stored
       let state = TinyPYVoice.state()
       if state.requestID == nil || state.requestID == stored.requestID {
-        if state.status == "fallback" || state.status == "recording"
+        if state.status == "fallback" || state.status == "preparing" || state.status == "recording"
           || state.status == "recognizing"
         {
           status = state.status
           message = state.message
-          level = state.level
+          level = state.status == "recording" ? state.level : 0
         }
       }
     }
@@ -136,11 +148,19 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   }
 
   private func cancelDirectRequest() {
+    let cancelledGeneration = activeCaptureGeneration
     let hadDirect =
-      activeDirectRequest != nil || recognitionTask != nil || pendingStart || routeA || stopping
+      activeDirectRequest != nil || recognitionTask != nil || pendingStart || routeA
+      || captureRunning || stopping || cancelledGeneration != nil
+    captureCancelled = true
+    captureGeneration &+= 1
+    activeCaptureGeneration = nil
+    captureRunning = false
     recognitionTask?.cancel()
     recognitionTask = nil
-    if routeA || stopping {
+    if let cancelledGeneration {
+      webView?.evaluateJavaScript("cancelCapture(\(cancelledGeneration))")
+    } else if routeA || stopping {
       webView?.evaluateJavaScript("cancelCapture()")
     }
     activeDirectRequest = nil
@@ -176,20 +196,24 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
       appearanceGeneration: destination?.appearanceGeneration ?? 0,
       isFallback: false
     )
+    captureGeneration &+= 1
+    let generation = captureGeneration
+    activeCaptureGeneration = generation
+    captureCancelled = false
+    captureRunning = false
     activeDirectRequest = stamp
     guard loaded else {
       // First hold in this keyboard session: build the page, start when it reports ready.
       pendingStart = true
-      let holdStartedAt = Date()
-      startedAt = holdStartedAt
-      status = "recording"
+      startedAt = nil
+      status = "preparing"
       message = "正在准备…"
       level = 0
       loadWebView()
       Task { @MainActor [weak self] in
         try? await Task.sleep(nanoseconds: 3_000_000_000)
-        guard let self, self.startedAt == holdStartedAt, self.pendingStart,
-          self.activeDirectRequest?.requestID == stamp.requestID
+        guard let self, self.pendingStart, self.activeCaptureGeneration == generation,
+          !self.captureCancelled, self.activeDirectRequest?.requestID == stamp.requestID
         else { return }
         self.pendingStart = false
         self.useFallback()
@@ -200,23 +224,25 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   }
 
   private func beginCapture() {
-    guard let stamp = activeDirectRequest else { return }
+    guard vm.voiceKeyShown, let stamp = activeDirectRequest,
+      let generation = activeCaptureGeneration, !captureCancelled
+    else { return }
     guard let webView else {
       useFallback()
       return
     }
     pcm.removeAll(keepingCapacity: true)
     routeA = true
+    captureRunning = false
     stopping = false
-    let holdStartedAt = Date()
-    startedAt = holdStartedAt
-    status = "recording"
-    message = "正在听… 松开发送"
+    startedAt = nil
+    status = "preparing"
+    message = "正在准备…"
     level = 0
-    webView.evaluateJavaScript("startCapture(); true") { [weak self] _, error in
+    webView.evaluateJavaScript("startCapture(\(generation)); true") { [weak self] _, error in
       guard let self, error != nil else { return }
       Task { @MainActor in
-        guard self.startedAt == holdStartedAt,
+        guard self.activeCaptureGeneration == generation, !self.captureCancelled,
           self.activeDirectRequest?.requestID == stamp.requestID
         else { return }
         self.useFallback()
@@ -224,8 +250,10 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     }
     Task { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: 2_000_000_000)
-      guard let self, self.startedAt == holdStartedAt, self.routeA, self.pcm.isEmpty,
-        self.status == "recording", self.activeDirectRequest?.requestID == stamp.requestID
+      guard let self, self.routeA, self.pcm.isEmpty,
+        self.status == "preparing" || self.status == "recording",
+        self.activeCaptureGeneration == generation, !self.captureCancelled,
+        self.activeDirectRequest?.requestID == stamp.requestID
       else { return }
       self.useFallback()
     }
@@ -245,8 +273,8 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   }
 
   func finish() {
-    guard status == "recording" else { return }
-    if pendingStart {
+    guard status == "preparing" || status == "recording" else { return }
+    if pendingStart || (routeA && !captureRunning) {
       cancelDirectRequest()
       showError("等出现“正在听”再说话")
       return
@@ -256,15 +284,35 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
       return
     }
     if routeA {
+      guard let generation = activeCaptureGeneration, let webView else {
+        cancelDirectRequest()
+        showError("没有录到声音")
+        return
+      }
+      captureRunning = false
       stopping = true
       status = "recognizing"
       message = "识别中…"
-      webView?.evaluateJavaScript("stopCapture()")
+      webView.evaluateJavaScript("stopCapture(\(generation))") { [weak self] _, error in
+        guard let self, error != nil else { return }
+        Task { @MainActor in
+          guard self.activeCaptureGeneration == generation, self.stopping else { return }
+          self.cancelDirectRequest()
+          self.showError("没有录到声音")
+        }
+      }
     } else if let pending = pendingFallbackRequest {
       openURL("fcitx://voice/stop?request=\(pending.requestID)")
     } else {
       openURL("fcitx://voice/stop")
     }
+  }
+
+  private func eventGeneration(from body: [String: Any]) -> UInt64? {
+    guard let number = body["generation"] as? NSNumber else { return nil }
+    let raw = number.int64Value
+    guard raw > 0, Double(raw) == number.doubleValue else { return nil }
+    return UInt64(raw)
   }
 
   public func userContentController(
@@ -277,38 +325,67 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     switch event {
     case "ready":
       loaded = true
-      if pendingStart && activeDirectRequest != nil {
+      if pendingStart, activeDirectRequest != nil, activeCaptureGeneration != nil,
+        !captureCancelled
+      {
         pendingStart = false
         beginCapture()
       }
     case "started":
-      guard activeDirectRequest != nil else { return }
-      routeA = true
+      guard let generation = eventGeneration(from: body) else { return }
+      guard activeDirectRequest != nil, routeA, !stopping, !captureCancelled,
+        activeCaptureGeneration == generation
+      else {
+        webView.evaluateJavaScript("cancelCapture(\(generation))")
+        return
+      }
+      captureRunning = true
+      startedAt = Date()
       status = "recording"
       self.message = "正在听… 松开发送"
     case "pcm":
-      guard activeDirectRequest != nil,
-        let encoded = body["data"] as? String,
-        let bytes = Data(base64Encoded: encoded)
-      else {
-        return
-      }
+      guard let generation = eventGeneration(from: body),
+        activeCaptureGeneration == generation, activeDirectRequest != nil, routeA,
+        captureRunning, !stopping, !captureCancelled,
+        let encoded = body["data"] as? String, let bytes = Data(base64Encoded: encoded)
+      else { return }
       pcm.append(bytes)
       level = max(0, min(1, (body["level"] as? NSNumber)?.floatValue ?? 0))
       if let startedAt, Date().timeIntervalSince(startedAt) >= 60 { finish() }
     case "stopped":
-      guard stopping else { return }
-      stopping = false
-      transcribe()
+      guard let generation = eventGeneration(from: body),
+        activeCaptureGeneration == generation, !captureCancelled
+      else { return }
+      if stopping {
+        stopping = false
+        captureRunning = false
+        activeCaptureGeneration = nil
+        transcribe()
+      } else if routeA && captureRunning {
+        captureRunning = false
+        activeCaptureGeneration = nil
+        status = "recognizing"
+        self.message = "识别中…"
+        transcribe()
+      }
     case "error":
-      guard activeDirectRequest != nil else { return }
       let error = body["name"] as? String ?? "NotSupportedError"
+      if let generation = eventGeneration(from: body) {
+        guard activeCaptureGeneration == generation, !captureCancelled,
+          activeDirectRequest != nil
+        else { return }
+      } else {
+        guard pendingStart, error == "WebViewError", !captureCancelled,
+          activeDirectRequest != nil
+        else { return }
+        pendingStart = false
+      }
       if ["NotAllowedError", "NotSupportedError", "SecurityError", "TypeError", "WebViewError"]
         .contains(error)
       {
         useFallback()
       } else {
-        activeDirectRequest = nil
+        cancelDirectRequest()
         showError("无法打开麦克风")
       }
     default: break
@@ -322,17 +399,23 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     type: WKMediaCaptureType,
     decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
   ) {
-    guard AVAudioSession.sharedInstance().recordPermission == .granted else {
+    guard type == .microphone, vm.voiceKeyShown, webView === self.webView,
+      activeDirectRequest != nil, activeCaptureGeneration != nil, !captureCancelled,
+      routeA, !stopping, AVAudioSession.sharedInstance().recordPermission == .granted
+    else {
       decisionHandler(.deny)
       return
     }
-    decisionHandler(type == .microphone ? .grant : .deny)
+    decisionHandler(.grant)
   }
 
   public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    webView.evaluateJavaScript(
-      "window.isSecureContext ? window.webkit.messageHandlers.voice.postMessage({event:'ready'}) : window.webkit.messageHandlers.voice.postMessage({event:'error',name:'WebViewError'})"
-    )
+    let script =
+      "window.isSecureContext"
+      + " ? window.webkit.messageHandlers.voice.postMessage({event:'ready'})"
+      + " : window.webkit.messageHandlers.voice.postMessage("
+      + "{event:'error',name:'WebViewError'})"
+    webView.evaluateJavaScript(script)
   }
 
   public func webView(
@@ -420,6 +503,14 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
 
   private func useFallback() {
     guard vm.voiceKeyShown else { return }
+    let cancelledGeneration = activeCaptureGeneration
+    captureCancelled = true
+    captureGeneration &+= 1
+    activeCaptureGeneration = nil
+    captureRunning = false
+    if let cancelledGeneration {
+      webView?.evaluateJavaScript("cancelCapture(\(cancelledGeneration))")
+    }
     let origin = activeDirectRequest
     let fallbackDestination = destinationProvider?()
     let stamp = VoiceRequestStamp(
@@ -432,8 +523,10 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     )
     activeDirectRequest = nil
     pendingFallbackRequest = stamp
+    pendingStart = false
     routeA = false
     stopping = false
+    startedAt = nil
     pcm.removeAll(keepingCapacity: true)
     status = "fallback"
     message = "录完后从左上角返回原来的 App"
@@ -474,10 +567,15 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
       // The app's recorder was cancelled: nothing will come back.
       clearFallbackRequest()
       reset()
-    } else if state.status == "recognizing" || state.status == "recording" {
+    } else if state.status == "recognizing" || state.status == "recording"
+      || state.status == "preparing"
+    {
       status = state.status
-      message = state.message ?? (state.status == "recording" ? "正在听…" : "识别中…")
-      level = state.level
+      let fallbackText =
+        state.status == "preparing"
+        ? "正在准备…" : (state.status == "recording" ? "正在听…" : "识别中…")
+      message = state.message ?? fallbackText
+      level = state.status == "recording" ? state.level : 0
     }
   }
 
@@ -531,6 +629,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   private func reset() {
     errorGeneration &+= 1
     routeA = false
+    captureRunning = false
     stopping = false
     startedAt = nil
     pcm.removeAll(keepingCapacity: true)
@@ -559,21 +658,168 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
 
   private static let html = """
     <!doctype html><meta charset="utf-8"><script>
-    let stream, audio, source, processor, silent, active = false;
+    let currentGeneration = 0;
+    const captures = new Map();
     const send = (body) => window.webkit.messageHandlers.voice.postMessage(body);
-    const b64 = (bytes) => { let text = ''; for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192)); return btoa(text); };
-    async function startCapture() {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({audio: true});
-        audio = new AudioContext({sampleRate: 16000}); await audio.resume();
-        source = audio.createMediaStreamSource(stream); processor = audio.createScriptProcessor(4096, 1, 1);
-        silent = audio.createGain(); silent.gain.value = 0; source.connect(processor); processor.connect(silent); silent.connect(audio.destination); active = true; send({event:'started'});
-        processor.onaudioprocess = (event) => { if (!active) return; const input = event.inputBuffer.getChannelData(0); const ratio = audio.sampleRate / 16000; const count = Math.max(1, Math.floor(input.length / ratio)); const pcm = new Int16Array(count); let sum = 0; for (let i = 0; i < count; i++) { const sample = Math.max(-1, Math.min(1, input[Math.floor(i * ratio)])); pcm[i] = sample < 0 ? sample * 32768 : sample * 32767; sum += sample * sample; } send({event:'pcm', data:b64(new Uint8Array(pcm.buffer)), level:Math.min(1, Math.sqrt(sum / count) * 4)}); };
-        setTimeout(() => { if (active) stopCapture(); }, 60000);
-      } catch (error) { send({event:'error', name:error && error.name ? error.name : 'WebViewError'}); }
+    const b64 = (bytes) => {
+      let text = '';
+      for (let i = 0; i < bytes.length; i += 8192) {
+        text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      }
+      return btoa(text);
+    };
+    function isLive(capture) {
+      return !capture.cancelled && !capture.stopped
+        && capture.generation === currentGeneration;
     }
-    function stopCapture() { if (!active) return; active = false; if (processor) { processor.onaudioprocess = null; processor.disconnect(); } if (source) source.disconnect(); if (silent) silent.disconnect(); if (audio) audio.close(); if (stream) stream.getTracks().forEach((track) => track.stop()); stream = null; send({event:'stopped'}); }
-    function cancelCapture() { if (!active) return; active = false; if (stream) stream.getTracks().forEach((track) => track.stop()); if (processor) processor.disconnect(); if (source) source.disconnect(); if (silent) silent.disconnect(); if (audio) audio.close(); stream = null; }
+    function releaseCapture(capture) {
+      if (!capture) return;
+      capture.active = false;
+      if (capture.timer !== null) {
+        clearTimeout(capture.timer);
+        capture.timer = null;
+      }
+      if (capture.processor) {
+        try { capture.processor.onaudioprocess = null; } catch (_) {}
+        try { capture.processor.disconnect(); } catch (_) {}
+        capture.processor = null;
+      }
+      if (capture.source) {
+        try { capture.source.disconnect(); } catch (_) {}
+        capture.source = null;
+      }
+      if (capture.silent) {
+        try { capture.silent.disconnect(); } catch (_) {}
+        capture.silent = null;
+      }
+      if (capture.audio) {
+        const ctx = capture.audio;
+        capture.audio = null;
+        try { ctx.close(); } catch (_) {}
+      }
+      if (capture.stream) {
+        const s = capture.stream;
+        capture.stream = null;
+        try { s.getTracks().forEach((track) => track.stop()); } catch (_) {}
+      }
+      captures.delete(capture.generation);
+    }
+    function cancelOlderCaptures(maxGeneration) {
+      for (const [gen, cap] of Array.from(captures.entries())) {
+        if (maxGeneration < 0 || gen <= maxGeneration) {
+          cap.cancelled = true;
+          releaseCapture(cap);
+        }
+      }
+    }
+    async function startCapture(generation) {
+      const gen = Number.isInteger(generation) && generation > 0
+        ? generation : currentGeneration + 1;
+      if (gen <= currentGeneration) return;
+      currentGeneration = gen;
+      cancelOlderCaptures(gen - 1);
+      const capture = {
+        generation: gen,
+        stream: null,
+        audio: null,
+        source: null,
+        processor: null,
+        silent: null,
+        timer: null,
+        active: false,
+        cancelled: false,
+        stopped: false,
+      };
+      captures.set(gen, capture);
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw Object.assign(new Error('No mediaDevices'), { name: 'NotSupportedError' });
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        capture.stream = stream;
+        if (!isLive(capture)) {
+          releaseCapture(capture);
+          return;
+        }
+        const audio = new AudioContext({ sampleRate: 16000 });
+        capture.audio = audio;
+        await audio.resume();
+        if (!isLive(capture)) {
+          releaseCapture(capture);
+          return;
+        }
+        const source = audio.createMediaStreamSource(stream);
+        capture.source = source;
+        const processor = audio.createScriptProcessor(4096, 1, 1);
+        capture.processor = processor;
+        const silent = audio.createGain();
+        capture.silent = silent;
+        silent.gain.value = 0;
+        source.connect(processor);
+        processor.connect(silent);
+        silent.connect(audio.destination);
+        if (!isLive(capture)) {
+          releaseCapture(capture);
+          return;
+        }
+        capture.active = true;
+        processor.onaudioprocess = (event) => {
+          if (!capture.active || !isLive(capture)) return;
+          const input = event.inputBuffer.getChannelData(0);
+          const ratio = audio.sampleRate / 16000;
+          const count = Math.max(1, Math.floor(input.length / ratio));
+          const pcm = new Int16Array(count);
+          let sum = 0;
+          for (let i = 0; i < count; i++) {
+            const sample = Math.max(-1, Math.min(1, input[Math.floor(i * ratio)]));
+            pcm[i] = sample < 0 ? sample * 32768 : sample * 32767;
+            sum += sample * sample;
+          }
+          send({
+            event: 'pcm',
+            generation: gen,
+            data: b64(new Uint8Array(pcm.buffer)),
+            level: Math.min(1, Math.sqrt(sum / count) * 4),
+          });
+        };
+        capture.timer = setTimeout(() => {
+          capture.timer = null;
+          if (capture.active && isLive(capture)) stopCapture(gen);
+        }, 60000);
+        send({ event: 'started', generation: gen });
+      } catch (error) {
+        const shouldReport = isLive(capture);
+        releaseCapture(capture);
+        if (shouldReport) {
+          send({
+            event: 'error',
+            generation: gen,
+            name: error && error.name ? error.name : 'WebViewError',
+          });
+        }
+      }
+    }
+    function stopCapture(generation) {
+      const gen = Number.isInteger(generation) && generation > 0
+        ? generation : currentGeneration;
+      const capture = captures.get(gen);
+      if (!capture || capture.cancelled || capture.stopped) return;
+      capture.stopped = true;
+      const wasActive = capture.active;
+      releaseCapture(capture);
+      if (wasActive && gen === currentGeneration) {
+        send({ event: 'stopped', generation: gen });
+      }
+    }
+    function cancelCapture(generation) {
+      if (Number.isInteger(generation) && generation > 0) {
+        if (generation > currentGeneration) currentGeneration = generation;
+        cancelOlderCaptures(generation);
+        return;
+      }
+      currentGeneration += 1;
+      cancelOlderCaptures(-1);
+    }
     </script>
     """
 }
@@ -606,15 +852,19 @@ struct VoiceKeyView: View {
   let width: CGFloat
   let height: CGFloat
 
+  private var isHoldingCapture: Bool {
+    voice.status == "preparing" || voice.status == "recording"
+  }
+
   var body: some View {
-    Image(systemName: voice.status == "recording" ? "mic.fill" : "mic")
+    Image(systemName: isHoldingCapture ? "mic.fill" : "mic")
       .resizable().aspectRatio(contentMode: .fit).frame(height: height * 0.4)
       .accessibilityLabel("语音输入")
       .accessibilityIdentifier("TinyPYKey-Voice")
       .keyProperties(
         x: x, y: y, width: width, height: height,
         background: getFunctionBackground(colorScheme),
-        pressedBackground: voice.status == "recording"
+        pressedBackground: isHoldingCapture
           ? .accentColor : getNormalBackground(colorScheme),
         foreground: getNormalForeground(colorScheme), shadow: getShadow(colorScheme),
         action: GestureAction(
@@ -655,6 +905,14 @@ struct VoiceStatusView: View {
   @Environment(\.colorScheme) private var colorScheme
   @ObservedObject private var voice = VoiceRuntime.shared
 
+  private var fallbackMessage: String {
+    switch voice.status {
+    case "preparing": return "正在准备…"
+    case "recording": return "正在听… 松开发送"
+    default: return "识别中…"
+    }
+  }
+
   var body: some View {
     if voice.statusShown {
       if voice.status == "pendingInsert", let text = voice.pendingInsertText {
@@ -687,7 +945,7 @@ struct VoiceStatusView: View {
         .accessibilityIdentifier("TinyPYVoiceStatus")
       } else {
         HStack(spacing: 8) {
-          Text(voice.message ?? (voice.status == "recording" ? "正在听… 松开发送" : "识别中…"))
+          Text(voice.message ?? fallbackMessage)
             .lineLimit(1)
             .truncationMode(.tail)
           if voice.status == "recording" {
