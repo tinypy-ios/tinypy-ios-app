@@ -206,12 +206,12 @@ let oversized = UserGlossTable(Data(("首\t*\tfirst\n词\t*\t" + gloss + "\n尾\
   preservingOtherLines: false)
 let byteReceipt = byteBound.merge(oversized)
 check(
-  byteReceipt == UserGlossImportResult(imported: 1, replaced: 0, skipped: 0, overLimit: 2)
-    && byteReceipt.limited && byteBound.entries.first?.word == "首",
-  "the byte limit did not keep the matching prefix and count both unimported rows"
+  byteReceipt == UserGlossImportResult(imported: 2, replaced: 0, skipped: 0, overLimit: 1)
+    && byteReceipt.limited && byteBound.entries.map(\.word) == ["首", "尾"],
+  "the byte limit should skip only the oversized row and still import the later row that fits"
 )
 check(
-  byteReceipt.message == "导入 1 条；超出上限没导入 2 条",
+  byteReceipt.message == "导入 2 条；超出上限没导入 1 条",
   "wrong byte-limit message: \(byteReceipt.message)"
 )
 
