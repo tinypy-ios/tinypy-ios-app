@@ -1,11 +1,13 @@
 # Rime dictionary
 # encoding: utf-8
-# Reweight existing rime-ice everyday phrases across spoken classes for sentence construction.
-# Every entry exists in upstream rime-ice cn_dicts and participates in normal composition and user learning.
+# Everyday spoken Chinese short-fragment weights for sentence ranking.
+# Preserves G4 spoken classes and adds short (<=4 char) everyday fragments for
+# sentence-final particles, 再/在, 坐/做, 喝/和, 时间/是件, verb+noun boundaries,
+# and personal-name + particle; participates in normal composition and user learning.
 
 ---
 name: tinypy_everyday
-version: '2'
+version: '3'
 ...
 
 # Spoken stay and duration (待/坐 vs 带/做)
@@ -14,7 +16,20 @@ version: '2'
 待一会儿	dai yi hui er	450000
 坐一会儿	zuo yi hui er	450000
 
-# Spoken 再 + verb continuation (再 vs 在)
+# Spoken 坐 + transport (坐 vs 做; upstream weights 100-20k vs 做 3.25M / 做出 500k)
+坐出租车	zuo chu zu che	1200000
+坐地铁	zuo di tie	900000
+坐公交	zuo gong jiao	450000
+坐高铁	zuo gao tie	450000
+坐火车	zuo huo che	450000
+坐飞机	zuo fei ji	450000
+坐电梯	zuo dian ti	450000
+坐大巴	zuo da ba	450000
+坐班车	zuo ban che	450000
+坐船	zuo chuan	200000
+坐车	zuo che	250000
+
+# Spoken 再 + verb continuation (再 vs 在; progressive-safe)
 再等一会儿	zai deng yi hui er	450000
 再等一下	zai deng yi xia	450000
 再商量	zai shang liang	450000
@@ -24,9 +39,30 @@ version: '2'
 再试一次	zai shi yi ci	450000
 再检查	zai jian cha	450000
 再讨论	zai tao lun	450000
-再走	zai zou	120000
+再走	zai zou	450000
 再聊	zai liao	120000
 再说	zai shuo	500000
+再约	zai yue	450000
+再走吧	zai zou ba	450000
+再说吧	zai shuo ba	450000
+再聊吧	zai liao ba	450000
+再看吧	zai kan ba	450000
+再约吧	zai yue ba	450000
+再定吧	zai ding ba	450000
+
+# Spoken 喝 + measure/drink (喝 vs 和; 喝杯 stays below 河北 500,270)
+喝杯	he bei	180000
+喝一杯	he yi bei	450000
+喝两杯	he liang bei	450000
+喝酸奶	he suan nai	450000
+喝牛奶	he niu nai	450000
+喝豆浆	he dou jiang	450000
+喝咖啡	he ka fei	450000
+喝奶茶	he nai cha	450000
+喝可乐	he ke le	450000
+喝果汁	he guo zhi	450000
+喝粥	he zhou	200000
+喝汤	he tang	150000
 
 # Spoken communication and messaging (回/回复/讲 vs 会/恢复/将)
 回我	hui wo	200000
@@ -40,13 +76,21 @@ version: '2'
 漏看	lou kan	80000
 看邮件	kan you jian	450000
 
-# Spoken light-verb aspect (一下/一遍/一点) and household actions
-确认一下	que ren yi xia	450000
+# Spoken light-verb aspect (一下/一遍/一点), 时间/是件, and household actions
 确认时间	que ren shi jian	450000
+一下时间	yi xia shi jian	450000
 开一下	kai yi xia	450000
+关一下	guan yi xia	450000
+换一下	huan yi xia	450000
 查一下	cha yi xia	450000
 改一下	gai yi xia	450000
 洗一下	xi yi xia	450000
+找一下	zhao yi xia	450000
+取消一下	qu xiao yi xia	450000
+核对一下	he dui yi xia	450000
+熟悉一下	shu xi yi xia	450000
+对一下	dui yi xia	200000
+记一下	ji yi xia	200000
 检查一遍	jian cha yi bian	450000
 看一遍	kan yi bian	450000
 说一遍	shuo yi bian	450000
@@ -55,6 +99,8 @@ version: '2'
 多加一点	duo jia yi dian	450000
 少放一点	shao fang yi dian	450000
 便宜一点	pian yi yi dian	450000
+小心一点	xiao xin yi dian	450000
+地上有水	di shang you shui	450000
 锁好门	suo hao men	450000
 冰箱门	bing xiang men	450000
 放冰箱	fang bing xiang	450000
@@ -62,10 +108,32 @@ version: '2'
 下楼了	xia lou le	450000
 牵过来	qian guo lai	450000
 
+# Spoken verb+noun food modifiers, temperatures, and taste adjectives
+不加糖	bu jia tang	450000
+不加冰	bu jia bing	450000
+不加辣	bu jia la	450000
+少加糖	shao jia tang	450000
+少放盐	shao fang yan	450000
+不放葱	bu fang cong	450000
+凉的	liang de	300000
+热的	re de	200000
+冰的	bing de	150000
+还是凉的	hai shi liang de	450000
+还是热的	hai shi re de	450000
+很香	hen xiang	45000
+很甜	hen tian	60000
+很酸	hen suan	45000
+很烫	hen tang	60000
+很脆	hen cui	60000
+
 # Spoken time and clock-hour expressions (preserves standalone 起点)
 晚些	wan xie	40000
 晚些时候	wan xie shi hou	450000
 早些时候	zao xie shi hou	450000
+这么晚	zhe me wan	300000
+这么早	zhe me zao	200000
+起晚了	qi wan le	200000
+来晚了	lai wan le	200000
 晚上七点	wan shang qi dian	450000
 晚上八点	wan shang ba dian	450000
 晚上九点	wan shang jiu dian	450000
@@ -94,3 +162,29 @@ version: '2'
 一束花	yi shu hua	450000
 这家店	zhe jia dian	450000
 那家店	na jia dian	450000
+
+# Sentence-final particle collocation guards (countering Wanxiang noun+把 / 嘛 bias)
+客气嘛	ke qi ma	150000
+群里吧	qun li ba	300000
+冰箱吧	bing xiang ba	300000
+
+# Personal-name titles and personal-name + particle (countering 小王八/老王八/小网吧)
+小王	xiao wang	300000
+小刘	xiao liu	150000
+小孙	xiao sun	150000
+小黄	xiao huang	150000
+老王	lao wang	200000
+老张	lao zhang	200000
+老刘	lao liu	200000
+小王吧	xiao wang ba	300000
+老王吧	lao wang ba	300000
+小李吧	xiao li ba	300000
+小张吧	xiao zhang ba	300000
+小刘吧	xiao liu ba	300000
+小陈吧	xiao chen ba	300000
+小赵吧	xiao zhao ba	300000
+小周吧	xiao zhou ba	300000
+小孙吧	xiao sun ba	300000
+老李吧	lao li ba	300000
+老张吧	lao zhang ba	300000
+老刘吧	lao liu ba	300000

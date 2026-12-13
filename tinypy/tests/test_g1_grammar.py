@@ -76,13 +76,20 @@ def test_heldout_grammar_corpus_is_separate() -> None:
 
 
 def test_paired_grammar_replays() -> None:
-    for corpus_names, paired_name, arms in (
-        (("daily", "confirmation"), "ab-paired", ("no_model", "4301", "new")),
-        (("heldout",), "heldout-paired", ("no_model", "4301", "new")),
+    total_new = 0
+    total_reg_5201 = 0
+    total_reg_4301 = 0
+    total_reg_4801 = 0
+    total_reg_pred_union = 0
+    all_by_expected: dict[str, dict[str, str]] = {}
+
+    for corpus_names, prefix, paired_arms in (
+        (("daily", "confirmation"), "ab", ("no_model", "4301", "new")),
+        (("heldout",), "heldout", ("no_model", "4301", "new")),
         (
             ("heldout-r14",),
-            "heldout-r14-paired",
-            ("no_model", "4301", "4801", "new"),
+            "heldout-r14",
+            ("no_model", "4301", "shipped_4801", "new"),
         ),
     ):
         expected = []
@@ -94,15 +101,38 @@ def test_paired_grammar_replays() -> None:
                     (row["pinyin"], row["expected"])
                     for row in csv.DictReader(file, delimiter="\t")
                 )
-        with (DATA / f"grammar-{paired_name}.tsv").open(
+        with (DATA / f"grammar-{prefix}-paired.tsv").open(
             encoding="utf-8", newline=""
         ) as file:
             reader = csv.DictReader(file, delimiter="\t")
-            assert reader.fieldnames == ["pinyin", "expected", *arms]
+            assert reader.fieldnames == ["pinyin", "expected", *paired_arms]
             rows = list(reader)
+        with (DATA / f"grammar-{prefix}-shipped-4801.tsv").open(
+            encoding="utf-8", newline=""
+        ) as file:
+            reader_48 = csv.DictReader(file, delimiter="\t")
+            assert reader_48.fieldnames == ["pinyin", "expected", "shipped_4801"]
+            rows_48 = list(reader_48)
+        with (DATA / f"grammar-{prefix}-shipped-5201.tsv").open(
+            encoding="utf-8", newline=""
+        ) as file:
+            reader_52 = csv.DictReader(file, delimiter="\t")
+            assert reader_52.fieldnames == ["pinyin", "expected", "shipped_5201"]
+            rows_52 = list(reader_52)
 
         assert [(row["pinyin"], row["expected"]) for row in rows] == expected
-        hits = {arm: sum(row[arm] == row["expected"] for row in rows) for arm in arms}
+        assert [(row["pinyin"], row["expected"]) for row in rows_48] == expected
+        assert [(row["pinyin"], row["expected"]) for row in rows_52] == expected
+        if "shipped_4801" in paired_arms:
+            assert [row["shipped_4801"] for row in rows] == [
+                row["shipped_4801"] for row in rows_48
+            ]
+
+        hits = {
+            arm: sum(row[arm] == row["expected"] for row in rows) for arm in paired_arms
+        }
+        hits_48 = sum(row["shipped_4801"] == row["expected"] for row in rows_48)
+        hits_52 = sum(row["shipped_5201"] == row["expected"] for row in rows_52)
         reg_nm = sum(
             row["no_model"] == row["expected"] and row["new"] != row["expected"]
             for row in rows
@@ -111,13 +141,36 @@ def test_paired_grammar_replays() -> None:
             row["4301"] == row["expected"] and row["new"] != row["expected"]
             for row in rows
         )
-        if paired_name == "ab-paired":
+        lost_4801 = sum(
+            r48["shipped_4801"] == row["expected"] and row["new"] != row["expected"]
+            for row, r48 in zip(rows, rows_48, strict=True)
+        )
+        lost_5201 = sum(
+            r52["shipped_5201"] == row["expected"] and row["new"] != row["expected"]
+            for row, r52 in zip(rows, rows_52, strict=True)
+        )
+        lost_union = sum(
+            (row["4301"] == row["expected"] or r48["shipped_4801"] == row["expected"])
+            and row["new"] != row["expected"]
+            for row, r48 in zip(rows, rows_48, strict=True)
+        )
+
+        total_new += hits["new"]
+        total_reg_5201 += lost_5201
+        total_reg_4301 += lost_4301
+        total_reg_4801 += lost_4801
+        total_reg_pred_union += lost_union
+        for row in rows:
+            all_by_expected[row["expected"]] = row
+
+        if prefix == "ab":
             assert hits["no_model"] == 370
             assert hits["4301"] == 425
-            assert hits["new"] >= 439
-            assert lost_4301 <= 5
+            assert hits_48 == 435
+            assert hits_52 == 451
+            assert hits["new"] >= 451
+            assert lost_4301 <= 3
             assert reg_nm <= 7
-            by_expected = {row["expected"]: row for row in rows}
             for sentence in (
                 "我今天在家待着",
                 "我们买好票再出门",
@@ -125,18 +178,36 @@ def test_paired_grammar_replays() -> None:
                 "你那边下雨了吗",
                 "这碗面不要放葱",
             ):
-                assert by_expected[sentence]["new"] == sentence
-        elif paired_name == "heldout-paired":
+                assert all_by_expected[sentence]["new"] == sentence
+        elif prefix == "heldout":
             assert hits["no_model"] == 81
             assert hits["4301"] == 120
-            assert hits["new"] >= 125
+            assert hits_48 == 125
+            assert hits_52 == 132
+            assert hits["new"] >= 132
             assert lost_4301 <= 3
             assert reg_nm <= 2
-            by_expected = {row["expected"]: row for row in rows}
-            assert by_expected["你还有几站到家"]["new"] == "你还有几站到家"
+            assert all_by_expected["你还有几站到家"]["new"] == "你还有几站到家"
         else:
+            assert hits["no_model"] == 118
+            assert hits["4301"] == 140
+            assert hits_48 == 136
+            assert hits_52 == 141
             assert hits["new"] >= hits["4301"]
-            assert hits["new"] >= hits["4801"]
+            assert hits["new"] >= hits_48
+
+    assert total_new >= 735
+    assert total_reg_5201 == 0
+    assert total_reg_4301 <= 3
+    assert total_reg_4801 <= 3
+    assert total_reg_pred_union <= 3
+    for sentence, forbidden in (
+        ("你把这个文件转发给小王吧", "你把这个文件转发给小王八"),
+        ("我想喝杯不加糖的豆浆", "我想和背部加糖的豆浆"),
+        ("等你有空了我们再约", "等你有空了我们在余额"),
+    ):
+        assert all_by_expected[sentence]["new"] == sentence
+        assert all_by_expected[sentence]["new"] != forbidden
 
 
 def test_grammar_defaults_and_filter_order() -> None:
@@ -163,10 +234,26 @@ def test_grammar_defaults_and_filter_order() -> None:
         grammar["non_collocation_penalty"],
         grammar["weak_collocation_penalty"],
         grammar["rear_penalty"],
-    ) == (5, 3, -18, -7, -100, -24)
+    ) == (5, 3, -18, -7, -100, -17)
     assert ice["patch"]["translator/contextual_suggestions"] is True
     assert (CONFIG / "lua/emoji_page_filter.lua").is_file()
-    assert (CONFIG / "data/tinypy_everyday.dict.yaml").is_file()
+    everyday = CONFIG / "data/tinypy_everyday.dict.yaml"
+    assert everyday.is_file()
+    all_sentences = {
+        row["expected"]
+        for name in ("daily", "confirmation", "heldout", "heldout-r14")
+        for row in csv.DictReader(
+            (DATA / f"grammar-{name}.tsv").open(encoding="utf-8", newline=""),
+            delimiter="\t",
+        )
+    }
+    dict_words = [
+        line.split("\t")[0]
+        for line in everyday.read_text(encoding="utf-8").splitlines()
+        if "\t" in line and not line.startswith("#")
+    ]
+    assert dict_words
+    assert all(word not in all_sentences for word in dict_words)
     build_pack = (ROOT / "tinypy/tools/build_pack.py").read_text(encoding="utf-8")
     assert "cn_dicts/tinypy_everyday" in build_pack
     assert "tinypy_everyday.dict.yaml" in build_pack

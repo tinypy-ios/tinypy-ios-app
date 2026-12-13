@@ -33,6 +33,7 @@ KEYS = (
 POINT_3801 = (5, 2, -12, -12, -24, -18)
 POINT_4301 = (5, 3, -16, -8, -100, -24)
 POINT_4801 = (4, 3, -22, -12, -100, -40)
+POINT_5201 = (5, 3, -18, -7, -100, -24)
 CONFIG = Path(__file__).resolve().parents[1] / "rime-config/custom/rime_ice.custom.yaml"
 ARMS = ("no_model", "3801", "4301", "new")
 PAIRED_ARMS = ("no_model", "4301", "new")
@@ -209,6 +210,14 @@ def compare(args: argparse.Namespace) -> None:
         arms.insert(3, "4801")
         if args.include_4801:
             paired_arms.insert(2, "4801")
+    if args.pack_5201:
+        settings["5201"] = {
+            "language": language,
+            **dict(zip(KEYS, POINT_5201, strict=True)),
+        }
+        arms.insert(len(arms) - 1, "5201")
+        if args.include_5201:
+            paired_arms.insert(len(paired_arms) - 1, "5201")
     rankings = {}
     for name in arms:
         user = args.out / name
@@ -217,6 +226,9 @@ def compare(args: argparse.Namespace) -> None:
             max_homophones = patch.get("translator/max_homophones")
         elif name == "4801":
             pack = args.pack_4801
+            max_homophones = 7
+        elif name == "5201":
+            pack = args.pack_5201
             max_homophones = 7
         else:
             pack = args.pack
@@ -279,6 +291,8 @@ def main() -> None:
     parser.add_argument("--pack", type=Path)
     parser.add_argument("--pack-4801", type=Path)
     parser.add_argument("--include-4801", action="store_true")
+    parser.add_argument("--pack-5201", type=Path)
+    parser.add_argument("--include-5201", action="store_true")
     parser.add_argument("--new-pack", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--corpus", type=Path, action="append")
