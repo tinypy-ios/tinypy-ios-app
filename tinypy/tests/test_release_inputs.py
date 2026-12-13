@@ -94,7 +94,7 @@ def test_lifecycle_and_migration_artifacts_match_e2e_workflow():
         # The gate looks jobs up by the names GitHub derives from the matrix.
         assert "\n    name:" not in jobs[job]
         assert f"TINYPY_E2E_TEST: {test_file}\n" in jobs[job]
-        assert f"          name: {upload}\n" in jobs[job]
+        assert f"          name: {upload}-attempt-${{{{ github.run_attempt }}}}\n" in jobs[job]
         source = (SCRIPTS.parent / "appium/tinypy" / test_file).read_text(encoding="utf-8")
         for job_name in job_names:
             artifact, test_name = release_inputs.REQUIRED_E2E[job_name]
@@ -341,3 +341,95 @@ def test_only_artifact_created_during_latest_job_attempt_qualifies():
         release_inputs.attempt_artifact([stale, other], name, job)
     with pytest.raises(release_inputs.InputError, match="attempt 3 has expired"):
         release_inputs.attempt_artifact([stale, {**live, "expired": True}], name, job)
+
+
+def test_attempt_artifact_picks_newest_attempt_and_supports_partial_reruns():
+    # Attempt 1: selects tinypy-e2e-3-attempt-1.
+    job_a1 = {
+        "name": "simulator (3)",
+        "run_attempt": 1,
+        "started_at": "2026-12-13T01:59:07Z",
+        "completed_at": "2026-12-13T03:30:00Z",
+    }
+    a1 = {
+        "name": "tinypy-e2e-3-attempt-1",
+        "expired": False,
+        "id": 101,
+        "created_at": "2026-12-13T03:29:50Z",
+    }
+    assert release_inputs.attempt_artifact([a1], "tinypy-e2e-3", job_a1) is a1
+
+    # Attempt 6: picks highest -attempt-N (attempt-6), ignoring attempt-1 and attempt-2.
+    job_a6 = {
+        "name": "simulator (3)",
+        "run_attempt": 6,
+        "started_at": "2026-12-13T12:02:36Z",
+        "completed_at": "2026-12-13T13:30:51Z",
+    }
+    a2 = {
+        "name": "tinypy-e2e-3-attempt-2",
+        "expired": False,
+        "id": 102,
+        "created_at": "2026-12-13T07:26:56Z",
+    }
+    a6 = {
+        "name": "tinypy-e2e-3-attempt-6",
+        "expired": False,
+        "id": 106,
+        "created_at": "2026-12-13T13:30:36Z",
+    }
+    assert release_inputs.attempt_artifact([a1, a2, a6], "tinypy-e2e-3", job_a6) is a6
+    # If attempt-6 is missing, attempt-2 (outside attempt-6's window) is rejected.
+    with pytest.raises(release_inputs.InputError, match="tinypy-e2e-3-attempt-2.*found 0"):
+        release_inputs.attempt_artifact([a1, a2], "tinypy-e2e-3", job_a6)
+
+    # Partial rerun (gh run rerun --failed): lifecycle passed in attempt 1, so GitHub's
+    # latest-jobs API reports run_attempt=6 while preserving attempt 1's window and artifact.
+    lifecycle_job = {
+        "name": "lifecycle",
+        "run_attempt": 6,
+        "started_at": "2026-12-13T01:59:07Z",
+        "completed_at": "2026-12-13T03:06:05Z",
+    }
+    lifecycle_a1 = {
+        "name": "tinypy-lifecycle-attempt-1",
+        "expired": False,
+        "id": 201,
+        "created_at": "2026-12-13T03:05:55Z",
+    }
+    assert (
+        release_inputs.attempt_artifact([lifecycle_a1], "tinypy-lifecycle", lifecycle_job)
+        is lifecycle_a1
+    )
+
+    # Old run (e.g. e2e 49053919768): unsuffixed evidence alongside attempt-scoped JUnit.
+    old_e2e = {
+        "name": "tinypy-e2e-3",
+        "expired": False,
+        "id": 16676783022,
+        "created_at": "2026-12-13T13:30:36Z",
+    }
+    old_junit = {
+        "name": "tinypy-junit-e2e-3-attempt-6",
+        "expired": False,
+        "id": 16677121670,
+        "created_at": "2026-12-13T13:30:38Z",
+    }
+    assert (
+        release_inputs.attempt_artifact([old_junit, old_e2e], "tinypy-e2e-3", job_a6)
+        is old_e2e
+    )
+
+
+def test_run_artifacts_paginates_past_100(monkeypatch):
+    pages = {
+        1: {"total_count": 3, "artifacts": [{"id": 1}, {"id": 2}]},
+        2: {"total_count": 3, "artifacts": [{"id": 3}]},
+    }
+
+    def fake_api(repo, path):
+        page = int(path.rsplit("page=", 1)[1])
+        return pages[page]
+
+    monkeypatch.setattr(release_inputs, "api", fake_api)
+    assert release_inputs.run_artifacts("owner/repo", "999") == [{"id": 1}, {"id": 2}, {"id": 3}]

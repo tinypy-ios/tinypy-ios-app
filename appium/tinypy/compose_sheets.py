@@ -1,23 +1,40 @@
 import argparse
 import csv
+import re
 from pathlib import Path
 from string import ascii_lowercase
 from xml.etree import ElementTree
 
 from PIL import Image, ImageDraw, ImageFont
-from screen_geometry import (
-    FRAME_FIELDS,
-    NUMBERS,
-    Frame,
-    apple_state_verified,
-    extension_offset,
-    frame,
-    keyboard_viewport,
-    named,
-    native_key,
-    shown,
-    tiny_anchor,
-)
+
+try:
+    from .screen_geometry import (
+        FRAME_FIELDS,
+        NUMBERS,
+        Frame,
+        apple_state_verified,
+        extension_offset,
+        frame,
+        keyboard_viewport,
+        named,
+        native_key,
+        shown,
+        tiny_anchor,
+    )
+except ImportError:
+    from screen_geometry import (
+        FRAME_FIELDS,
+        NUMBERS,
+        Frame,
+        apple_state_verified,
+        extension_offset,
+        frame,
+        keyboard_viewport,
+        named,
+        native_key,
+        shown,
+        tiny_anchor,
+    )
 
 STATES = {
     "idle": "Idle letters",
@@ -49,13 +66,34 @@ GAP = 20
 CAPTURE_NAMES = {
     f"{keyboard}-{state}.png" for keyboard in ("apple", "tinypy") for state in STATES
 }
+ATTEMPT_DIR = re.compile(r"^(?P<base>.+)-attempt-(?P<attempt>[1-9][0-9]*)$")
+
+
+def latest_attempt_roots(root: Path) -> list[Path]:
+    """When downloaded artifacts include reruns (`*-attempt-N`), keep only the latest per role."""
+    children = [child for child in root.iterdir() if child.is_dir()]
+    if not any(ATTEMPT_DIR.fullmatch(child.name) for child in children):
+        return [root]
+    chosen: dict[str, tuple[int, Path]] = {}
+    for child in children:
+        match = ATTEMPT_DIR.fullmatch(child.name)
+        if match:
+            base, attempt = match["base"], int(match["attempt"])
+        else:
+            base, attempt = child.name, 0
+        previous = chosen.get(base)
+        if previous is None or attempt > previous[0]:
+            chosen[base] = (attempt, child)
+    return [path for _, path in sorted(chosen.values(), key=lambda item: str(item[1]))]
 
 
 def capture_folders(root: Path) -> list[Path]:
+    roots = latest_attempt_roots(root)
     return sorted(
         {
             path.parent
-            for path in root.rglob("*.png")
+            for branch in roots
+            for path in branch.rglob("*.png")
             if path.name in CAPTURE_NAMES and path.parent.name in APPEARANCES
         },
         key=lambda folder: (folder.parent.name, folder.name != "light", str(folder)),

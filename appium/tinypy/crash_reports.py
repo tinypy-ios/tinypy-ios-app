@@ -5,8 +5,9 @@ A simulator process that crashes leaves an .ips report in the Mac's
 SIGKILL or _exit, which leave none, so any report here is a real crash, with one
 exception: the shared GitHub Mac can starve the simulator, and FrontBoard then kills
 the background main app for a slow scene update (0x8BADF00D) although the app itself
-used almost no CPU. Those reports are kept and listed as host-starved, but they do not
-fail the check. Any keyboard report, or a main-app kill that used real CPU, still does.
+used almost no CPU. Those reports are kept and listed as host-starved, and do not fail
+the check unless 3 or more occur in one job. Any keyboard report, another watchdog
+event, or a main-app kill that used real CPU still fails.
 
     crash_reports.py collect <artifacts>   copy the reports, write crashes.json
     crash_reports.py check <artifacts>     exit 1 if crashes.json lists a report
@@ -25,8 +26,10 @@ SUFFIXES = (".ips", ".crash")
 SUMMARY = "crashes.json"
 MAIN_APP = "app.tinypy.ios"
 WATCHDOG_CODE = 0x8BADF00D
+WATCHDOG_EVENT = "scene-update"
 STARVED_APP_CPU = 10  # percent of the wall clock the app itself got
 STARVED_HOST_CPU = 90  # percent the whole simulator host was busy
+HOST_STARVED_FAIL_COUNT = 3  # repeated host-starved kills in one job need a look
 
 
 def header(path: Path) -> dict:
@@ -64,20 +67,30 @@ def body(path: Path) -> dict:
 
 
 def host_starved(path: Path) -> bool:
-    """A background watchdog kill of the main app while the host, not the app, was busy."""
+    """A background scene-update watchdog kill of the main app on a starved host."""
     if str(header(path).get("bundleID") or "") != MAIN_APP:
         return False
     termination = body(path).get("termination") or {}
-    if termination.get("namespace") != "FRONTBOARD" or termination.get("code") != WATCHDOG_CODE:
+    if (
+        termination.get("namespace") != "FRONTBOARD"
+        or termination.get("code") != WATCHDOG_CODE
+    ):
         return False
     reasons = " ".join(str(reason) for reason in termination.get("reasons") or [])
     if "ProcessVisibility: Background" not in reasons:
+        return False
+    if not re.search(
+        rf"(?:^|\s)WatchdogEvent:\s*{re.escape(WATCHDOG_EVENT)}(?:\s|$)",
+        reasons,
+    ):
         return False
     total = re.search(r"Elapsed total CPU time[^,]*,[^%]*?(\d+)% CPU", reasons)
     app = re.search(r"Elapsed application CPU time[^,]*,\s*(\d+)% CPU", reasons)
     if not total or not app:
         return False
-    return int(app.group(1)) <= STARVED_APP_CPU and int(total.group(1)) >= STARVED_HOST_CPU
+    return (
+        int(app.group(1)) <= STARVED_APP_CPU and int(total.group(1)) >= STARVED_HOST_CPU
+    )
 
 
 def collect(reports: Path, artifacts: Path) -> list[dict]:
@@ -98,9 +111,18 @@ def collect(reports: Path, artifacts: Path) -> list[dict]:
                 "host_starved": host_starved(path),
             }
         )
+    host_starved_count = sum(1 for entry in entries if entry["host_starved"])
     artifacts.mkdir(parents=True, exist_ok=True)
     (artifacts / SUMMARY).write_text(
-        json.dumps({"searched": str(reports), "reports": entries}, indent=2) + "\n",
+        json.dumps(
+            {
+                "searched": str(reports),
+                "host_starved_count": host_starved_count,
+                "reports": entries,
+            },
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
     return entries
@@ -121,10 +143,17 @@ def main(arguments: list[str]) -> int:
         return 0
     entries = listed(artifacts)
     failing = [entry for entry in entries if not entry.get("host_starved")]
+    starved = len(entries) - len(failing)
     for entry in entries:
         label = "HOST-STARVED" if entry.get("host_starved") else "CRASH"
         print(f"{label} {entry['process']} {entry['bundle']} {entry['file']}")
-    print(f"TinyPY crash reports: {len(entries)} ({len(entries) - len(failing)} host-starved)")
+    print(f"TinyPY crash reports: {len(entries)} ({starved} host-starved)")
+    if starved >= HOST_STARVED_FAIL_COUNT:
+        print(
+            f"FAIL: {starved} host-starved kills in one job "
+            f"(limit < {HOST_STARVED_FAIL_COUNT}; repeated kills need investigation)"
+        )
+        return 1
     return 1 if failing else 0
 
 
