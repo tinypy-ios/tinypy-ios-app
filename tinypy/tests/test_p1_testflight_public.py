@@ -506,3 +506,13 @@ def test_command_line_passes_build_number_and_dry_run(monkeypatch, tmp_path):
     assert (api.read_only, api.explain) == (True, True)
     assert all(method == "GET" for method, _, _ in api.calls)
     assert "- Build: `0.1.0 (4101)`" in (tmp_path / "out" / release.PUBLIC_SUMMARY_NAME).read_text("utf-8")
+
+
+def test_device_ipa_operation_uploads_a_short_lived_plain_ipa():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "          - device-ipa\n" in text.replace("\r\n", "\n")
+    upload = text.replace("\r\n", "\n").split("name: Upload the test-iPhone IPA", 1)[1].split("\n\n", 1)[0]
+    assert "inputs.operation == 'device-ipa'" in upload
+    assert "retention-days: 1" in upload
+    assert "TinyPY-device.ipa" in upload
+    assert release.DEVICE_IPA_NAME == "TinyPY-device.ipa"

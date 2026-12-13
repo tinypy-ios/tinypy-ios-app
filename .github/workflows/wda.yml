@@ -1,0 +1,60 @@
+name: TinyPY WDA
+
+# Development-signs Appium's prebuilt WebDriverAgent runner for the iPhones in ADHOC_DEVICES, so a real-device
+# typing robot can drive TinyPY over USB. The first run also issues the Apple Development identity.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tinypy-ad-hoc
+  cancel-in-progress: false
+
+jobs:
+  wda:
+    if: github.ref == 'refs/heads/tinypy'
+    runs-on: ${{ vars.MAC_RUNNER || 'xcode-27' }}
+    environment: adhoc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch the pinned WebDriverAgent runner and signing tools
+        run: |
+          brew install openssl@3
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/WebDriverAgentRunner-Runner.zip" \
+            https://github.com/appium/WebDriverAgent/releases/download/v16.15.3/WebDriverAgentRunner-Runner.zip
+          curl -fsSL --retry 2 https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/AppleWWDRCAG3.cer" \
+            || echo 'Could not fetch WWDR G3; using the installed macOS chain.'
+
+      - name: Sign WDA
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ADHOC_DEVICES: ${{ secrets.ADHOC_DEVICES }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          DEV_P12_BASE64: ${{ secrets.DEV_P12_BASE64 }}
+          DEV_P12_PASSWORD: ${{ secrets.DEV_P12_PASSWORD }}
+        run: |
+          export OPENSSL_BIN="$(brew --prefix openssl@3)/bin/openssl"
+          python3 -B tinypy/signing/wda.py --runner-zip "$RUNNER_TEMP/WebDriverAgentRunner-Runner.zip" \
+            --output "$RUNNER_TEMP/tinypy-wda"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: TinyPY-WDA
+          path: ${{ runner.temp }}/tinypy-wda/TinyPY-WDA.ipa
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload the encrypted development identity (first run only)
+        uses: actions/upload-artifact@v7
+        with:
+          name: TinyPY-dev-certificate-backup
+          path: ${{ runner.temp }}/tinypy-wda/DEV_P12_BASE64.txt
+          if-no-files-found: ignore
+          retention-days: 1

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Apple setup, artifact preflight, certificate backup, Ad Hoc release, TestFlight upload, or public TestFlight link
+        description: Apple setup, artifact preflight, certificate backup, Ad Hoc release, test-iPhone IPA, TestFlight upload, or public TestFlight link
         type: choice
         required: true
         options:
@@ -12,6 +12,7 @@ on:
           - bootstrap-certificate
           - check-release-inputs
           - release
+          - device-ipa
           - testflight
           - testflight-public
           - renew-certificate
@@ -20,7 +21,7 @@ on:
         type: string
         default: app.tinypy.ios
       ci_run_id:
-        description: Successful tinypy ci run ID (check-release-inputs, release, or testflight)
+        description: Successful tinypy ci run ID (check-release-inputs, release, device-ipa, or testflight)
         type: string
       e2e_run_ids:
         description: E2E run IDs for that build (three typing passes total; lifecycle, migration parts a-c and all sizes per run)
@@ -76,12 +77,12 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-python@v5
-        if: inputs.operation == 'release' || inputs.operation == 'testflight'
+        if: inputs.operation == 'release' || inputs.operation == 'device-ipa' || inputs.operation == 'testflight'
         with:
           python-version: '3.12'
 
       - name: Check release inputs before signing
-        if: inputs.operation == 'release' || inputs.operation == 'testflight'
+        if: inputs.operation == 'release' || inputs.operation == 'device-ipa' || inputs.operation == 'testflight'
         env:
           GH_TOKEN: ${{ github.token }}
           CI_RUN_ID: ${{ inputs.ci_run_id }}
@@ -98,7 +99,7 @@ jobs:
           if [[ "$OPERATION" == release ]]; then
             brew install sevenzip
           fi
-          if [[ "$OPERATION" == release || "$OPERATION" == testflight ]]; then
+          if [[ "$OPERATION" == release || "$OPERATION" == device-ipa || "$OPERATION" == testflight ]]; then
             if ! curl -fsSL --retry 2 https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/AppleWWDRCAG3.cer"; then
               echo 'Could not fetch WWDR G3; checking the installed macOS certificate chain instead.'
             fi
@@ -140,6 +141,15 @@ jobs:
           path: ${{ runner.temp }}/tinypy-release-${{ github.run_attempt }}/TinyPY-Ad-Hoc.7z
           if-no-files-found: error
           retention-days: 3
+
+      - name: Upload the test-iPhone IPA
+        uses: actions/upload-artifact@v7
+        if: inputs.operation == 'device-ipa'
+        with:
+          name: TinyPY-device-ipa
+          path: ${{ runner.temp }}/tinypy-release-${{ github.run_attempt }}/TinyPY-device.ipa
+          if-no-files-found: error
+          retention-days: 1
 
   # External TestFlight testing through the App Store Connect API alone: nothing is built, signed or
   # uploaded, so it needs no Mac and no release-input check.

@@ -21,6 +21,7 @@ from identity import create_identity, load_identity, password, run, signing_keyc
 GROUPS = "com.apple.security.application-groups"
 BETA_REPORTS = "beta-reports-active"
 PROFILE_TYPE = "IOS_APP_ADHOC"
+DEVICE_IPA_NAME = "TinyPY-device.ipa"
 APP_STORE_PROFILE_TYPE = "IOS_APP_STORE"
 SIGNED_IPA_NAME = "TinyPY.ipa"
 TESTFLIGHT_IPA_NAME = "TinyPY-TestFlight.ipa"
@@ -534,11 +535,15 @@ def sign_and_verify(api, scratch, pem, cert_der, app, extension, entitlements):
             print(f"{label}: signed entitlements verified.")
 
 
-def release(api, scratch, source, artifacts, identifier, extension_id, app_group):
-    team, udids, base = development_team(), parse_devices(required("ADHOC_DEVICES")), ota_base()
-    asset_password = password("ADHOC_ASSET_PASSWORD")
-    if asset_password == password("ADHOC_P12_PASSWORD"):
-        raise SigningError("ADHOC_ASSET_PASSWORD must differ from ADHOC_P12_PASSWORD.")
+def release(api, scratch, source, artifacts, identifier, extension_id, app_group, *, device_only=False):
+    """Ad Hoc signing. device_only stops at the signed IPA (installable only on the ADHOC_DEVICES phones) for a
+    cable install on a test iPhone; the full release also writes the OTA page and encrypts the handoff archive."""
+    team, udids = development_team(), parse_devices(required("ADHOC_DEVICES"))
+    if not device_only:
+        base = ota_base()
+        asset_password = password("ADHOC_ASSET_PASSWORD")
+        if asset_password == password("ADHOC_P12_PASSWORD"):
+            raise SigningError("ADHOC_ASSET_PASSWORD must differ from ADHOC_P12_PASSWORD.")
     output = scratch / "ota"
     app, extension, info = stage_app(source, output, identifier, extension_id, app_group)
 
@@ -561,8 +566,12 @@ def release(api, scratch, source, artifacts, identifier, extension_id, app_group
     sign_and_verify(api, scratch, pem, cert_der, app, extension, entitlements)
 
     run(f"Could not package {SIGNED_IPA_NAME}.", "zip", "-q", "-y", "-r", SIGNED_IPA_NAME, "Payload", cwd=output)
-    write_ota(output, base, info)
     artifacts.mkdir(parents=True, exist_ok=True)
+    if device_only:
+        shutil.copyfile(output / SIGNED_IPA_NAME, artifacts / DEVICE_IPA_NAME)
+        print(f"{DEVICE_IPA_NAME} ready for a cable install on {len(udids)} registered iPhones.")
+        return
+    write_ota(output, base, info)
     archive = artifacts.resolve() / "TinyPY-Ad-Hoc.7z"
     run("Could not encrypt the release archive.", "7zz", "a", "-t7z", "-mx=1", "-mhe=on",
         f"-p{asset_password}", str(archive), SIGNED_IPA_NAME, "manifest.plist", "index.html", cwd=output)
@@ -982,7 +991,7 @@ def testflight_public(api, identifier, output, *, build_number=None, group_name=
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("prepare-identifiers", "bootstrap-certificate", "renew-certificate", "release",
-                                              "testflight", "testflight-public"))
+                                              "device-ipa", "testflight", "testflight-public"))
     parser.add_argument("--app", type=Path, default=Path("build/OS64/src/Fcitx5.app"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--build-number", default="", help="testflight-public: build to distribute (default: newest valid)")
@@ -1003,8 +1012,9 @@ def main():
             print(f"App Groups enabled. Associate {group} with both App IDs in the Apple Developer portal.")
         elif args.operation in ("bootstrap-certificate", "renew-certificate"):
             create_identity(api, scratch, args.output, renew=args.operation == "renew-certificate")
-        elif args.operation == "release":
-            release(api, scratch, args.app, args.output, identifier, extension, group)
+        elif args.operation in ("release", "device-ipa"):
+            release(api, scratch, args.app, args.output, identifier, extension, group,
+                    device_only=args.operation == "device-ipa")
         elif args.operation == "testflight-public":
             api.explain, api.read_only = True, args.dry_run
             testflight_public(api, identifier, args.output, build_number=args.build_number.strip() or None,
