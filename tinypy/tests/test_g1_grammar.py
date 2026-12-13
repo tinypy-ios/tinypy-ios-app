@@ -234,7 +234,7 @@ def test_grammar_defaults_and_filter_order() -> None:
         grammar["non_collocation_penalty"],
         grammar["weak_collocation_penalty"],
         grammar["rear_penalty"],
-    ) == (5, 3, -18, -7, -100, -17)
+    ) == (5, 3, -18, -7, -100, -24)
     assert ice["patch"]["translator/contextual_suggestions"] is True
     assert (CONFIG / "lua/emoji_page_filter.lua").is_file()
     everyday = CONFIG / "data/tinypy_everyday.dict.yaml"
