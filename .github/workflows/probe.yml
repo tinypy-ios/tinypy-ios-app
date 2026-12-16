@@ -7,8 +7,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [xcode-27, macos-latest, macos-15, ubuntu-24.04]
+        os: [xcode-27, macos-latest, macos-26, macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
-      - run: uname -a; sw_vers || true; date -u
+      - run: uname -a; sw_vers || true; date -u; ls -d /Applications/Xcode* || true; xcrun simctl list runtimes || true
