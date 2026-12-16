@@ -187,8 +187,8 @@ def test_preflight_downloads_and_checks_each_migration_part(monkeypatch, tmp_pat
     assert not [name for _, name, _ in downloads if name == "tinypy-migration"]
     assert scenarios.count("test_migration_faults") == 3
     output = capsys.readouterr().out
-    # 1 lifecycle + 3 migration parts + 3 screen sizes.
-    assert "3 typing passes and 7 lifecycle, migration part (a/b/c) and screen passes:" in output
+    # 1 lifecycle + 1 stress + 3 migration parts + 3 screen sizes.
+    assert "3 typing passes and 8 lifecycle, stress, migration part (a/b/c) and screen passes:" in output
     assert [line.split("/")[1].split(" attempt")[0] for line in output.splitlines()[2:]] == [
         *(f"simulator ({attempt})" for attempt in (1, 2, 3)),
         *release_inputs.REQUIRED_E2E,

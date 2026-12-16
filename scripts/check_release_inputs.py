@@ -39,6 +39,8 @@ MIGRATION_PARTS = {
 MIGRATION_ARTIFACTS = {f"tinypy-migration-{part}": part for part in MIGRATION_PARTS}
 REQUIRED_E2E = {
     "lifecycle": ("tinypy-lifecycle", "test_full_access_lifecycle"),
+    # A frozen keyboard must block a release.
+    "simulator (stress)": ("tinypy-e2e-stress", "test_expand_collapse_stress"),
     **{
         f"migration ({part})": (name, "test_migration_faults")
         for name, part in MIGRATION_ARTIFACTS.items()
