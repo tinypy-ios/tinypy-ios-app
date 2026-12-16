@@ -435,10 +435,42 @@ def expect_hidden(driver: WebDriver, text: str) -> None:
     typing.element(driver, f"{typing.KEY_PREFIX}p")
 
 
+def _reset_apple_pair_1_counter(
+    driver: WebDriver,
+    centers: dict[str, tuple[int, int]],
+    committed: str,
+    simulator: Simulator | None,
+) -> str:
+    """Restore `苹果` to a fresh recovery counter (`hits == 0`) before retrying pair 1."""
+    hits = (
+        typing.read_apple_blacklist_hits(simulator) if simulator is not None else None
+    )
+    if hits == 0:
+        return committed
+    for _ in range(2):
+        type_pinyin(driver, centers, typing.APPLE_PINYIN)
+        typing.first_candidate(driver)
+        if typing.candidate(driver, typing.APPLE) is not None:
+            typing.clear_composition(driver, committed)
+            break
+        typing.clear_composition(driver, committed)
+        with timing_guards.wait_for_idle_zero(driver):
+            for pinyin, character in zip(("ping", "guo"), APPLE_SINGLE):
+                type_pinyin(driver, centers, pinyin)
+                typing.pick_from_pages(driver, character)
+                committed += character
+        typing.expect_commit(driver, committed)
+    typing.tap(open_delete_menu(driver, centers, typing.APPLE_PINYIN, typing.APPLE))
+    typing.expect_hidden_apple(driver)
+    typing.clear_composition(driver, committed)
+    return committed
+
+
 def recover_apple(
     driver: WebDriver,
     centers: dict[str, tuple[int, int]],
     folder: Path,
+    simulator: Simulator | None = None,
 ) -> dict:
     committed = ""
     first_page: dict[str, bool] = {}
@@ -450,6 +482,12 @@ def recover_apple(
 
     pairs = []
     for pair in (1, 2):
+
+        def reset_pair_1(_attempt: int, _result: dict[str, object]) -> None:
+            nonlocal committed
+            committed = _reset_apple_pair_1_counter(
+                driver, centers, committed, simulator
+            )
 
         def run_pair_attempt(
             _attempt: int, current_pair: int = pair
@@ -477,17 +515,17 @@ def recover_apple(
                             ignored_exceptions=(StaleElementReferenceException,),
                         )
                     if match is None:
-                        t_search = time.monotonic()
-                        typing.pick_from_pages(driver, character)
-                        search_sec = time.monotonic() - t_search
+                        search_stats = typing.pick_from_pages_timed(driver, character)
                         modes.append("search")
                         if stamps:
                             if first_page[character] and poll_stats is not None:
-                                negative_polls = int(poll_stats["negative_polls"])
-                                product_wait_sec = float(
+                                negative_polls += int(poll_stats["negative_polls"])
+                                product_wait_sec += float(
                                     poll_stats["negative_wait_sec"]
                                 )
-                            wd_calls_sec += search_sec
+                            negative_polls += int(search_stats["negative_polls"])
+                            product_wait_sec += float(search_stats["product_wait_sec"])
+                            wd_calls_sec += float(search_stats["wd_calls_sec"])
                     else:
                         t_tap = time.monotonic()
                         typing.tap_points(driver, [typing.center(match)], **CLEAN_TAP)
@@ -516,6 +554,7 @@ def recover_apple(
             run_pair_attempt,
             pair=pair,
             window_sec=typing.RECOVERY_WINDOW_SEC,
+            on_retry=(reset_pair_1 if pair == 1 else None),
         )
         pairs.append(
             {
@@ -551,8 +590,15 @@ def recover_apple_pair(
     centers: dict[str, tuple[int, int]],
     committed: str,
     pair: int,
+    simulator: Simulator | None = None,
 ) -> dict:
     current_committed = committed
+
+    def reset_pair_1(_attempt: int, _result: dict[str, object]) -> None:
+        nonlocal current_committed
+        current_committed = _reset_apple_pair_1_counter(
+            driver, centers, current_committed, simulator
+        )
 
     def run_pair_attempt(_attempt: int) -> dict[str, object]:
         nonlocal current_committed
@@ -573,14 +619,14 @@ def recover_apple_pair(
                     ignored_exceptions=(StaleElementReferenceException,),
                 )
                 if match is None:
-                    t_search = time.monotonic()
-                    typing.pick_from_pages(driver, character)
-                    search_sec = time.monotonic() - t_search
+                    search_stats = typing.pick_from_pages_timed(driver, character)
                     modes.append("search")
                     if stamps:
-                        negative_polls = int(poll_stats["negative_polls"])
-                        product_wait_sec = float(poll_stats["negative_wait_sec"])
-                        wd_calls_sec += search_sec
+                        negative_polls += int(poll_stats["negative_polls"])
+                        product_wait_sec += float(poll_stats["negative_wait_sec"])
+                        negative_polls += int(search_stats["negative_polls"])
+                        product_wait_sec += float(search_stats["product_wait_sec"])
+                        wd_calls_sec += float(search_stats["wd_calls_sec"])
                 else:
                     t_tap = time.monotonic()
                     typing.tap_points(driver, [typing.center(match)], **CLEAN_TAP)
@@ -607,6 +653,7 @@ def recover_apple_pair(
         run_pair_attempt,
         pair=pair,
         window_sec=typing.RECOVERY_WINDOW_SEC,
+        on_retry=(reset_pair_1 if pair == 1 else None),
     )
     return {
         "pair": pair,
@@ -917,7 +964,7 @@ def test_full_access_lifecycle(
         folder,
         records,
         "2-apple-first-recovery-pair-with-full-access-on",
-        lambda: recover_apple_pair(driver, centers, "", 1),
+        lambda: recover_apple_pair(driver, centers, "", 1, simulator=simulator),
     )
     type_pinyin(driver, centers, typing.APPLE_PINYIN)
     assertion(
@@ -988,7 +1035,7 @@ def test_full_access_lifecycle(
         folder,
         records,
         "4-apple-second-recovery-pair-with-full-access-off",
-        lambda: recover_apple_pair(driver, centers, "", 2),
+        lambda: recover_apple_pair(driver, centers, "", 2, simulator=simulator),
     )
     type_pinyin(driver, centers, typing.APPLE_PINYIN)
     apple = typing.wait(driver, 8).until(

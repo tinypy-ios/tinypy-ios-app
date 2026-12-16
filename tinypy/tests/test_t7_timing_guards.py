@@ -639,8 +639,10 @@ def test_product_deadlines_unchanged_and_scenarios_wired_through_timing_guards()
     # All three recovery pair loops use timing_guards (and wait_for_idle_zero).
     assert "timing_guards.retry_recovery_pair(" in typing_src
     assert "timing_guards.wait_for_idle_zero(driver)" in typing_src
+    assert "pick_from_pages_timed(" in typing_src
     assert full_access.count("timing_guards.retry_recovery_pair(") == 2
-    assert full_access.count("timing_guards.wait_for_idle_zero(driver)") == 2
+    assert full_access.count("timing_guards.wait_for_idle_zero(driver)") >= 2
+    assert full_access.count("typing.pick_from_pages_timed(") == 2
 
     # The genuine keyboard freeze in screens (largest) (tinypy-expanded) is NOT retried.
     expanded_block = screens[

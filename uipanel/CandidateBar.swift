@@ -298,6 +298,9 @@ struct CandidateBarView: View {
     .frame(width: width, height: height)
     .scrollIndicators(.hidden)
     .onChange(of: batch) { _ in
+      if gridMetrics != .zero {
+        gridMetrics = .zero
+      }
       proxy.scrollTo(candidateRowID(0), anchor: .top)
     }
   }

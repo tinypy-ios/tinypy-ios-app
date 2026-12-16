@@ -2,6 +2,7 @@ import json
 
 from tinypy.latency import (
     format_summary,
+    parse_expand_toggles,
     parse_log_fields,
     parse_ndjson,
     parse_queue_dispositions,
@@ -166,3 +167,30 @@ def test_parse_and_summarize_probe_queue_dispositions() -> None:
         "host_text_did_change",
     ]
     assert summary3["queue_fields"]["queue_deferred"] == 1
+
+
+def test_parse_expand_toggles_reads_state_and_count() -> None:
+    ndjson = "\n".join(
+        json.dumps(
+            {
+                "timestamp": stamp,
+                "processID": 99,
+                "eventMessage": message,
+            }
+        )
+        for stamp, message in (
+            (
+                "2026-12-16 12:00:01.100000+0000",
+                "event=candidates_expand_toggled t_ns=1000 expanded=1 count=24",
+            ),
+            (
+                "2026-12-16 12:00:01.900000+0000",
+                "event=candidates_expand_toggled t_ns=2000 expanded=0 count=24",
+            ),
+        )
+    )
+    parsed = parse_expand_toggles(ndjson)
+    assert [(item["expanded"], item["count"]) for item in parsed] == [
+        (True, 24),
+        (False, 24),
+    ]
