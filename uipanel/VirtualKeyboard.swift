@@ -446,7 +446,7 @@ public class ViewModel: ObservableObject {
   func pasteClipboardSuggestion() {
     guard !showMenu, let text = clipboardSuggestion.takePresentedText() else { return }
     clipboardSuggestionText = nil
-    client.commitString(text)
+    client.forwardKey(text, "")
   }
 
   func toggleClipboardEntryPin(_ id: UUID) {

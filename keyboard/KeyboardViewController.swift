@@ -814,7 +814,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     }
     guard acceptsFcitxCommands else { return true }
     let documentIdentifier = currentDocumentIdentifier()
-    if !inputQueue.hasPendingEvents, focusedDocumentIdentifier != nil, !documentIdentifier.isEmpty {
+    if !inputQueue.hasPendingEvents, focusedDocumentIdentifier == documentIdentifier,
+      !documentIdentifier.isEmpty
+    {
       return false
     }
     let snapshot = QueuedDocumentSnapshot(
@@ -879,8 +881,6 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
           inputQueue.noteDispatchedEvent(
             documentIdentifier: replay.documentIdentifier, event: event)
           Fcitx.forwardQueuedKey(program, replay.documentIdentifier, key, code)
-        case .voiceKey:
-          break
         }
       }
       return (replay.events.count, 0)
@@ -1175,8 +1175,13 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   public func forwardKey(_ key: String, _ code: String) {
     VoiceRuntime.shared.dismissTransientStatus()
+    guard !key.isEmpty || !code.isEmpty else { return }
     if enqueueInputEvent(.forwardKey(key, code)) { return }
-    guard acceptsFcitxCommands else { return }
+    guard acceptsFcitxCommands, let documentIdentifier = focusedDocumentIdentifier,
+      !documentIdentifier.isEmpty
+    else { return }
+    inputQueue.noteDispatchedEvent(
+      documentIdentifier: documentIdentifier, event: .forwardKey(key, code))
     // documentContextBeforeInput could be all text or text in current line before cursor.
     // In the latter case, it will be '\n' (in Messages/Telegram) or '\r' (in 微信/Tim,
     // which mainly uses \n to trigger send).
@@ -1378,7 +1383,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func commitString(_ commit: String) {
-    guard acceptsFcitxCommands else { return }
+    guard acceptsFcitxCommands, hasAppearedForCurrentAppearance else { return }
     if !hasMarkedText {
       observeCurrentDocumentState()
     }
@@ -1427,6 +1432,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
         return false
       }
       guard currentDocumentIdentifier() == expected.documentIdentifier else { return false }
+    } else {
+      guard currentVoiceDestination() != nil else { return false }
     }
     commitString(text)
     return true
@@ -1485,18 +1492,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func carriageReturn() {
-    guard acceptsFcitxCommands, hasAppearedForCurrentAppearance else {
+    guard acceptsFcitxCommands || isAwaitingAppearance else {
       logQueuedInputDrop(QueuedInputDrop(count: 1, reason: .uncertainSensitiveKey))
       return
     }
-    let documentIdentifier = currentDocumentIdentifier()
-    guard !documentIdentifier.isEmpty,
-      inputQueue.allowsSensitiveAction(for: documentIdentifier)
-    else {
-      logQueuedInputDrop(QueuedInputDrop(count: 1, reason: .uncertainSensitiveKey))
-      return
-    }
-    commitString("\r")
+    forwardKey("\r", "")
   }
 
   public func setPreedit(_ preedit: String, _ caret: Int) {
@@ -1581,10 +1581,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   public func paste() {
     guard acceptsFcitxCommands else { return }
     if let text = UIPasteboard.general.string {
-      commitString(text)
+      forwardKey(text, "")
       // No need to store it, as when user turns off full access, system restarts keyboard.
     } else if !KeyboardViewController.clipboardText.isEmpty {
-      commitString(KeyboardViewController.clipboardText)
+      forwardKey(KeyboardViewController.clipboardText, "")
     }
   }
 

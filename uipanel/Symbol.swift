@@ -157,7 +157,7 @@ struct SymbolView: View {
                   ForEach(category.symbols, id: \.self) { symbol in
                     SymbolButton(symbol: symbol, symbolWidth: category.symbolWidths[symbol]) {
                       client.resetInput()
-                      client.commitString(symbol)
+                      client.forwardKey(symbol, "")
                       if !viewModel.symbolLocked {
                         vm.popDisplayMode()
                       }
