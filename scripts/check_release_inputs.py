@@ -384,7 +384,7 @@ def check_release_inputs(repo, ci_run_id, e2e_run_ids, bundle_id, output):
     print(f"CI {ci_run_id} @ {ci_sha}: OS64 archive and unsigned IPA checked and unpacked")
     print(
         f"Verified {len(passes)} typing passes and {len(required_passes)} "
-        f"lifecycle, migration part ({'/'.join(MIGRATION_PARTS)}) and screen passes:"
+        f"lifecycle, stress, migration part ({'/'.join(MIGRATION_PARTS)}) and screen passes:"
     )
     for verified in passes + required_passes:
         print(f"  {verified}")
