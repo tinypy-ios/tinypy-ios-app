@@ -81,20 +81,27 @@ def test_gap1_direct_inserts_respect_gate_order_and_unproved_fields(path: str) -
     assert field_a.text == "★"
     assert ctrl.drops == []
 
-    # 2. Unidentified host (never gives an identifier): same behavior as ordinary keys
-    #    (never writes into an empty-ID field; multiline text drops as uncertain_sensitive_key).
+    # 2. Unidentified host (never gives an identifier):
+    #    - Rule 1: with an empty queue after viewDidAppear, direct inserts write synchronously
+    #      to the field on screen (matching shipped 5201), including multiline text.
+    #    - Rules 2 & 5: once an earlier key is queued, single-line direct inserts queue behind it
+    #      and multiline inserts drop as uncertain_sensitive_key.
     no_id_field = FakeField("", text="")
     ctrl_noid = SimulatedKeyboardController(active_field=no_id_field)
     ctrl_noid.view_will_appear()
     ctrl_noid.view_did_appear()
     trigger(ctrl_noid, "★")
-    assert no_id_field.text == ""
-    assert ctrl_noid.gate.has_pending_events
     trigger(ctrl_noid, "line1\nline2")
+    assert no_id_field.text == "★line1\nline2"
+    assert not ctrl_noid.gate.has_pending_events
+    assert ctrl_noid.drops == []
+
+    ctrl_noid.press(QueuedInputEvent.key_pressed("k"))
+    assert ctrl_noid.gate.has_pending_events
+    trigger(ctrl_noid, "☆")
     trigger(ctrl_noid, "line1\r\nline2")
-    assert no_id_field.text == ""
+    assert no_id_field.text == "★line1\nline2"
     assert ctrl_noid.drops == [
-        QueuedInputDrop(1, DropReason.UNCERTAIN_SENSITIVE_KEY),
         QueuedInputDrop(1, DropReason.UNCERTAIN_SENSITIVE_KEY),
     ]
 
@@ -291,18 +298,21 @@ def test_gap4_direct_forward_key_compares_identity_and_records_event() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Gap 5: Key before viewDidAppear (known identity delivers; no identity drops)
+# Gap 5: Pre-appear keys drop (unreachable helper removed); Rule 4 known identity is proof
 # ---------------------------------------------------------------------------
 
 
-def test_gap5_pre_appear_key_with_known_identity_delivers_even_after_unchanged_text_did_change() -> (
+def test_gap5_unreachable_pre_appear_known_identity_removed_and_rule4_known_identity_is_proof() -> (
     None
 ):
+    # Unreachable enqueueWithKnownIdentityBeforeAppear was removed in KB7.
+    gate_src = GATE_SWIFT.read_text(encoding="utf-8")
+    assert "enqueueWithKnownIdentityBeforeAppear" not in gate_src
+
+    # Any key pressed before viewDidAppear drops as unprovedOrigin.
     gate = QueuedInputGateModel()
     gate.will_appear(1)
     snap_a = DocumentSnapshot("doc-A", DocumentContext(has_text=True, before="hi"))
-
-    # Press 'n' before viewDidAppear with known press-time identity doc-A.
     outcome = gate.enqueue(
         QueuedInputEvent.key_pressed("n"),
         snapshot=snap_a,
@@ -310,21 +320,6 @@ def test_gap5_pre_appear_key_with_known_identity_delivers_even_after_unchanged_t
     )
     assert outcome.kind == "queued"
     assert outcome.dropped is None
-    assert gate.ownership.kind == "owned"
-
-    # Host sends textDidChange with unchanged text before viewDidAppear.
-    assert (
-        gate.note_host_change(HostChangeSignal.TEXT_DID_CHANGE, snapshot=snap_a) is None
-    )
-    assert gate.has_pending_events
-
-    # Also survives a nil-snapshot textDidChange before viewDidAppear as long as delivery matches.
-    assert (
-        gate.note_host_change(HostChangeSignal.TEXT_DID_CHANGE, snapshot=None) is None
-    )
-    assert gate.has_pending_events
-
-    # viewDidAppear confirms the same unchanged doc-A -> delivers 'n'!
     res = gate.did_appear(
         generation=1,
         accepts_input=True,
@@ -333,36 +328,48 @@ def test_gap5_pre_appear_key_with_known_identity_delivers_even_after_unchanged_t
         confirm=lambda: snap_a,
         snapshot=snap_a,
     )
-    assert res.kind == "replay"
-    assert res.replay is not None
-    assert res.replay.document_identifier == "doc-A"
-    assert res.replay.events == (QueuedInputEvent.key_pressed("n"),)
-
-
-def test_gap5_pre_appear_key_with_known_identity_drops_if_field_changes_before_appear() -> (
-    None
-):
-    gate = QueuedInputGateModel()
-    gate.will_appear(1)
-    snap_a = DocumentSnapshot("doc-A", DocumentContext(has_text=False))
-    snap_b = DocumentSnapshot("doc-B", DocumentContext(has_text=False))
-
-    gate.enqueue(
-        QueuedInputEvent.key_pressed("n"),
-        snapshot=snap_a,
-        focused_document_identifier=None,
-    )
-    res = gate.did_appear(
-        generation=1,
-        accepts_input=True,
-        is_probe=False,
-        focused_document_identifier=None,
-        confirm=lambda: snap_b,
-        snapshot=snap_b,
-    )
     assert res.kind == "droppedAndFocus"
-    assert res.dropped == QueuedInputDrop(1, DropReason.DOCUMENT_CHANGED)
-    assert res.document_identifier == "doc-B"
+    assert res.dropped == QueuedInputDrop(1, DropReason.UNPROVED_ORIGIN)
+    assert res.document_identifier == "doc-A"
+
+    # Rule 4 (after appear): known press-time identity doc-B delivers even if B's text changes,
+    # and drops only when the host switches to another field doc-C.
+    snap_b1 = DocumentSnapshot("doc-B", DocumentContext(has_text=True, before="pre"))
+    snap_b2 = DocumentSnapshot("doc-B", DocumentContext(has_text=True, before="pre!"))
+    snap_c = DocumentSnapshot("doc-C", DocumentContext(has_text=False))
+    out_b = gate.enqueue(
+        QueuedInputEvent.key_pressed("x"),
+        snapshot=snap_b1,
+        focused_document_identifier="doc-A",
+    )
+    assert out_b.kind == "queued" and out_b.should_resolve
+    assert (
+        gate.note_host_change(HostChangeSignal.TEXT_DID_CHANGE, snapshot=snap_b2)
+        is None
+    )
+    res_b = gate.resolve(
+        snapshot=snap_b2,
+        focused_document_identifier="doc-A",
+        confirm=lambda: snap_b2,
+    )
+    assert res_b.kind == "replay" and res_b.replay is not None
+    assert res_b.replay.document_identifier == "doc-B"
+    assert res_b.replay.events == (QueuedInputEvent.key_pressed("x"),)
+
+    out_b2 = gate.enqueue(
+        QueuedInputEvent.key_pressed("y"),
+        snapshot=snap_b1,
+        focused_document_identifier="doc-A",
+    )
+    assert out_b2.kind == "queued"
+    res_c = gate.resolve(
+        snapshot=snap_c,
+        focused_document_identifier="doc-A",
+        confirm=lambda: snap_c,
+    )
+    assert res_c.kind == "droppedAndFocus"
+    assert res_c.dropped == QueuedInputDrop(1, DropReason.DOCUMENT_CHANGED)
+    assert res_c.document_identifier == "doc-C"
 
 
 def test_pre_appear_key_without_press_time_identity_drops_as_decided_safe_choice() -> (

@@ -142,6 +142,11 @@ void IosFrontend::forwardKey(const std::string &program,
     SwiftFrontend::forwardKeyAsync(program, documentIdentifier, key, code);
 }
 
+void IosFrontend::finishQueuedReplay(const std::string &program,
+                                     uint64_t replayID) {
+    SwiftFrontend::finishQueuedReplayAsync(program, replayID);
+}
+
 void IosFrontend::focusIn(const std::string &program,
                           const std::string &documentIdentifier) {
     auto &ic = prepareInputContext(program, documentIdentifier, false);

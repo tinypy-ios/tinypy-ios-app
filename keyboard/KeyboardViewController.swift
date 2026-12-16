@@ -80,6 +80,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private var isAwaitingAppearance = false
   private var appearanceGeneration: UInt64 = 0
   private var inputQueue = QueuedInputGate()
+  private var lastCheckedDocumentIdentifier = ""
+  private var activeClipboardSuggestionText: String?
+  private var queuedClipboardSuggestionText: String?
+  private var inFlightClipboardSuggestionText: String?
   private var viewWillAppearUptimeNanoseconds: UInt64 = 0
   private var documentState: UndoRedoDocumentState?
   private var focusedDocumentIdentifier: String?
@@ -782,6 +786,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   private func logQueuedInputDrop(_ dropped: QueuedInputDrop?) {
     guard let dropped, dropped.count > 0 else { return }
+    if queuedClipboardSuggestionText != nil, !inputQueue.hasPendingEvents {
+      queuedClipboardSuggestionText = nil
+      vm.completeClipboardSuggestion(inserted: false)
+    }
     let line =
       "event=appearance_cancelled reason=\(dropped.reason.rawValue)"
       + " queue_dropped=\(dropped.count) queue_reason=\(dropped.reason.rawValue)"
@@ -789,53 +797,88 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   private func handleHostChangeSignal(_ signal: QueuedHostChangeSignal) {
+    guard inputQueue.hasPendingEvents else { return }
     let snapshot = hasAppearedForCurrentAppearance ? currentDocumentSnapshot() : nil
     logQueuedInputDrop(inputQueue.noteHostChange(signal, snapshot: snapshot))
   }
 
+  private var canRunDirectProxyEdit: Bool {
+    acceptsFcitxCommands && hasAppearedForCurrentAppearance
+      && !inputQueue.hasPendingEvents && !inputQueue.hasInFlightReplay
+  }
+
+  private func clearInFlightClipboardSuggestion() {
+    guard inFlightClipboardSuggestionText != nil else { return }
+    inFlightClipboardSuggestionText = nil
+    vm.completeClipboardSuggestion(inserted: false)
+  }
+
   private func recordOwnDocumentContext() {
-    guard hasAppearedForCurrentAppearance else { return }
-    inputQueue.noteOwnDocumentContext(currentDocumentSnapshot())
+    guard hasAppearedForCurrentAppearance, let state = documentState, !state.identifier.isEmpty
+    else { return }
+    let hasText =
+      state.contextBeforeInput?.isEmpty == false || state.selectedText?.isEmpty == false
+      || state.contextAfterInput?.isEmpty == false
+    let context = QueuedDocumentContext(
+      hasText: hasText ? true : nil,
+      contextBeforeInput: state.contextBeforeInput,
+      selectedText: state.selectedText,
+      contextAfterInput: state.contextAfterInput
+    )
+    inputQueue.noteOwnDocumentContext(
+      QueuedDocumentSnapshot(identifier: state.identifier, context: context)
+    )
+  }
+
+  private func finishEnqueue(
+    _ outcome: QueuedInputEnqueueOutcome, afterAppear: Bool
+  ) -> (Bool, Bool) {
+    switch outcome {
+    case .ignored:
+      if activeClipboardSuggestionText != nil { vm.completeClipboardSuggestion(inserted: false) }
+      return (afterAppear || !acceptsFcitxCommands, false)
+    case .dispatchDirectly:
+      return (false, false)
+    case .queued(let dropped, let shouldResolve):
+      logQueuedInputDrop(dropped)
+      if let suggestion = activeClipboardSuggestionText {
+        if dropped?.reason == .uncertainSensitiveKey {
+          vm.completeClipboardSuggestion(inserted: false)
+        } else {
+          queuedClipboardSuggestionText = suggestion
+        }
+      }
+      return (true, shouldResolve)
+    }
   }
 
   private func enqueueInputEvent(_ action: QueuedInputEvent) -> Bool {
     if isAwaitingAppearance {
       let outcome = inputQueue.enqueue(
         action, snapshot: nil, focusedDocumentIdentifier: focusedDocumentIdentifier)
-      switch outcome {
-      case .ignored:
-        return !acceptsFcitxCommands
-      case .dispatchDirectly:
-        return false
-      case .queued(let dropped, _):
-        logQueuedInputDrop(dropped)
-        return true
-      }
+      return finishEnqueue(outcome, afterAppear: false).0
     }
-    guard acceptsFcitxCommands else { return true }
+    guard acceptsFcitxCommands else {
+      if activeClipboardSuggestionText != nil { vm.completeClipboardSuggestion(inserted: false) }
+      return true
+    }
     let documentIdentifier = currentDocumentIdentifier()
-    if !inputQueue.hasPendingEvents, focusedDocumentIdentifier == documentIdentifier,
-      !documentIdentifier.isEmpty
-    {
-      return false
+    lastCheckedDocumentIdentifier = documentIdentifier
+    if !inputQueue.hasPendingEvents, !inputQueue.blocksNewInput(for: documentIdentifier) {
+      if action.isDirectInsert
+        || (focusedDocumentIdentifier == documentIdentifier && !documentIdentifier.isEmpty)
+      {
+        return false
+      }
     }
     let snapshot = QueuedDocumentSnapshot(
       identifier: documentIdentifier,
-      context: currentDocumentContext())
+      context: inputQueue.needsContext(for: documentIdentifier) ? currentDocumentContext() : .empty)
     let outcome = inputQueue.enqueue(
       action, snapshot: snapshot, focusedDocumentIdentifier: focusedDocumentIdentifier)
-    switch outcome {
-    case .ignored:
-      return true
-    case .dispatchDirectly:
-      return false
-    case .queued(let dropped, let shouldResolve):
-      logQueuedInputDrop(dropped)
-      if shouldResolve {
-        updateInputDocument(documentIdentifier)
-      }
-      return true
-    }
+    let (handled, shouldResolve) = finishEnqueue(outcome, afterAppear: true)
+    if shouldResolve { updateInputDocument(documentIdentifier) }
+    return handled
   }
 
   @discardableResult
@@ -868,20 +911,45 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
         focusInputContext(replay.documentIdentifier)
         Fcitx.resetInput(program, replay.documentIdentifier)
       }
-      let state = UndoRedoDocumentState(
-        identifier: replay.snapshot.identifier,
-        contextBeforeInput: replay.snapshot.context.contextBeforeInput,
-        selectedText: replay.snapshot.context.selectedText,
-        contextAfterInput: replay.snapshot.context.contextAfterInput)
+      var state = replay.snapshot.map { snapshot in
+        UndoRedoDocumentState(
+          identifier: snapshot.identifier,
+          contextBeforeInput: snapshot.context.contextBeforeInput,
+          selectedText: snapshot.context.selectedText,
+          contextAfterInput: snapshot.context.contextAfterInput)
+      }
+      var dispatchedAsync = false
       for event in replay.events {
         switch event {
         case .keyPressed(let key, let code, let modifiers):
           submitKey(key, code, modifiers, documentSnapshot: state)
+          dispatchedAsync = true
         case .forwardKey(let key, let code):
           inputQueue.noteDispatchedEvent(
             documentIdentifier: replay.documentIdentifier, event: event)
-          Fcitx.forwardQueuedKey(program, replay.documentIdentifier, key, code)
+          if dispatchedAsync {
+            if code.isEmpty, queuedClipboardSuggestionText == key {
+              queuedClipboardSuggestionText = nil
+              inFlightClipboardSuggestionText = key
+            }
+            Fcitx.forwardQueuedKey(program, replay.documentIdentifier, key, code)
+          } else {
+            Fcitx.resetInput(program, replay.documentIdentifier)
+            performForwardedKey(key, code)
+            state = nil
+            if code.isEmpty, queuedClipboardSuggestionText == key {
+              queuedClipboardSuggestionText = nil
+              vm.completeClipboardSuggestion(inserted: true)
+            }
+          }
+        case .commitCandidatesThenInsert(let inputContext, let text):
+          commitPanelCandidatesThenInsert(inputContext, text)
+          dispatchedAsync = true
         }
+      }
+      if dispatchedAsync {
+        let replayID = inputQueue.beginReplay(for: replay.documentIdentifier)
+        Fcitx.finishQueuedReplay(program, replayID)
       }
       return (replay.events.count, 0)
     }
@@ -905,13 +973,17 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       let reason: QueuedInputDropReason = isProbe ? .fullAccessProbe : .configSync
       return (0, discardQueuedInputEvents(reason: reason))
     }
-    let context = inputQueue.hasPendingEvents ? currentDocumentContext() : .empty
+    let needsContext =
+      inputQueue.hasPendingEvents && inputQueue.needsContext(for: documentIdentifier)
+    let context = needsContext ? currentDocumentContext() : .empty
     let snapshot = QueuedDocumentSnapshot(identifier: documentIdentifier, context: context)
     let resolution = inputQueue.resolve(
       snapshot: snapshot,
       focusedDocumentIdentifier: focusedDocumentIdentifier
     ) {
-      currentDocumentSnapshot()
+      needsContext
+        ? currentDocumentSnapshot()
+        : QueuedDocumentSnapshot(identifier: currentDocumentIdentifier(), context: .empty)
     }
     return applyQueuedResolution(resolution)
   }
@@ -941,6 +1013,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     isAwaitingAppearance = true
     hasAppearedForCurrentAppearance = false
     acceptsFcitxCommands = false
+    clearInFlightClipboardSuggestion()
     logQueuedInputDrop(inputQueue.willAppear(generation: appearanceGeneration))
     lastFullAccessProbeAnswer = nil
     logLatency("view_will_appear")
@@ -1052,6 +1125,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     isAwaitingAppearance = false
     hasAppearedForCurrentAppearance = false
     acceptsFcitxCommands = false
+    clearInFlightClipboardSuggestion()
     logQueuedInputDrop(inputQueue.willDisappear(generation: appearanceGeneration))
     if let focusedDocumentIdentifier {
       Fcitx.focusOut(program, focusedDocumentIdentifier)
@@ -1175,13 +1249,64 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   public func forwardKey(_ key: String, _ code: String) {
     VoiceRuntime.shared.dismissTransientStatus()
-    guard !key.isEmpty || !code.isEmpty else { return }
+    let suggestion = vm.takePendingClipboardSuggestion() ? key : nil
+    guard !key.isEmpty || !code.isEmpty else {
+      if suggestion != nil { vm.completeClipboardSuggestion(inserted: false) }
+      return
+    }
+    activeClipboardSuggestionText = suggestion
+    defer { activeClipboardSuggestionText = nil }
     if enqueueInputEvent(.forwardKey(key, code)) { return }
-    guard acceptsFcitxCommands, let documentIdentifier = focusedDocumentIdentifier,
-      !documentIdentifier.isEmpty
+    guard acceptsFcitxCommands, hasAppearedForCurrentAppearance else {
+      if suggestion != nil { vm.completeClipboardSuggestion(inserted: false) }
+      return
+    }
+    let documentIdentifier = lastCheckedDocumentIdentifier
+    if !documentIdentifier.isEmpty {
+      if focusedDocumentIdentifier != documentIdentifier {
+        focusInputContext(documentIdentifier)
+        Fcitx.resetInput(program, documentIdentifier)
+        if documentIdentifier != traitsDocumentIdentifier {
+          refreshInputTraits(for: documentIdentifier)
+        }
+      }
+      inputQueue.noteDispatchedEvent(
+        documentIdentifier: documentIdentifier, event: .forwardKey(key, code))
+    }
+    performForwardedKey(key, code)
+    if suggestion != nil { vm.completeClipboardSuggestion(inserted: true) }
+  }
+
+  public func deliverForwardedKey(_ key: String, _ code: String) {
+    guard acceptsFcitxCommands, hasAppearedForCurrentAppearance else { return }
+    guard !key.isEmpty || !code.isEmpty else { return }
+    performForwardedKey(key, code)
+    if code.isEmpty, inFlightClipboardSuggestionText == key {
+      inFlightClipboardSuggestionText = nil
+      vm.completeClipboardSuggestion(inserted: true)
+    }
+  }
+
+  public func finishQueuedReplay(_ replayID: UInt64) {
+    guard inputQueue.finishReplay(replayID) else { return }
+    clearInFlightClipboardSuggestion()
+    guard acceptsFcitxCommands, hasAppearedForCurrentAppearance,
+      inputQueue.hasPendingEvents
     else { return }
-    inputQueue.noteDispatchedEvent(
-      documentIdentifier: documentIdentifier, event: .forwardKey(key, code))
+    updateInputDocument(currentDocumentIdentifier())
+  }
+
+  public func commitCandidatesThenInsert(_ inputContext: String, _ text: String) {
+    VoiceRuntime.shared.dismissTransientStatus()
+    guard !inputContext.isEmpty, !text.isEmpty else { return }
+    if isAwaitingAppearance || inputQueue.hasPendingEvents || inputQueue.hasInFlightReplay {
+      if enqueueInputEvent(.commitCandidatesThenInsert(inputContext, text)) { return }
+    }
+    guard acceptsFcitxCommands, hasAppearedForCurrentAppearance else { return }
+    commitPanelCandidatesThenInsert(inputContext, text)
+  }
+
+  private func performForwardedKey(_ key: String, _ code: String) {
     // documentContextBeforeInput could be all text or text in current line before cursor.
     // In the latter case, it will be '\n' (in Messages/Telegram) or '\r' (in 微信/Tim,
     // which mainly uses \n to trigger send).
@@ -1297,7 +1422,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func resetInput() {
-    guard acceptsFcitxCommands else { return }
+    guard acceptsFcitxCommands, !inputQueue.hasPendingEvents, !inputQueue.hasInFlightReplay else {
+      return
+    }
     Fcitx.resetInput(program, currentDocumentIdentifier())
   }
 
@@ -1561,7 +1688,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func cut() {
-    guard acceptsFcitxCommands else { return }
+    guard canRunDirectProxyEdit else { return }
     if let text = hostTextSelected() {
       observeCurrentDocumentState()
       writeToClipboard(text)
@@ -1652,7 +1779,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func undo() {
-    guard acceptsFcitxCommands else { return }
+    guard canRunDirectProxyEdit else { return }
     resetInput()
     let state = currentDocumentState()
     undoRedoManager.undo(from: state) { replacement in
@@ -1664,7 +1791,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   }
 
   public func redo() {
-    guard acceptsFcitxCommands else { return }
+    guard canRunDirectProxyEdit else { return }
     resetInput()
     let state = currentDocumentState()
     undoRedoManager.redo(from: state) { replacement in
@@ -1692,7 +1819,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
         observeCurrentDocumentState()
         updateTextIsEmpty()
       }
-    } else if step < 0 {
+      return
+    }
+    guard canRunDirectProxyEdit else { return }
+    if step < 0 {
       if !isSlidingBackspace {
         observeCurrentDocumentState()
         isSlidingBackspace = true
