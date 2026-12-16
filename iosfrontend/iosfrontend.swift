@@ -61,6 +61,13 @@ public func forwardKeyAsync(
 ) {
   DispatchQueue.main.async {
     guard let client, client.isCurrentDocument(program, documentIdentifier) else { return }
-    client.forwardKey(key, code)
+    client.deliverForwardedKey(key, code)
+  }
+}
+
+public func finishQueuedReplayAsync(_ program: String, _ replayID: UInt64) {
+  DispatchQueue.main.async {
+    guard let client, client.isCurrentProgram(program) else { return }
+    client.finishQueuedReplay(replayID)
   }
 }

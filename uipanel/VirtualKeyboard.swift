@@ -120,6 +120,7 @@ public class ViewModel: ObservableObject {
   private var clipboardOperationID: UInt64 = 0
   private var appliedClipboardOperationID: UInt64 = 0
   private var clipboardSuggestion = ClipboardSuggestionState()
+  private var pendingClipboardSuggestion = false
 
   // XXX: In iPad floating state, switching to fcitx5 causes layout shift due to unstable width.
   @Published var totalHeight: CGFloat = getDefaultTotalHeight()
@@ -439,12 +440,30 @@ public class ViewModel: ObservableObject {
   }
 
   func dismissClipboardSuggestion() {
+    pendingClipboardSuggestion = false
     clipboardSuggestion.dismiss()
     clipboardSuggestionText = nil
   }
 
+  public func takePendingClipboardSuggestion() -> Bool {
+    guard pendingClipboardSuggestion else { return false }
+    pendingClipboardSuggestion = false
+    return true
+  }
+
+  public func completeClipboardSuggestion(inserted: Bool) {
+    pendingClipboardSuggestion = false
+    if inserted {
+      clipboardSuggestion.dismiss()
+      clipboardSuggestionText = nil
+    } else {
+      updateClipboardSuggestionText()
+    }
+  }
+
   func pasteClipboardSuggestion() {
-    guard !showMenu, let text = clipboardSuggestion.takePresentedText() else { return }
+    guard !showMenu, let text = clipboardSuggestion.presentedText else { return }
+    pendingClipboardSuggestion = true
     clipboardSuggestionText = nil
     client.forwardKey(text, "")
   }

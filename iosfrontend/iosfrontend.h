@@ -9,6 +9,7 @@
 #include <fcitx/focusgroup.h>
 #include <fcitx/instance.h>
 
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 
@@ -79,6 +80,7 @@ class IosFrontend : public AddonInstance {
     void forwardKey(const std::string &program,
                     const std::string &documentIdentifier,
                     const std::string &key, const std::string &code);
+    void finishQueuedReplay(const std::string &program, uint64_t replayID);
     void focusIn(const std::string &program,
                  const std::string &documentIdentifier);
     void focusOut(const std::string &program,

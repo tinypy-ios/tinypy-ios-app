@@ -77,6 +77,12 @@ void forwardQueuedKey(const char *p, const char *d, const char *k,
     });
 }
 
+void finishQueuedReplay(const char *p, uint64_t replayID) {
+    std::string program = p;
+    dispatcher->schedule(
+        [=] { frontend->finishQueuedReplay(program, replayID); });
+}
+
 void resetInput(const char *p, const char *d) {
     std::string program = p, documentIdentifier = d;
     dispatcher->schedule(

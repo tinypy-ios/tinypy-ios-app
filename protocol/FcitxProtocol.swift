@@ -37,6 +37,9 @@ public protocol FcitxProtocol: AnyObject {
   func isCurrentProgram(_ program: String) -> Bool
   func keyPressed(_ key: String, _ code: String, _ modifiers: UInt32)
   func forwardKey(_ key: String, _ code: String)
+  func deliverForwardedKey(_ key: String, _ code: String)
+  func finishQueuedReplay(_ replayID: UInt64)
+  func commitCandidatesThenInsert(_ inputContext: String, _ text: String)
   func carriageReturn()
   func resetInput()
   func triggerUnicode()

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 void startFcitx(const char *appBundlePath, const char *xdgDataDirs,
@@ -17,6 +18,7 @@ void processKey(const char *program, const char *documentIdentifier,
                 unsigned int anchor, bool reset);
 void forwardQueuedKey(const char *program, const char *documentIdentifier,
                       const char *key, const char *code);
+void finishQueuedReplay(const char *program, uint64_t replayID);
 void resetInput(const char *program, const char *documentIdentifier);
 void triggerUnicode(const char *program, const char *documentIdentifier);
 void triggerQuickPhrase(const char *program, const char *documentIdentifier);

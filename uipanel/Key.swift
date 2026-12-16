@@ -40,6 +40,10 @@ func getShadow(_ colorScheme: ColorScheme) -> Color {
   return colorScheme == .dark ? darkShadow : lightShadow
 }
 
+public func commitPanelCandidatesThenInsert(_ inputContext: String, _ text: String) {
+  commitCandidatesThenInsert(inputContext, text)
+}
+
 func adjustFontSize(_ text: String, _ fontSize: CGFloat, _ widthLimit: CGFloat) -> CGFloat {
   let textWidth = getTextWidth(text, fontSize)
   return textWidth <= widthLimit ? fontSize : fontSize * widthLimit / textWidth
@@ -121,7 +125,7 @@ struct KeyView: View {
             return {
               logKeyTouch()
               if forward && vm.isNumberOrSymbolLayer && !vm.inputContext.isEmpty {
-                commitCandidatesThenInsert(vm.inputContext, key)
+                client.commitCandidatesThenInsert(vm.inputContext, key)
               } else if forward {
                 client.resetInput()
                 client.forwardKey(key, code)
