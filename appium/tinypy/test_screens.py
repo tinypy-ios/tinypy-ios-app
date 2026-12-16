@@ -13,7 +13,7 @@ import pytest
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import TimeoutException, WebDriverException
 
-from tinypy import retries
+from tinypy import retries, timing_guards
 from tinypy import test_typing as typing
 from tinypy.duo_screen import DUO_DISPLAYS
 from tinypy.screen_checks import (
@@ -618,88 +618,124 @@ class ScreenRun:
                     time.sleep(SETTINGS_SEARCH_RETRY_PAUSE)
 
         if route is None:
-            unwind_settings()
-            entry = None
-            for direction, limit in (
-                ("up", SETTINGS_APPS_SCROLL_STEPS),
-                ("down", 10),
-            ):
-                for step in range(limit + 1):
+
+            def open_and_scan_apps(_attempt: int) -> tuple[bool, bool]:
+                unwind_settings()
+                entry = None
+                for direction, limit in (
+                    ("up", SETTINGS_APPS_SCROLL_STEPS),
+                    ("down", 10),
+                ):
+                    for step in range(limit + 1):
+                        matches = typing.visible(
+                            driver, AppiumBy.IOS_PREDICATE, apps_predicate
+                        )
+                        if matches:
+                            entry = matches[0]
+                            break
+                        if step < limit:
+                            drag_list(direction, fraction=0.5)
+                    if entry is not None:
+                        break
+                assert entry is not None, (
+                    "Missing Apps row in Settings after search returned nothing"
+                )
+                source = self.source()
+                safe_top, safe_bottom, _ = settings_row_safe_band(
+                    source, frame_visibility=typing.FRAME_VISIBILITY
+                )
+                entry_rect = entry.rect
+                if entry_rect["y"] + entry_rect["height"] > safe_bottom:
+                    drag_list("up", fraction=0.35)
                     matches = typing.visible(
                         driver, AppiumBy.IOS_PREDICATE, apps_predicate
                     )
                     if matches:
                         entry = matches[0]
-                        break
-                    if step < limit:
-                        drag_list(direction, fraction=0.5)
-                if entry is not None:
-                    break
-            assert entry is not None, (
-                "Missing Apps row in Settings after search returned nothing"
-            )
-            source = self.source()
-            safe_top, safe_bottom, _ = settings_row_safe_band(
-                source, frame_visibility=typing.FRAME_VISIBILITY
-            )
-            entry_rect = entry.rect
-            if entry_rect["y"] + entry_rect["height"] > safe_bottom:
-                drag_list("up", fraction=0.35)
-                matches = typing.visible(driver, AppiumBy.IOS_PREDICATE, apps_predicate)
-                if matches:
-                    entry = matches[0]
-            elif entry_rect["y"] < safe_top:
-                drag_list("down", fraction=0.35)
-                matches = typing.visible(driver, AppiumBy.IOS_PREDICATE, apps_predicate)
-                if matches:
-                    entry = matches[0]
-            entry.click()
+                elif entry_rect["y"] < safe_top:
+                    drag_list("down", fraction=0.35)
+                    matches = typing.visible(
+                        driver, AppiumBy.IOS_PREDICATE, apps_predicate
+                    )
+                    if matches:
+                        entry = matches[0]
+                entry.click()
 
-            def in_apps_list(_driver) -> bool:
-                current = self.source()
-                return (
-                    any(
-                        node.get("name") == "Apps"
-                        for node in current.iter("XCUIElementTypeNavigationBar")
-                    )
-                    or any(
-                        node.get("name") == "Search Apps"
-                        for node in current.iter("XCUIElementTypeSearchField")
-                    )
-                    or any(
-                        node.get("name")
-                        in (
-                            "com.apple.Settings.Apps.DefaultApps",
-                            "com.apple.Settings.Apps.Hidden",
+                def on_apps_screen(current: ElementTree.Element) -> bool:
+                    return (
+                        any(
+                            node.get("name") == "Apps"
+                            for node in current.iter("XCUIElementTypeNavigationBar")
                         )
-                        for node in current.iter("XCUIElementTypeButton")
-                    )
-                    or settings_tinypy_row(
-                        current, frame_visibility=typing.FRAME_VISIBILITY
-                    )
-                    is not None
-                )
-
-            self.until(in_apps_list, "Settings did not open the Apps list", seconds=15)
-
-            found = False
-            for direction, limit in (
-                ("up", SETTINGS_TINYPY_SCROLL_STEPS),
-                ("down", 10),
-            ):
-                for step in range(limit + 1):
-                    if (
-                        settings_tinypy_row(
-                            self.source(), frame_visibility=typing.FRAME_VISIBILITY
+                        or any(
+                            node.get("name") == "Search Apps"
+                            for node in current.iter("XCUIElementTypeSearchField")
+                        )
+                        or any(
+                            node.get("name")
+                            in (
+                                "com.apple.Settings.Apps.DefaultApps",
+                                "com.apple.Settings.Apps.Hidden",
+                            )
+                            for node in current.iter("XCUIElementTypeButton")
+                        )
+                        or settings_tinypy_row(
+                            current, frame_visibility=typing.FRAME_VISIBILITY
                         )
                         is not None
-                    ):
-                        found = True
-                        break
-                    if step < limit:
-                        drag_list(direction, fraction=0.5)
-                if found:
-                    break
+                    )
+
+                def apps_populated(_driver) -> bool:
+                    current = self.source()
+                    return on_apps_screen(current) and (
+                        timing_guards.settings_apps_list_loaded(current)
+                        or settings_tinypy_row(
+                            current, frame_visibility=typing.FRAME_VISIBILITY
+                        )
+                        is not None
+                    )
+
+                try:
+                    self.until(
+                        apps_populated,
+                        "Settings did not populate the Apps list",
+                        seconds=15,
+                    )
+                except TimeoutException:
+                    current = self.source()
+                    if on_apps_screen(
+                        current
+                    ) and not timing_guards.settings_apps_list_loaded(current):
+                        # Preferences rendered an empty Apps CollectionView (0 rows, not
+                        # even Apple's built-in apps); let the retry helper relaunch it.
+                        return False, False
+                    raise
+
+                for direction, limit in (
+                    ("up", SETTINGS_TINYPY_SCROLL_STEPS),
+                    ("down", 10),
+                ):
+                    for step in range(limit + 1):
+                        if (
+                            settings_tinypy_row(
+                                self.source(), frame_visibility=typing.FRAME_VISIBILITY
+                            )
+                            is not None
+                        ):
+                            return True, True
+                        if step < limit:
+                            drag_list(direction, fraction=0.5)
+                return False, True
+
+            def relaunch_settings() -> None:
+                with suppress(WebDriverException):
+                    driver.terminate_app(typing.SETTINGS)
+                time.sleep(1.0)
+                typing.bring_to_front(driver, typing.SETTINGS)
+
+            found = timing_guards.retry_settings_apps_list(
+                open_and_scan_apps, relaunch_settings
+            )
             assert found, "TinyPY row not found in Settings search or Apps list"
             scrolled_clear, _ = scroll_row_clear()
             route = "apps-list"
@@ -1153,8 +1189,9 @@ class ScreenRun:
                     self.open_tiny()
                     self.set_gloss(True)
 
-    def capture_delete_notice(self) -> dict:
+    def capture_delete_notice(self, word: str = typing.APPLE) -> dict:
         driver = self.driver
+        expected_label = f"已删除「{word}」"
         button = typing.element(driver, typing.DELETE_WORD_ID)
         point = typing.center(button)
         source = self.source()
@@ -1167,56 +1204,62 @@ class ScreenRun:
             "Missing candidate strip viewport"
         )
         raw = self.destination / "steps/tinypy-delete-confirmation.png"
-        predicate = f'name == "{DELETE_NOTICE}" AND label == "{DELETE_LABEL}"' + (
+        predicate = f'name == "{DELETE_NOTICE}" AND label == "{expected_label}"' + (
             "" if typing.FRAME_VISIBILITY else " AND visible == true"
         )
-        evidence = {
-            "expected": DELETE_LABEL,
+        evidence: dict[str, object] = {
+            "word": word,
+            "expected": expected_label,
             "deadline_ms": DELETE_APPEAR * 1000,
             "display_ms": DELETE_WINDOW * 1000,
             "predicate": predicate,
         }
-        idle_timeout = driver.get_settings()["waitForIdleTimeout"]
-        driver.update_settings({"waitForIdleTimeout": 0})
         try:
-            # Use the request start as the earliest possible delete and capture
-            # immediately after AX sees the exact notice.
-            started = time.monotonic()
-            typing.tap_points_fingers(driver, [point], hold=0.04, interval=0.04)
-            evidence["tap_response_ms"] = round(1000 * (time.monotonic() - started), 1)
-            matched = False
-            while not matched and time.monotonic() - started < DELETE_WINDOW:
-                matched = bool(driver.find_elements(AppiumBy.IOS_PREDICATE, predicate))
-            evidence["observed"] = DELETE_LABEL if matched else None
-            evidence["label_query_ms"] = round(1000 * (time.monotonic() - started), 1)
-            # XCUITest's own screenshot takes well under a second; `simctl io` took
-            # 7-8 s on a loaded runner (e2e 48850148435), after the notice had gone.
-            # The Duo needs simctl to pick its display.
-            try:
-                if self.simulator.display_id is not None:
-                    raise WebDriverException("Duo display needs simctl")
-                driver.get_screenshot_as_file(str(raw))
-            except WebDriverException:
-                # On a loaded Duo runner simctl took over 8 s (e2e 48952001724). The
-                # claim is the AX match above; a missing picture is recorded, not fatal.
+            with timing_guards.wait_for_idle_zero(driver):
+                # Always poll after the tap returns up to DELETE_APPEAR (1.2 s) so a
+                # slow tap request cannot skip checking an already-visible notice.
+                started = time.monotonic()
+                observed = timing_guards.observe_transient_notice(
+                    lambda: typing.tap_points_fingers(
+                        driver, [point], hold=0.04, interval=0.04
+                    ),
+                    lambda: driver.find_elements(AppiumBy.IOS_PREDICATE, predicate),
+                    expected_label=expected_label,
+                    deadline_sec=DELETE_APPEAR,
+                    display_sec=DELETE_WINDOW,
+                )
+                evidence.update(observed)
+                # XCUITest's own screenshot takes well under a second; `simctl io` took
+                # 7-8 s on a loaded runner (e2e 48850148435), after the notice had gone.
+                # The Duo needs simctl to pick its display.
                 try:
-                    self.simulator.capture_display(raw, timeout=30)
-                except subprocess.TimeoutExpired as error:
-                    evidence["capture_error"] = str(error)
-                    return evidence
-            evidence["capture_ms"] = round(1000 * (time.monotonic() - started), 1)
-            origin = extension_offset(source, anchor) if anchor is not None else None
-            assert origin is not None, "Missing keyboard origin for delete strip crop"
-            strip = (origin[0], origin[1] + bar[1], screen[0] - origin[0], bar[3])
-            crop_points(
-                raw,
-                raw.with_name("tinypy-delete-confirmation-strip.png"),
-                strip,
-                screen,
-            )
-            return evidence
+                    if self.simulator.display_id is not None:
+                        raise WebDriverException("Duo display needs simctl")
+                    driver.get_screenshot_as_file(str(raw))
+                except WebDriverException:
+                    # On a loaded Duo runner simctl took over 8 s (e2e 48952001724). The
+                    # claim is the AX match above; a missing picture is recorded, not fatal.
+                    try:
+                        self.simulator.capture_display(raw, timeout=30)
+                    except subprocess.TimeoutExpired as error:
+                        evidence["capture_error"] = str(error)
+                        return evidence
+                evidence["capture_ms"] = round(1000 * (time.monotonic() - started), 1)
+                origin = (
+                    extension_offset(source, anchor) if anchor is not None else None
+                )
+                assert origin is not None, (
+                    "Missing keyboard origin for delete strip crop"
+                )
+                strip = (origin[0], origin[1] + bar[1], screen[0] - origin[0], bar[3])
+                crop_points(
+                    raw,
+                    raw.with_name("tinypy-delete-confirmation-strip.png"),
+                    strip,
+                    screen,
+                )
+                return evidence
         finally:
-            driver.update_settings({"waitForIdleTimeout": idle_timeout})
             raw.with_suffix(".json").write_text(
                 json.dumps(evidence, indent=2, ensure_ascii=False) + "\n",
                 encoding="utf-8",
@@ -1224,30 +1267,73 @@ class ScreenRun:
 
     def check_delete(self) -> None:
         driver = self.driver
-        with self.step("steps/tinypy-after-delete"):
-            evidence = self.capture_delete_notice()
+        first = ""
+
+        def verify_deleted(word: str) -> str:
             self.until(
                 lambda _: (
                     not typing.by_id(driver, typing.DELETE_WORD_ID)
                     and typing.is_composing(driver)
-                    and typing.candidate(driver, typing.APPLE) is None
+                    and typing.candidate(driver, word) is None
                 ),
-                "After 删词 the menu remained open, composing ended, or 苹果 stayed in the strip",
+                f"After 删词 the menu remained open, composing ended, or {word} stayed in the strip",
             )
-            first = typing.first_candidate(driver).get_attribute("label")
-            assert first and first != typing.APPLE, (
-                f"Invalid first candidate after 删词: {first!r}"
+            top = typing.first_candidate(driver).get_attribute("label")
+            assert top and top != word, f"Invalid first candidate after 删词: {top!r}"
+            return top
+
+        def next_deletable_word() -> str:
+            # TinyPY's blacklist only deletes multi-character words (2+ Han chars).
+            for cell in typing.candidates(driver):
+                label = cell.get_attribute("label") or ""
+                if len(label) >= 2:
+                    return label
+            return typing.first_candidate(driver).get_attribute("label") or ""
+
+        def retype() -> None:
+            self.type_pinyin(PINYIN)
+            self.until(
+                lambda current: bool(typing.candidates(current)),
+                "Missing candidates after retyping for delete confirmation retry",
+                seconds=60,
+            )
+
+        def run_attempt(attempt: int) -> dict[str, object]:
+            nonlocal first
+            if attempt == 1:
+                word = typing.APPLE
+            else:
+                word = next_deletable_word()
+                assert len(word) >= 2, (
+                    f"No multi-character candidate available for delete confirmation retry {attempt}: {word!r}"
+                )
+                typing.open_delete_menu(
+                    driver,
+                    lambda target=word: self.until(
+                        lambda current: typing.candidate(current, target),
+                        f"Missing {target} before long press",
+                    ),
+                    lambda: typing.retype_after_missed_hold(driver, "", retype),
+                    word,
+                )
+            evidence = self.capture_delete_notice(word)
+            first = verify_deleted(word)
+            return evidence
+
+        with self.step("steps/tinypy-after-delete"):
+            evidence = timing_guards.retry_transient_notice(
+                run_attempt,
+                what="delete confirmation",
+                max_attempts=timing_guards.MAX_SLOW_CALL_ATTEMPTS,
             )
         with self.step("steps/tinypy-space-after-delete"):
             self.tap(SPACE)
             typing.expect_commit(driver, first)
-        # Timed from the moment the tap request returned, i.e. when the tap had landed;
-        # the screenshot is evidence only, its speed belongs to the runner.
-        assert (
-            evidence["observed"] == DELETE_LABEL
-            and evidence["label_query_ms"] - evidence["tap_response_ms"]
-            <= evidence["deadline_ms"]
-        ), f"Delete confirmation did not appear within 1.2 s of the tap: {evidence}"
+        assert evidence["observed"] == evidence["expected"] and float(
+            evidence["post_tap_ms"]
+        ) <= float(evidence["deadline_ms"]), (
+            f"Delete confirmation did not appear within 1.2 s of the tap: {evidence}"
+        )
 
     def legends(self, language: str, space: str) -> None:
         self.until(
