@@ -13,7 +13,7 @@ import pytest
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import TimeoutException, WebDriverException
 
-from tinypy import retries, timing_guards
+from tinypy import freeze_diagnostics, retries, timing_guards
 from tinypy import test_typing as typing
 from tinypy.duo_screen import DUO_DISPLAYS
 from tinypy.screen_checks import (
@@ -114,8 +114,16 @@ class ScreenRun:
             yield
             self.save(name)
         except STEP_ERRORS as error:
+            failed_slug = f"{name.removeprefix('steps/')}-failed"
+            # Sample the keyboard host process before page_source / recovery actions.
+            freeze_diagnostics.capture_freeze_diagnostics(
+                self.simulator,
+                self.destination / "steps",
+                failed_slug,
+                reason=f"{type(error).__name__}: {error}",
+            )
             try:
-                self.save(f"steps/{name.removeprefix('steps/')}-failed")
+                self.save(f"steps/{failed_slug}")
             except (AssertionError, OSError) as evidence_error:
                 error.add_note(str(evidence_error))
             if name == "tinypy-english":

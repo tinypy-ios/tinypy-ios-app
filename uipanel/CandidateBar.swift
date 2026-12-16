@@ -28,19 +28,36 @@ private enum CandidateCoordinateSpace: Hashable {
   case grid, strip
 }
 
-private struct CandidateViewport: PreferenceKey {
-  struct Frames: Equatable {
-    var content: CGRect?
+private struct CandidateStripViewport: PreferenceKey {
+  struct Frames: Equatable, Sendable {
     var cells: [Int: CGRect] = [:]
   }
 
   static let defaultValue = Frames()
 
   static func reduce(value: inout Frames, nextValue: () -> Frames) {
-    let next = nextValue()
-    value.content = next.content ?? value.content
-    value.cells.merge(next.cells) { _, latest in latest }
+    value.cells.merge(nextValue().cells) { _, latest in latest }
   }
+}
+
+private struct CandidateGridViewport: PreferenceKey {
+  static let defaultValue: CGRect? = nil
+
+  static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
+    value = nextValue() ?? value
+  }
+}
+
+private struct GridScrollMetrics: Equatable, Sendable {
+  let offset: Int
+  let contentHeight: Int
+
+  static let zero = Self(offset: 0, contentHeight: 0)
+}
+
+private func roundedScrollPoints(_ value: CGFloat) -> Int {
+  guard value.isFinite else { return 0 }
+  return Int(min(max(value, 0), 1_000_000).rounded())
 }
 
 private func firstStripWidths(_ candidates: [CandidateEntry], width: CGFloat) -> [CGFloat] {
@@ -121,8 +138,14 @@ struct CandidateBarView: View {
   let showsLayerBackButton: Bool
   @Binding var expanded: Bool
   @Binding var pendingScroll: Int
-  @State private var gridContent = CGRect.zero
+  @State private var gridMetrics = GridScrollMetrics.zero
   @State private var partialCells: Set<Int> = []
+
+  private func updateGridMetrics(_ next: GridScrollMetrics) {
+    if next != gridMetrics {
+      gridMetrics = next
+    }
+  }
 
   private func loadMoreCandidates(_ start: Int, _ count: Int) {
     if pendingScroll < start {
@@ -149,10 +172,13 @@ struct CandidateBarView: View {
           .allowsHitTesting(!hidden)
           .accessibilityHidden(hidden)
           .background {
-            GeometryReader { geometry in
-              let rect = geometry.frame(in: .named(CandidateCoordinateSpace.strip))
-              Color.clear.preference(
-                key: CandidateViewport.self, value: .init(cells: [index: rect]))
+            if !expanded {
+              GeometryReader { geometry in
+                let rect = geometry.frame(in: .named(CandidateCoordinateSpace.strip))
+                Color.clear.preference(
+                  key: CandidateStripViewport.self, value: .init(cells: [index: rect])
+                )
+              }
             }
           }
           .onAppear {
@@ -167,11 +193,18 @@ struct CandidateBarView: View {
     }
     .frame(width: candidates.isEmpty && !showsLayerBackButton ? nil : width, height: height)
     .coordinateSpace(name: CandidateCoordinateSpace.strip)
-    .onPreferenceChange(CandidateViewport.self) { frames in
-      partialCells = Set(
-        frames.cells.compactMap { index, cell in
-          cell.minX < -0.001 || cell.maxX > width + 0.001 ? index : nil
-        })
+    .onPreferenceChange(CandidateStripViewport.self) { frames in
+      let next: Set<Int> =
+        expanded
+        ? []
+        : Set(
+          frames.cells.compactMap { index, cell in
+            cell.minX < -0.001 || cell.maxX > width + 0.001 ? index : nil
+          }
+        )
+      if next != partialCells {
+        partialCells = next
+      }
     }
     .scrollIndicators(.hidden)
     .padding(.leading, inset)
@@ -190,57 +223,82 @@ struct CandidateBarView: View {
     width: CGFloat, height: CGFloat, first: Int, columns: Int, rows: Int, proxy: ScrollViewProxy
   ) -> some View {
     let cellWidth = width / CGFloat(columns)
-    let scroll = ScrollView(.vertical) {
-      LazyVStack(alignment: .leading, spacing: 0) {
-        ForEach(0..<rows, id: \.self) { row in
-          HStack(spacing: 0) {
-            ForEach(0..<columns, id: \.self) { column in
-              let index = first + row * columns + column
-              if index < candidates.count {
-                CandidateView(
-                  candidate: candidates[index], inputContext: inputContext, revision: revision,
-                  index: index, highlighted: highlighted, height: expandedRowHeight, expanded: true,
-                  cellWidth: cellWidth
-                )
-                .id(revision)
-              }
-            }
-          }
-          .frame(width: width, height: expandedRowHeight, alignment: .leading)
-          .overlay(alignment: .bottom) {
-            if row < rows - 1 {
-              Rectangle().fill(candidateRowDividerColor(colorScheme))
-                .frame(height: 0.5).padding(.horizontal, 8)
-            }
-          }
-          .id(candidateRowID(row))
-          .onAppear {
-            if pendingScroll >= 0 && !scrollEnd && row == max(rows - 5, 0) {
-              loadMoreCandidates(candidates.count, candidateCountInScreen)
+    let gridRows = LazyVStack(alignment: .leading, spacing: 0) {
+      ForEach(0..<rows, id: \.self) { row in
+        HStack(spacing: 0) {
+          ForEach(0..<columns, id: \.self) { column in
+            let index = first + row * columns + column
+            if index < candidates.count {
+              CandidateView(
+                candidate: candidates[index], inputContext: inputContext, revision: revision,
+                index: index, highlighted: highlighted, height: expandedRowHeight, expanded: true,
+                cellWidth: cellWidth
+              )
+              .id(revision)
             }
           }
         }
+        .frame(width: width, height: expandedRowHeight, alignment: .leading)
+        .overlay(alignment: .bottom) {
+          if row < rows - 1 {
+            Rectangle().fill(candidateRowDividerColor(colorScheme))
+              .frame(height: 0.5).padding(.horizontal, 8)
+          }
+        }
+        .id(candidateRowID(row))
+        .onAppear {
+          if pendingScroll >= 0 && !scrollEnd && row == max(rows - 5, 0) {
+            loadMoreCandidates(candidates.count, candidateCountInScreen)
+          }
+        }
       }
-      .background {
-        GeometryReader { geometry in
-          let rect = geometry.frame(in: .named(CandidateCoordinateSpace.grid))
-          Color.clear.preference(key: CandidateViewport.self, value: .init(content: rect))
+    }
+    Group {
+      if #available(iOS 18.0, *) {
+        ScrollView(.vertical) {
+          gridRows
+        }
+        .onScrollGeometryChange(for: GridScrollMetrics.self) { geometry in
+          GridScrollMetrics(
+            offset: roundedScrollPoints(geometry.contentOffset.y + geometry.contentInsets.top),
+            contentHeight: roundedScrollPoints(geometry.contentSize.height)
+          )
+        } action: { _, newValue in
+          updateGridMetrics(newValue)
+        }
+        .scrollTargetBehavior(CandidateRowScrollBehavior())
+      } else {
+        let scroll = ScrollView(.vertical) {
+          gridRows
+            .background {
+              GeometryReader { geometry in
+                let rect = geometry.frame(in: .named(CandidateCoordinateSpace.grid))
+                Color.clear.preference(key: CandidateGridViewport.self, value: rect)
+              }
+            }
+        }
+        .coordinateSpace(name: CandidateCoordinateSpace.grid)
+        .onPreferenceChange(CandidateGridViewport.self) { rect in
+          let next =
+            rect.map {
+              GridScrollMetrics(
+                offset: roundedScrollPoints(-$0.minY),
+                contentHeight: roundedScrollPoints($0.height)
+              )
+            } ?? .zero
+          updateGridMetrics(next)
+        }
+        if #available(iOS 17.0, *) {
+          scroll.scrollTargetBehavior(CandidateRowScrollBehavior())
+        } else {
+          scroll
         }
       }
     }
     .frame(width: width, height: height)
-    .coordinateSpace(name: CandidateCoordinateSpace.grid)
     .scrollIndicators(.hidden)
     .onChange(of: batch) { _ in
       proxy.scrollTo(candidateRowID(0), anchor: .top)
-    }
-    .onPreferenceChange(CandidateViewport.self) { frames in
-      gridContent = frames.content ?? .zero
-    }
-    if #available(iOS 17.0, *) {
-      scroll.scrollTargetBehavior(CandidateRowScrollBehavior())
-    } else {
-      scroll
     }
   }
 
@@ -333,9 +391,12 @@ struct CandidateBarView: View {
     let gridWidth = width - actionWidth - tabWidth
     let columns = candidateGridColumns(gridWidth)
     let rows = (candidates.count - widths.count + columns - 1) / columns
+    let gridContentHeight =
+      gridMetrics.contentHeight > 0
+      ? CGFloat(gridMetrics.contentHeight) : CGFloat(rows) * expandedRowHeight
     let pageRows = candidatePageRows(
-      offset: -gridContent.minY, contentHeight: gridContent.height, viewportHeight: gridHeight,
-      rowPitch: expandedRowHeight, rowCount: rows)
+      offset: CGFloat(gridMetrics.offset), contentHeight: gridContentHeight,
+      viewportHeight: gridHeight, rowPitch: expandedRowHeight, rowCount: rows)
 
     return ScrollViewReader { proxy in
       VStack(spacing: 0) {
@@ -358,7 +419,18 @@ struct CandidateBarView: View {
             DismissKeyboardButton()
           } else {
             Button {
-              expanded.toggle()
+              let next = !expanded
+              logLatency(
+                "candidates_expand_toggled",
+                fields: "expanded=\(next ? 1 : 0) count=\(candidates.count)"
+              )
+              if gridMetrics != .zero {
+                gridMetrics = .zero
+              }
+              if next && !partialCells.isEmpty {
+                partialCells = []
+              }
+              expanded = next
             } label: {
               Image(systemName: expanded ? "chevron.up" : "chevron.down")
                 .font(.system(size: 17, weight: .medium))

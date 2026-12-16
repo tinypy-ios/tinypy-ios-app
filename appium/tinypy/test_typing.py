@@ -28,7 +28,13 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from appium import webdriver
-from tinypy import fast_typing, first_input, retries, timing_guards
+from tinypy import (
+    fast_typing,
+    first_input,
+    freeze_diagnostics,
+    retries,
+    timing_guards,
+)
 from tinypy.duo_screen import select_duo_display
 from tinypy.latency import (
     LOG_PREDICATE,
@@ -192,13 +198,40 @@ def reveal(driver: WebDriver, identifier: str) -> None:
             return
 
 
+ACTIVE_SIMULATOR: list[Simulator] = []
+_ELEMENT_FREEZE_CAPTURES = [0]
+_MAX_ELEMENT_FREEZE_CAPTURES = 4
+
+
+def _is_keyboard_accessibility_id(identifier: str) -> bool:
+    return identifier.startswith("TinyPY") and not identifier.startswith(
+        ("TinyPYHome-", "TinyPYUserGloss-")
+    )
+
+
 def element(driver: WebDriver, identifier: str, seconds: float = 15) -> WebElement:
     with suppress(WebDriverException):
         reveal(driver, identifier)
-    return wait(driver, seconds).until(
-        lambda _: next(iter(by_id(driver, identifier)), False),
-        message=f"Missing visible accessibility element {identifier!r}",
-    )
+    try:
+        return wait(driver, seconds).until(
+            lambda _: next(iter(by_id(driver, identifier)), False),
+            message=f"Missing visible accessibility element {identifier!r}",
+        )
+    except TimeoutException:
+        if (
+            ACTIVE_SIMULATOR
+            and _is_keyboard_accessibility_id(identifier)
+            and _ELEMENT_FREEZE_CAPTURES[0] < _MAX_ELEMENT_FREEZE_CAPTURES
+        ):
+            _ELEMENT_FREEZE_CAPTURES[0] += 1
+            folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
+            freeze_diagnostics.capture_freeze_diagnostics(
+                ACTIVE_SIMULATOR[0],
+                folder,
+                f"timeout-{_ELEMENT_FREEZE_CAPTURES[0]}-{identifier}",
+                reason=f"TimeoutException waiting {seconds}s for {identifier!r}",
+            )
+        raise
 
 
 def keyboard_setting(driver: WebDriver) -> WebElement:
@@ -549,6 +582,13 @@ def open_editor(driver: WebDriver, simulator: Simulator) -> None:
         dump_step(driver, "9-field-tapped")
         if select_tinypy(driver):
             return
+        folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
+        freeze_diagnostics.capture_freeze_diagnostics(
+            simulator,
+            folder,
+            f"open-editor-no-tinypy-{opening + 1}",
+            reason="select_tinypy returned False before Cancel recovery",
+        )
         with suppress(WebDriverException):
             element(driver, "Cancel", seconds=5).click()
     pytest.fail("The system keyboard switcher never selected the TinyPY keyboard")
@@ -1255,6 +1295,8 @@ def session(
                         raise
                     time.sleep(20)
             ACTIVE_DRIVER[:] = [driver]
+            ACTIVE_SIMULATOR[:] = [simulator]
+            _ELEMENT_FREEZE_CAPTURES[0] = 0
             if DEVICE_NAME.startswith("iPhone Duo"):
                 simulator = select_duo_display(
                     simulator,
@@ -1262,6 +1304,7 @@ def session(
                     artifacts,
                     os.environ.get("TINYPY_E2E_DUO_SCREEN", "cover"),
                 )
+                ACTIVE_SIMULATOR[:] = [simulator]
             yield simulator, driver
         finally:
             with suppress(Exception):
@@ -1275,6 +1318,7 @@ def session(
                     )
                 driver.quit()
             ACTIVE_DRIVER.clear()
+            ACTIVE_SIMULATOR.clear()
 
 
 FIRST_INPUT_READINESS = {
