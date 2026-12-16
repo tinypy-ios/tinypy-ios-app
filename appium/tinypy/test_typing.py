@@ -1016,6 +1016,132 @@ def advance_candidate_page(driver: WebDriver) -> bool:
     return True
 
 
+def advance_candidate_page_timed(
+    driver: WebDriver,
+) -> tuple[bool, dict[str, int | float]]:
+    """Advance one candidate page while separating WDA call time from keyboard wait time."""
+    wd_calls_sec = 0.0
+    product_wait_sec = 0.0
+    negative_polls = 0
+
+    next_page, next_stats = timing_guards.poll_with_timing(
+        lambda: (items := by_id(driver, NEXT_PAGE)) and items[0] or None,
+        timeout=15.0,
+        interval=0.25,
+        ignored_exceptions=(StaleElementReferenceException,),
+    )
+    negative_polls += int(next_stats["negative_polls"])
+    product_wait_sec += float(next_stats["negative_wait_sec"])
+    if next_page is None:
+        pytest.fail(f"Missing visible accessibility element {NEXT_PAGE!r}")
+    wd_calls_sec += float(next_stats["winning_poll_sec"])
+
+    t0 = time.monotonic()
+    availability = next_page.get_attribute("value")
+    wd_calls_sec += time.monotonic() - t0
+    if availability == "end":
+        return False, {
+            "wd_calls_sec": wd_calls_sec,
+            "product_wait_sec": product_wait_sec,
+            "negative_polls": negative_polls,
+        }
+    assert availability == "more", f"Unknown candidate page state: {availability!r}"
+
+    t0 = time.monotonic()
+    previous = [item.get_attribute("label") for item in candidates(driver)]
+    tap(next_page)
+    wd_calls_sec += time.monotonic() - t0
+
+    changed, page_stats = timing_guards.poll_with_timing(
+        lambda: (
+            [item.get_attribute("label") for item in candidates(driver)] != previous
+        ),
+        timeout=30.0,
+        interval=0.25,
+        ignored_exceptions=(StaleElementReferenceException,),
+    )
+    negative_polls += int(page_stats["negative_polls"])
+    product_wait_sec += float(page_stats["negative_wait_sec"])
+    if not changed:
+        pytest.fail("Candidate page did not change")
+    wd_calls_sec += float(page_stats["winning_poll_sec"])
+    return True, {
+        "wd_calls_sec": wd_calls_sec,
+        "product_wait_sec": product_wait_sec,
+        "negative_polls": negative_polls,
+    }
+
+
+def pick_from_pages_timed(driver: WebDriver, text: str) -> dict[str, int | float]:
+    """Pick `text` from candidate pages, counting candidate waits as product time."""
+    try:
+        return timing_guards.pick_from_pages_with_timing(
+            wait_first_candidate=lambda: (
+                (items := by_id(driver, f"{CANDIDATE_PREFIX}0")) and items[0] or None
+            ),
+            find_candidate=lambda: candidate(driver, text),
+            tap_element=tap,
+            find_expand=lambda: (items := by_id(driver, EXPAND)) and items[0] or None,
+            advance_page=lambda: advance_candidate_page_timed(driver),
+            ignored_exceptions=(StaleElementReferenceException,),
+        )
+    except (TimeoutError, LookupError) as error:
+        pytest.fail(f"Failed to pick {text!r}: {error}")
+
+
+def read_apple_blacklist_hits(simulator: Simulator) -> int | None:
+    """Read RIME's persisted recovery hit count for `苹果` from `deleted_phrases.tsv`."""
+    try:
+        path = simulator.app_group() / "data/rime/deleted_phrases.tsv"
+        text = path.read_text(encoding="utf-8")
+    except (OSError, KeyError):
+        return None
+    return timing_guards.blacklist_hits(text, APPLE_PINYIN, APPLE)
+
+
+def reset_apple_recovery_counter(
+    driver: WebDriver,
+    simulator: Simulator,
+    committed: str,
+    type_word: Callable[[str, str], None],
+) -> str:
+    """Restore `苹果` to a fresh recovery counter (`hits == 0`) before retrying pair 1."""
+    if read_apple_blacklist_hits(simulator) == 0:
+        return committed
+    # Attempt 1 may have already incremented RIME's recovery counter (hits == 1)
+    # before WDA returned late. Recover and re-delete `苹果` so pair 1 retries
+    # from a fresh hits == 0 counter and `expect_hidden_apple` remains valid.
+    for _ in range(2):
+        type_word(APPLE_PINYIN, committed)
+        first_candidate(driver)
+        if candidate(driver, APPLE) is not None:
+            break
+        clear_composition(driver, committed)
+        with timing_guards.wait_for_idle_zero(driver):
+            for pinyin, character in (("ping", "苹"), ("guo", "果")):
+                type_word(pinyin, committed)
+                pick_from_pages(driver, character)
+                committed += character
+        expect_commit(driver, committed)
+    else:
+        type_word(APPLE_PINYIN, committed)
+        first_candidate(driver)
+    reset_delete = open_delete_menu(
+        driver,
+        lambda: wait(driver).until(lambda _: candidate(driver, APPLE)),
+        lambda: retype_after_missed_hold(
+            driver,
+            committed,
+            lambda: type_word(APPLE_PINYIN, committed),
+        ),
+        APPLE,
+    )
+    tap(reset_delete)
+    expect_hidden_apple(driver)
+    clear_composition(driver, committed)
+    return committed
+
+
 def pick_from_pages(driver: WebDriver, text: str) -> None:
     first_candidate(driver)
     match = candidate(driver, text)
@@ -1900,6 +2026,12 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     pairs = []
     for pair in (1, 2):
 
+        def reset_pair_1_counter(_attempt: int, _result: dict[str, object]) -> None:
+            nonlocal committed
+            committed = reset_apple_recovery_counter(
+                driver, simulator, committed, type_in_editor
+            )
+
         def run_pair_attempt(
             _attempt: int, current_pair: int = pair
         ) -> dict[str, object]:
@@ -1927,17 +2059,17 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
                             ignored_exceptions=(StaleElementReferenceException,),
                         )
                     if match is None:
-                        t_search = time.monotonic()
-                        pick_from_pages(driver, character)
-                        search_sec = time.monotonic() - t_search
+                        search_stats = pick_from_pages_timed(driver, character)
                         modes.append("search")
                         if stamps:
                             if first_page[character] and poll_stats is not None:
-                                negative_polls = int(poll_stats["negative_polls"])
-                                product_wait_sec = float(
+                                negative_polls += int(poll_stats["negative_polls"])
+                                product_wait_sec += float(
                                     poll_stats["negative_wait_sec"]
                                 )
-                            wd_calls_sec += search_sec
+                            negative_polls += int(search_stats["negative_polls"])
+                            product_wait_sec += float(search_stats["product_wait_sec"])
+                            wd_calls_sec += float(search_stats["wd_calls_sec"])
                     else:
                         t_tap = time.monotonic()
                         tap_points(driver, [center(match)], **typing)
@@ -1966,6 +2098,7 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
             run_pair_attempt,
             pair=pair,
             window_sec=RECOVERY_WINDOW_SEC,
+            on_retry=(reset_pair_1_counter if pair == 1 else None),
         )
         pairs.append(
             {

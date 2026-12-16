@@ -355,11 +355,21 @@ def test_expand_stress_fails_on_freeze_and_captures_sample_before_raising(
     assert saved["appearances"]["light"]["completed_cycles"] == 2
 
 
-def test_wave13_job_wires_expand_collapse_stress() -> None:
+def test_stress_job_wires_expand_collapse_stress() -> None:
+    stress = (E2E / "test_expand_stress.py").read_text(encoding="utf-8")
     wave13 = (E2E / "test_wave13_typing.py").read_text(encoding="utf-8")
-    assert "def test_expand_collapse_stress(" in wave13
-    assert "expand_stress.run_expand_collapse_stress(" in wave13
-    assert "set_appearance(simulator.udid, appearance)" in wave13
+    workflow = (ROOT / ".github" / "workflows" / "e2e.yml").read_text(encoding="utf-8")
+
+    assert "def test_expand_collapse_stress(" in stress
+    assert "def test_expand_collapse_stress(" not in wave13
+    assert "expand_stress.run_expand_collapse_stress(" in stress
+    assert "set_appearance(simulator.udid, appearance)" in stress
+    assert "probe_host=probe_host" in stress
+    assert "read_toggle_events=" in stress
+    assert "stress" in workflow
+    assert "test_expand_stress.py" in workflow
     assert expand_stress.EXPAND_STRESS_CYCLES == 40
+    assert expand_stress.EXPAND_STRESS_MIN_CYCLES == 20
+    assert expand_stress.EXPAND_STRESS_BUDGET_SECONDS == 720.0
     assert expand_stress.EXPAND_STRESS_APPEARANCES == ("light", "dark")
     assert expand_stress.EXPAND_UNRESPONSIVE_BOUND_SECONDS == 8.0

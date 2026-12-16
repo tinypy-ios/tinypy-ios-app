@@ -86,6 +86,38 @@ def parse_log_fields(message: str) -> dict[str, int | float | str]:
     }
 
 
+def parse_expand_toggles(lines: str) -> list[dict]:
+    """Extract `candidates_expand_toggled` records from unified-log ndjson."""
+    records: list[dict] = []
+    for line in lines.splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        message = record.get("eventMessage") or record.get("message") or ""
+        fields = parse_log_fields(message)
+        if fields.get("event") != "candidates_expand_toggled":
+            continue
+        logged_at = _logged_at(record)
+        t_ns = fields.get("t_ns")
+        if logged_at is None or not isinstance(t_ns, int):
+            continue
+        expanded = fields.get("expanded")
+        count = fields.get("count")
+        records.append(
+            {
+                "logged_at": logged_at,
+                "timestamp_ns": t_ns,
+                "pid": int(record.get("processID") or 0),
+                "expanded": bool(expanded) if isinstance(expanded, int) else None,
+                "count": int(count) if isinstance(count, int) else 0,
+            }
+        )
+    return sorted(records, key=lambda item: (item["logged_at"], item["timestamp_ns"]))
+
+
 def parse_queue_dispositions(lines: str) -> list[dict]:
     """Extract keyboard queue log records (replayed, dropped, cancelled, etc.) from ndjson."""
     records: list[dict] = []

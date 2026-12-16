@@ -20,6 +20,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ from typing import Any
 SAMPLE_DURATION_SECONDS = 5
 SAMPLE_TIMEOUT_SECONDS = SAMPLE_DURATION_SECONDS + 25
 PS_TIMEOUT_SECONDS = 10
+TOTAL_TIMEOUT_SECONDS = 60.0
 PS_COLUMNS = "pid,ppid,stat,pcpu,pmem,time,etime,command"
 
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -42,15 +44,18 @@ def keyboard_pids(
     extension_path: Path,
     *,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    timeout: float = PS_TIMEOUT_SECONDS,
 ) -> list[int]:
     """Return every live host PID whose executable matches `extension_path`."""
+    if timeout <= 0:
+        return []
     target = str(extension_path)
     try:
         result = run(
             ["ps", "axww", "-o", "pid=,command="],
             capture_output=True,
             text=True,
-            timeout=PS_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         )
     except Exception:  # noqa: BLE001
@@ -87,6 +92,7 @@ def _capture_ps(
     target: Path,
     *,
     run: Callable[..., subprocess.CompletedProcess[str]],
+    timeout: float = PS_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     command = ["ps", "-p", str(pid), "-o", PS_COLUMNS]
     entry: dict[str, Any] = {
@@ -99,7 +105,7 @@ def _capture_ps(
             command,
             capture_output=True,
             text=True,
-            timeout=PS_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         )
         entry["returncode"] = result.returncode
@@ -128,8 +134,14 @@ def _capture_sample(
     *,
     run: Callable[..., subprocess.CompletedProcess[str]],
     which: Callable[[str], str | None],
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     sample_bin = which("sample") or "/usr/bin/sample"
+    effective_timeout = (
+        max(duration + 25, SAMPLE_TIMEOUT_SECONDS)
+        if timeout is None
+        else min(max(duration + 25, SAMPLE_TIMEOUT_SECONDS), timeout)
+    )
     command = [sample_bin, str(pid), str(duration), "-mayDie", "-file", str(target)]
     entry: dict[str, Any] = {
         "pid": pid,
@@ -143,7 +155,7 @@ def _capture_sample(
             command,
             capture_output=True,
             text=True,
-            timeout=max(duration + 25, SAMPLE_TIMEOUT_SECONDS),
+            timeout=effective_timeout,
             check=False,
         )
         entry["returncode"] = result.returncode
@@ -169,17 +181,31 @@ def capture_freeze_diagnostics(
     *,
     reason: str = "",
     duration: int = SAMPLE_DURATION_SECONDS,
+    max_total_seconds: float = TOTAL_TIMEOUT_SECONDS,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     which: Callable[[str], str | None] = shutil.which,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """Save `ps` CPU/state and `sample <Rime pid> 5` before any recovery action.
 
-    Returns a JSON-serializable summary dict and never raises.
+    Always writes `{slug}-freeze.json` (even without an extension path), caps total
+    wall-clock time at `max_total_seconds` (60 s default), and never raises.
     """
+    started = clock()
+    deadline = started + max(0.0, max_total_seconds)
+
+    def remaining() -> float:
+        return max(0.0, deadline - clock())
+
+    slug = _slug(label)
     summary: dict[str, Any] = {
         "captured_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "label": label,
         "reason": reason[:1000],
+        "extension_path": None,
+        "budget_seconds": round(max(0.0, max_total_seconds), 1),
+        "elapsed_seconds": 0.0,
+        "truncated": False,
         "pids": [],
         "ps": [],
         "sample": [],
@@ -188,35 +214,69 @@ def capture_freeze_diagnostics(
     try:
         extension_path = getattr(simulator, "extension_path", None)
         summary["extension_path"] = str(extension_path) if extension_path else None
-        slug = _slug(label)
-        if extension_path is None:
+        if not extension_path:
             summary["errors"].append("simulator has no extension_path")
-            return summary
-        pids = keyboard_pids(Path(extension_path), run=run)
-        summary["pids"] = pids
-        if not pids:
-            summary["errors"].append(
-                f"no running keyboard process matched {extension_path}"
-            )
-        for pid in pids:
-            summary["ps"].append(
-                _capture_ps(pid, folder / f"{slug}-ps-{pid}.txt", run=run)
-            )
-            summary["sample"].append(
-                _capture_sample(
-                    pid,
-                    folder / f"{slug}-sample-{pid}.txt",
-                    duration,
-                    run=run,
-                    which=which,
+        else:
+            rem = remaining()
+            if rem <= 0:
+                summary["truncated"] = True
+                summary["errors"].append(
+                    f"freeze diagnostics reached {max_total_seconds:.0f}s time cap before ps"
                 )
-            )
+            else:
+                pids = keyboard_pids(
+                    Path(extension_path),
+                    run=run,
+                    timeout=min(PS_TIMEOUT_SECONDS, rem),
+                )
+                summary["pids"] = pids
+                if not pids:
+                    summary["errors"].append(
+                        f"no running keyboard process matched {extension_path}"
+                    )
+                for pid in pids:
+                    rem = remaining()
+                    if rem <= 0:
+                        summary["truncated"] = True
+                        summary["errors"].append(
+                            f"freeze diagnostics reached {max_total_seconds:.0f}s time cap "
+                            f"before ps for pid {pid}"
+                        )
+                        break
+                    summary["ps"].append(
+                        _capture_ps(
+                            pid,
+                            folder / f"{slug}-ps-{pid}.txt",
+                            run=run,
+                            timeout=min(PS_TIMEOUT_SECONDS, rem),
+                        )
+                    )
+                    rem = remaining()
+                    if rem <= 0:
+                        summary["truncated"] = True
+                        summary["errors"].append(
+                            f"freeze diagnostics reached {max_total_seconds:.0f}s time cap "
+                            f"before sample for pid {pid}"
+                        )
+                        break
+                    summary["sample"].append(
+                        _capture_sample(
+                            pid,
+                            folder / f"{slug}-sample-{pid}.txt",
+                            duration,
+                            run=run,
+                            which=which,
+                            timeout=rem,
+                        )
+                    )
+    except Exception as error:  # noqa: BLE001
+        summary["errors"].append(f"{type(error).__name__}: {error}")
+    finally:
+        summary["elapsed_seconds"] = round(max(0.0, clock() - started), 2)
         write_error = _safe_write_text(
             folder / f"{slug}-freeze.json",
             json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
         )
         if write_error:
             summary["errors"].append(write_error)
-    except Exception as error:  # noqa: BLE001
-        summary["errors"].append(f"{type(error).__name__}: {error}")
     return summary

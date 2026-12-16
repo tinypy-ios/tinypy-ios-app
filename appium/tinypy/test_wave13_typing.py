@@ -2,7 +2,6 @@ import json
 import os
 import subprocess
 import time
-from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -10,7 +9,7 @@ from appium.webdriver.common.appiumby import AppiumBy
 from appium.webdriver.webdriver import WebDriver
 from selenium.common.exceptions import WebDriverException
 
-from tinypy import expand_stress, freeze_diagnostics, personal_gloss
+from tinypy import freeze_diagnostics, personal_gloss
 from tinypy import test_full_access as access
 from tinypy import test_typing as typing
 from tinypy.latency import (
@@ -19,7 +18,7 @@ from tinypy.latency import (
     parse_queue_dispositions,
     summarize_probe_queue,
 )
-from tinypy.simulator import Simulator, set_appearance, simctl
+from tinypy.simulator import Simulator, simctl
 
 session = typing.session
 
@@ -269,66 +268,3 @@ def test_populated_gloss(session: tuple[Simulator, WebDriver], artifacts: Path) 
             save_memory,
             {"hold": 0.08, "gap": 0.20, "single": True},
         )
-
-
-def test_expand_collapse_stress(
-    session: tuple[Simulator, WebDriver], artifacts: Path
-) -> None:
-    """Expand and collapse candidates 40x in light and 40x in dark with a freeze bound."""
-    simulator, driver = session
-    typing.enable_keyboard(driver)
-    expand_point: list[tuple[int, int]] = []
-
-    def close_editor() -> None:
-        with suppress(*PROBE_ERRORS):
-            if typing.by_id(driver, typing.HOST_FIELD):
-                typing.element(driver, "Cancel", seconds=5).click()
-                typing.wait(driver, 10).until(
-                    lambda _: not typing.by_id(driver, typing.HOST_FIELD)
-                )
-
-    def prepare(appearance: str) -> None:
-        close_editor()
-        set_appearance(simulator.udid, appearance)
-        typing.open_editor(driver, simulator)
-        access.set_ascii_mode(driver, False)
-        typing.calibrate_keyboard(driver)
-        points = [
-            typing.center(typing.element(driver, f"{typing.KEY_PREFIX}{letter}"))
-            for letter in typing.APPLE_PINYIN
-        ]
-        typing.tap_points(driver, points, hold=0.08, gap=0.20, single=True)
-        typing.wait(driver, 30).until(
-            lambda current: (
-                bool(typing.by_id(current, typing.EXPAND))
-                and bool(typing.by_id(current, f"{typing.CANDIDATE_PREFIX}0"))
-            ),
-            message=(
-                f"Candidates did not appear for {typing.APPLE_PINYIN!r} in {appearance}"
-            ),
-        )
-        expand_point[:] = [typing.center(typing.element(driver, typing.EXPAND))]
-
-    def tap_expand() -> None:
-        typing.tap_points(driver, [expand_point[0]], hold=0.06, gap=0.09, single=True)
-
-    def is_expanded() -> bool:
-        return bool(typing.by_id(driver, typing.NEXT_PAGE))
-
-    def is_collapsed() -> bool:
-        return bool(typing.by_id(driver, f"{typing.KEY_PREFIX}q"))
-
-    try:
-        expand_stress.run_expand_collapse_stress(
-            simulator=simulator,
-            driver=driver,
-            artifacts=artifacts,
-            prepare_appearance=prepare,
-            tap_expand=tap_expand,
-            is_expanded=is_expanded,
-            is_collapsed=is_collapsed,
-            cleanup_appearance=lambda _: close_editor(),
-        )
-    finally:
-        with suppress(OSError, RuntimeError, subprocess.TimeoutExpired):
-            set_appearance(simulator.udid, "light")

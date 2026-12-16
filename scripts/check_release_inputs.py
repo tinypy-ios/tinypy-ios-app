@@ -39,6 +39,8 @@ MIGRATION_PARTS = {
 MIGRATION_ARTIFACTS = {f"tinypy-migration-{part}": part for part in MIGRATION_PARTS}
 REQUIRED_E2E = {
     "lifecycle": ("tinypy-lifecycle", "test_full_access_lifecycle"),
+    # A frozen keyboard must block a release.
+    "simulator (stress)": ("tinypy-e2e-stress", "test_expand_collapse_stress"),
     **{
         f"migration ({part})": (name, "test_migration_faults")
         for name, part in MIGRATION_ARTIFACTS.items()
@@ -382,7 +384,7 @@ def check_release_inputs(repo, ci_run_id, e2e_run_ids, bundle_id, output):
     print(f"CI {ci_run_id} @ {ci_sha}: OS64 archive and unsigned IPA checked and unpacked")
     print(
         f"Verified {len(passes)} typing passes and {len(required_passes)} "
-        f"lifecycle, migration part ({'/'.join(MIGRATION_PARTS)}) and screen passes:"
+        f"lifecycle, stress, migration part ({'/'.join(MIGRATION_PARTS)}) and screen passes:"
     )
     for verified in passes + required_passes:
         print(f"  {verified}")

@@ -40,9 +40,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Three baseline typing scenarios plus a separate runner for the populated
-        # 300-character workload and early-key probes.
-        attempt: [1, 2, 3, wave13]
+        # Three baseline typing scenarios, a runner for the populated 300-character
+        # workload and early-key probes, and a dedicated runner for the 12-minute
+        # candidate expand/collapse stress check so wave13 keeps headroom under 120 m.
+        attempt: [1, 2, 3, wave13, stress]
     steps:
       - name: Select the CI artifact and its source revision
         id: ci
@@ -117,7 +118,7 @@ jobs:
       - name: Run the typing scenario on a fresh simulator
         env:
           TINYPY_E2E_RUNS: '1'
-          TINYPY_E2E_TEST: ${{ matrix.attempt == 'wave13' && 'test_wave13_typing.py' || 'test_typing.py' }}
+          TINYPY_E2E_TEST: ${{ (matrix.attempt == 'wave13' && 'test_wave13_typing.py') || (matrix.attempt == 'stress' && 'test_expand_stress.py') || 'test_typing.py' }}
           # The fast-typing record (fast-typing.json) is taken in the attempts named in the
           # repository variable TINYPY_FAST_TYPING, e.g. "3" or "123"; unset: in none. It is
           # a record, not a check, so a re-run can leave it out without a new commit.
