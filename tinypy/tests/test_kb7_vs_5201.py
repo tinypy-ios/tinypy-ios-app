@@ -274,11 +274,12 @@ class AsyncKeyboardModel:
             )
         )
 
-    def _record_drop(self, dropped: QueuedInputDrop | None) -> None:
+    def _record_drop(
+        self, dropped: QueuedInputDrop | None, *, cleared_prior: bool = False
+    ) -> None:
         if dropped is not None and dropped.count > 0:
-            if (
-                self._queued_suggestion_text is not None
-                and not self.gate.has_pending_events
+            if self._queued_suggestion_text is not None and (
+                cleared_prior or not self.gate.has_pending_events
             ):
                 self._queued_suggestion_text = None
                 self._complete_clipboard_suggestion(inserted=False)
@@ -456,7 +457,7 @@ class AsyncKeyboardModel:
             self.accepts_fcitx_commands
             and self.has_appeared
             and not self.gate.has_pending_events
-            and not self.gate.has_in_flight_replay
+            and not self.gate.blocks_new_input(self._read_identifier())
         )
 
     def _focus_input_context(self, doc_id: str) -> None:
@@ -508,7 +509,11 @@ class AsyncKeyboardModel:
             return (after_appear or not self.accepts_fcitx_commands, False)
         if outcome.kind == "dispatchDirectly":
             return (False, False)
-        self._record_drop(outcome.dropped)
+        self._record_drop(
+            outcome.dropped,
+            cleared_prior=outcome.dropped is not None
+            and outcome.dropped.reason != DropReason.UNCERTAIN_SENSITIVE_KEY,
+        )
         if self._active_suggestion_text is not None:
             if (
                 outcome.dropped is not None
@@ -653,16 +658,15 @@ class AsyncKeyboardModel:
         key: str,
         code: str,
         modifiers: int = 0,
-        doc_id_override: str | None = None,
+        expected_document_identifier: str | None = None,
     ) -> None:
         if not self.accepts_fcitx_commands:
             return
-        if doc_id_override is None:
-            state = self._read_document_state()
-            doc_id = state.identifier
-        else:
-            doc_id = doc_id_override
+        doc_id = self._read_document_state().identifier
         if not doc_id:
+            return
+        if expected_document_identifier not in (None, doc_id):
+            self._record_drop(QueuedInputDrop(1, DropReason.DOCUMENT_CHANGED))
             return
         self.focused_document_identifier = doc_id
         ev = QueuedInputEvent.key_pressed(key, code, modifiers)
@@ -1365,6 +1369,56 @@ def test_rule6_cut_undo_redo_slide_backspace_never_overtake_queued_keys() -> Non
     assert not m.slide_backspace(-1)
     m.drain_all()
     assert field_a.text == "xllo"
+
+
+def _two_fields() -> tuple[AsyncKeyboardModel, AsyncFakeField, AsyncFakeField]:
+    field_a, field_b = AsyncFakeField("doc-A"), AsyncFakeField("doc-B")
+    m = AsyncKeyboardModel({"doc-A": field_a, "doc-B": field_b}, field_a)
+    m.view_will_appear()
+    m.view_did_appear()
+    return m, field_a, field_b
+
+
+def test_replayed_key_is_dropped_when_the_field_changes_after_the_last_check() -> None:
+    m, field_a, field_b = _two_fields()
+    field_c = AsyncFakeField("doc-C")
+    m.fields["doc-C"] = field_c
+    m.active_field = field_b
+
+    def confirm_b_then_switch_to_c() -> DocumentSnapshot:
+        snapshot = field_b.snapshot()
+        m.active_field = field_c
+        return snapshot
+
+    m.confirm_override = confirm_b_then_switch_to_c
+    m.key_pressed("b")
+    m.confirm_override = None
+    m.drain_all()
+    assert (field_a.text, field_b.text, field_c.text) == ("", "", "")
+    assert [drop.reason for drop in m.drops] == [DropReason.DOCUMENT_CHANGED]
+
+
+def test_suggestion_dropped_by_the_next_key_can_be_tapped_again() -> None:
+    m, _, field_b = _two_fields()
+    m.show_clipboard_suggestion("clip")
+    m.hide_uuid = True
+    m.key_pressed("x")
+    m.tap_clipboard_suggestion()
+    m.active_field = field_b
+    m.hide_uuid = False
+    m.key_pressed("y")  # Before the poll: enqueue drops the old batch itself.
+    assert m.drops
+    assert m.suggestion_banner == "clip"
+
+
+def test_cut_in_another_field_works_while_a_replay_finishes() -> None:
+    m, field_a, field_b = _two_fields()
+    m.active_field = field_b
+    m.key_pressed("b")
+    assert m.gate.has_in_flight_replay
+    assert not m._can_run_direct_proxy_edit
+    m.active_field = field_a
+    assert m._can_run_direct_proxy_edit
 
 
 def test_proxy_reads_ordinary_key_and_repeated_backspace_match_or_beat_5201() -> None:

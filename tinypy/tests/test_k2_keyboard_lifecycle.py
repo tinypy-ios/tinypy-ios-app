@@ -144,7 +144,8 @@ def test_replay_drains_once_and_dispatches_the_original_key_in_order() -> None:
         < apply.index("Fcitx.resetInput(program, replay.documentIdentifier)")
         < apply.index("for event in replay.events")
     )
-    assert "submitKey(key, code, modifiers, documentSnapshot: state)" in apply
+    assert "key, code, modifiers, documentSnapshot: state," in apply
+    assert "expectedDocumentIdentifier: replay.documentIdentifier)" in apply
     assert (
         "Fcitx.forwardQueuedKey(program, replay.documentIdentifier, key, code)" in apply
     )

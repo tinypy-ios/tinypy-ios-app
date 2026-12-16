@@ -784,9 +784,13 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     return true
   }
 
-  private func logQueuedInputDrop(_ dropped: QueuedInputDrop?) {
+  private func logQueuedInputDrop(
+    _ dropped: QueuedInputDrop?, clearedPriorQueue: Bool = false
+  ) {
     guard let dropped, dropped.count > 0 else { return }
-    if queuedClipboardSuggestionText != nil, !inputQueue.hasPendingEvents {
+    if queuedClipboardSuggestionText != nil,
+      clearedPriorQueue || !inputQueue.hasPendingEvents
+    {
       queuedClipboardSuggestionText = nil
       vm.completeClipboardSuggestion(inserted: false)
     }
@@ -804,7 +808,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   private var canRunDirectProxyEdit: Bool {
     acceptsFcitxCommands && hasAppearedForCurrentAppearance
-      && !inputQueue.hasPendingEvents && !inputQueue.hasInFlightReplay
+      && !inputQueue.hasPendingEvents
+      && !inputQueue.blocksNewInput(for: currentDocumentIdentifier())
   }
 
   private func clearInFlightClipboardSuggestion() {
@@ -840,7 +845,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     case .dispatchDirectly:
       return (false, false)
     case .queued(let dropped, let shouldResolve):
-      logQueuedInputDrop(dropped)
+      let clearedPrior = dropped != nil && dropped?.reason != .uncertainSensitiveKey
+      logQueuedInputDrop(dropped, clearedPriorQueue: clearedPrior)
       if let suggestion = activeClipboardSuggestionText {
         if dropped?.reason == .uncertainSensitiveKey {
           vm.completeClipboardSuggestion(inserted: false)
@@ -922,7 +928,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       for event in replay.events {
         switch event {
         case .keyPressed(let key, let code, let modifiers):
-          submitKey(key, code, modifiers, documentSnapshot: state)
+          submitKey(
+            key, code, modifiers, documentSnapshot: state,
+            expectedDocumentIdentifier: replay.documentIdentifier)
           dispatchedAsync = true
         case .forwardKey(let key, let code):
           inputQueue.noteDispatchedEvent(
@@ -1229,11 +1237,17 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   private func submitKey(
     _ key: String, _ code: String, _ modifiers: UInt32,
-    documentSnapshot: UndoRedoDocumentState? = nil
+    documentSnapshot: UndoRedoDocumentState? = nil,
+    expectedDocumentIdentifier: String? = nil
   ) {
     guard acceptsFcitxCommands else { return }
     let state = documentSnapshot ?? currentDocumentState()
     guard !state.identifier.isEmpty else { return }
+    // The host can switch fields between the last check and this read.
+    if let expectedDocumentIdentifier, state.identifier != expectedDocumentIdentifier {
+      logQueuedInputDrop(QueuedInputDrop(count: 1, reason: .documentChanged))
+      return
+    }
     let (surroundingText, documentIdentifier, shouldReset) = surroundingTextForInputEvent(state)
     vm.dismissCandidateActionNotice()
     focusedDocumentIdentifier = documentIdentifier
