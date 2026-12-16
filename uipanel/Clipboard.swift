@@ -132,7 +132,7 @@ private struct ClipboardEntryView: View {
 
   private func commitEntry() {
     guard !vm.showMenu else { return }
-    client.commitString(entry.text)
+    client.forwardKey(entry.text, "")
     if isClipboardReturnAfterPasteEnabled() {
       vm.popDisplayMode()
     }

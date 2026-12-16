@@ -116,7 +116,7 @@ def test_press_time_identity_binds_and_delivers_only_to_matching_field() -> None
         QueuedInputEvent.key_pressed("\r", "Enter"),
         QueuedInputEvent.key_pressed("\n", ""),
         QueuedInputEvent.forward_key("\r", "Enter"),
-        QueuedInputEvent.voice_key(),
+        QueuedInputEvent.forward_key("line1\r\nline2", ""),
     ],
 )
 def test_return_send_go_and_voice_never_replay_when_ownership_uncertain(
@@ -127,6 +127,7 @@ def test_return_send_go_and_voice_never_replay_when_ownership_uncertain(
     ctrl = SimulatedKeyboardController(active_field=field_a)
     ctrl.view_will_appear()
     assert ctrl.current_voice_destination() is None
+    assert not ctrl.voice_start()[0]
     assert not ctrl.carriage_return()
     ctrl.press(sensitive_event)
     assert ctrl.view_did_appear() == (0, 0)
@@ -139,11 +140,14 @@ def test_return_send_go_and_voice_never_replay_when_ownership_uncertain(
     ctrl2.view_will_appear()
     ctrl2.view_did_appear()
     assert ctrl2.current_voice_destination() == ("doc-A", ctrl2.appearance_generation)
+    assert ctrl2.voice_start()[0]
 
     ctrl2.hide_uuid = True
     assert ctrl2.current_voice_destination() is None
+    assert not ctrl2.voice_start()[0]
     ctrl2.press(QueuedInputEvent.key_pressed("h"))
     assert ctrl2.current_voice_destination() is None
+    assert not ctrl2.voice_start()[0]
     ctrl2.press(sensitive_event)
     assert not ctrl2.carriage_return()
     assert ctrl2.drops == [
@@ -156,6 +160,7 @@ def test_return_send_go_and_voice_never_replay_when_ownership_uncertain(
     ctrl2.flush_engine_callbacks({"doc-A": field_a})
     assert field_a.text == "h"
     assert ctrl2.current_voice_destination() == ("doc-A", ctrl2.appearance_generation)
+    assert ctrl2.voice_start()[0]
 
 
 # ---------------------------------------------------------------------------
@@ -435,9 +440,9 @@ def test_controller_and_gate_wiring_invariants() -> None:
         in controller
     )
     assert "inputQueue.noteHostChange(signal, snapshot: snapshot)" in controller
-    # Voice destination and carriageReturn consult inputQueue.
+    # Voice destination consults inputQueue; carriageReturn routes through forwardKey.
     assert "inputQueue.allowsVoiceAction(for: documentIdentifier)" in controller
-    assert "inputQueue.allowsSensitiveAction(for: documentIdentifier)" in controller
+    assert 'forwardKey("\\r", "")' in controller
     # Own key dispatches and own text mutations are recorded for same-field consistency.
     assert "inputQueue.noteDispatchedEvent(" in controller
     assert "inputQueue.noteOwnDocumentContext(" in controller

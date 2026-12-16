@@ -189,11 +189,14 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     cancelDirectRequest()
     clearFallbackRequest()
     pendingInsertText = nil
-    let destination = destinationProvider?()
+    guard let destination = destinationProvider?(), !destination.documentIdentifier.isEmpty else {
+      showError("输入框还没准备好，请稍后再试")
+      return
+    }
     let stamp = VoiceRequestStamp(
       requestID: UUID().uuidString,
-      documentIdentifier: destination?.documentIdentifier ?? "",
-      appearanceGeneration: destination?.appearanceGeneration ?? 0,
+      documentIdentifier: destination.documentIdentifier,
+      appearanceGeneration: destination.appearanceGeneration,
       isFallback: false
     )
     captureGeneration &+= 1
