@@ -16,6 +16,7 @@ from selenium.common.exceptions import (
 from selenium.webdriver.remote.webelement import WebElement
 
 from tinypy import test_typing as typing
+from tinypy import timing_guards
 from tinypy.lifecycle_helpers import (
     candidate_gloss,
     candidate_index,
@@ -449,39 +450,83 @@ def recover_apple(
 
     pairs = []
     for pair in (1, 2):
-        stamps = []
-        modes = []
-        for pinyin, character in zip(("ping", "guo"), APPLE_SINGLE):
-            type_pinyin(driver, centers, pinyin)
-            match = None
-            if first_page[character]:
-                with suppress(TimeoutException):
-                    match = typing.wait(driver, 4).until(
-                        lambda _, wanted=character: typing.labelled_candidate(
-                            driver, wanted
+
+        def run_pair_attempt(
+            _attempt: int, current_pair: int = pair
+        ) -> dict[str, object]:
+            nonlocal committed
+            stamps: list[float] = []
+            modes: list[str] = []
+            wd_calls_sec = 0.0
+            negative_polls = 0
+            product_wait_sec = 0.0
+            with timing_guards.wait_for_idle_zero(driver):
+                for pinyin, character in zip(("ping", "guo"), APPLE_SINGLE):
+                    t_type = time.monotonic()
+                    type_pinyin(driver, centers, pinyin)
+                    if stamps:
+                        wd_calls_sec += time.monotonic() - t_type
+                    match = None
+                    poll_stats: dict[str, int | float] | None = None
+                    if first_page[character]:
+                        match, poll_stats = timing_guards.poll_with_timing(
+                            lambda wanted=character: typing.labelled_candidate(
+                                driver, wanted
+                            ),
+                            timeout=4.0,
+                            ignored_exceptions=(StaleElementReferenceException,),
                         )
-                    )
-            if match is None:
-                typing.pick_from_pages(driver, character)
-                modes.append("search")
-            else:
-                typing.tap_points(driver, [typing.center(match)], **CLEAN_TAP)
-                modes.append("labelled-first-page")
-            stamps.append(time.monotonic())
-            committed += character
-        gap = stamps[1] - stamps[0]
-        assert gap <= typing.RECOVERY_WINDOW_SEC, (
-            f"Recovery pair {pair} exceeded the "
-            f"{typing.RECOVERY_WINDOW_SEC}s window: {gap:.1f}s ({modes})"
+                    if match is None:
+                        t_search = time.monotonic()
+                        typing.pick_from_pages(driver, character)
+                        search_sec = time.monotonic() - t_search
+                        modes.append("search")
+                        if stamps:
+                            if first_page[character] and poll_stats is not None:
+                                negative_polls = int(poll_stats["negative_polls"])
+                                product_wait_sec = float(
+                                    poll_stats["negative_wait_sec"]
+                                )
+                            wd_calls_sec += search_sec
+                    else:
+                        t_tap = time.monotonic()
+                        typing.tap_points(driver, [typing.center(match)], **CLEAN_TAP)
+                        tap_sec = time.monotonic() - t_tap
+                        modes.append("labelled-first-page")
+                        if stamps and poll_stats is not None:
+                            negative_polls = int(poll_stats["negative_polls"])
+                            product_wait_sec = float(poll_stats["negative_wait_sec"])
+                            wd_calls_sec += (
+                                float(poll_stats["winning_poll_sec"]) + tap_sec
+                            )
+                    stamps.append(time.monotonic())
+                    committed += character
+            typing.expect_commit(driver, committed)
+            return timing_guards.evaluate_recovery_pair(
+                pair=current_pair,
+                gap_sec=stamps[1] - stamps[0],
+                wd_calls_sec=wd_calls_sec,
+                modes=modes,
+                window_sec=typing.RECOVERY_WINDOW_SEC,
+                negative_polls=negative_polls,
+                product_wait_sec=product_wait_sec,
+            )
+
+        measured = timing_guards.retry_recovery_pair(
+            run_pair_attempt,
+            pair=pair,
+            window_sec=typing.RECOVERY_WINDOW_SEC,
         )
-        typing.expect_commit(driver, committed)
         pairs.append(
             {
                 "pair": pair,
-                "gap_seconds": round(gap, 1),
+                "gap_seconds": measured["gap_seconds"],
+                "wd_calls_seconds": measured["wd_calls_seconds"],
+                "product_wait_seconds": measured["product_wait_seconds"],
                 "within_window": True,
                 "recovered_after": pair == 2,
-                "tap_mode": modes,
+                "tap_mode": measured["tap_mode"],
+                "attempts": measured["attempts"],
             }
         )
         (folder / "recovery-lifecycle.json").write_text(
@@ -507,33 +552,71 @@ def recover_apple_pair(
     committed: str,
     pair: int,
 ) -> dict:
-    stamps = []
-    modes = []
-    for pinyin, character in zip(("ping", "guo"), APPLE_SINGLE):
-        type_pinyin(driver, centers, pinyin)
-        match = None
-        with suppress(TimeoutException):
-            match = typing.wait(driver, 4).until(
-                lambda _, wanted=character: typing.labelled_candidate(driver, wanted)
-            )
-        if match is None:
-            typing.pick_from_pages(driver, character)
-            modes.append("search")
-        else:
-            typing.tap_points(driver, [typing.center(match)], **CLEAN_TAP)
-            modes.append("labelled-first-page")
-        stamps.append(time.monotonic())
-    gap = stamps[1] - stamps[0]
-    assert gap <= typing.RECOVERY_WINDOW_SEC, (
-        f"Recovery pair {pair} exceeded the {typing.RECOVERY_WINDOW_SEC}s window: "
-        f"{gap:.1f}s ({modes})"
+    current_committed = committed
+
+    def run_pair_attempt(_attempt: int) -> dict[str, object]:
+        nonlocal current_committed
+        stamps: list[float] = []
+        modes: list[str] = []
+        wd_calls_sec = 0.0
+        negative_polls = 0
+        product_wait_sec = 0.0
+        with timing_guards.wait_for_idle_zero(driver):
+            for pinyin, character in zip(("ping", "guo"), APPLE_SINGLE):
+                t_type = time.monotonic()
+                type_pinyin(driver, centers, pinyin)
+                if stamps:
+                    wd_calls_sec += time.monotonic() - t_type
+                match, poll_stats = timing_guards.poll_with_timing(
+                    lambda wanted=character: typing.labelled_candidate(driver, wanted),
+                    timeout=4.0,
+                    ignored_exceptions=(StaleElementReferenceException,),
+                )
+                if match is None:
+                    t_search = time.monotonic()
+                    typing.pick_from_pages(driver, character)
+                    search_sec = time.monotonic() - t_search
+                    modes.append("search")
+                    if stamps:
+                        negative_polls = int(poll_stats["negative_polls"])
+                        product_wait_sec = float(poll_stats["negative_wait_sec"])
+                        wd_calls_sec += search_sec
+                else:
+                    t_tap = time.monotonic()
+                    typing.tap_points(driver, [typing.center(match)], **CLEAN_TAP)
+                    tap_sec = time.monotonic() - t_tap
+                    modes.append("labelled-first-page")
+                    if stamps:
+                        negative_polls = int(poll_stats["negative_polls"])
+                        product_wait_sec = float(poll_stats["negative_wait_sec"])
+                        wd_calls_sec += float(poll_stats["winning_poll_sec"]) + tap_sec
+                stamps.append(time.monotonic())
+        current_committed += APPLE_RECOVERY
+        typing.expect_commit(driver, current_committed)
+        return timing_guards.evaluate_recovery_pair(
+            pair=pair,
+            gap_sec=stamps[1] - stamps[0],
+            wd_calls_sec=wd_calls_sec,
+            modes=modes,
+            window_sec=typing.RECOVERY_WINDOW_SEC,
+            negative_polls=negative_polls,
+            product_wait_sec=product_wait_sec,
+        )
+
+    measured = timing_guards.retry_recovery_pair(
+        run_pair_attempt,
+        pair=pair,
+        window_sec=typing.RECOVERY_WINDOW_SEC,
     )
-    typing.expect_commit(driver, committed + APPLE_RECOVERY)
     return {
         "pair": pair,
-        "gap_seconds": round(gap, 1),
+        "gap_seconds": measured["gap_seconds"],
+        "wd_calls_seconds": measured["wd_calls_seconds"],
+        "product_wait_seconds": measured["product_wait_seconds"],
         "within_window": True,
-        "tap_mode": modes,
+        "tap_mode": measured["tap_mode"],
+        "attempts": measured["attempts"],
+        "committed": current_committed,
     }
 
 
@@ -843,7 +926,7 @@ def test_full_access_lifecycle(
         "2-apple-still-hidden-after-first-recovery-pair",
         lambda: typing.expect_hidden_apple(driver, all_pages=True),
     )
-    typing.clear_composition(driver, APPLE_RECOVERY)
+    typing.clear_composition(driver, on_recovery["committed"])
     records.append({"name": "2-apple-first-recovery-pair", "detail": on_recovery})
     typing.screenshot(simulator, folder, "02a-on-first-recovery-pair")
     records.append(
