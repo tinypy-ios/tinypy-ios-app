@@ -47,19 +47,35 @@ function M.func(input, env)
     local non_emoji_count = 0
     local first_page_done = false
     local page_size = 5
-    if env and env.engine and env.engine.schema and env.engine.schema.config then
-        local configured = env.engine.schema.config:get_int("menu/page_size")
-        if configured and configured > 0 then page_size = configured end
+    local raw_len = 0
+    if env and env.engine then
+        if env.engine.schema and env.engine.schema.config then
+            local configured = env.engine.schema.config:get_int("menu/page_size")
+            if configured and configured > 0 then page_size = configured end
+        end
+        if env.engine.context and env.engine.context.input then
+            raw_len = #env.engine.context.input
+        end
     end
 
     local function flush()
         local words = {}
         local emojis = {}
+        local has_full_word = false
+        for _, cand in ipairs(prefix) do
+            if not is_emoji(cand.text or "") then
+                if raw_len > 0 and cand._end and cand._end == raw_len then
+                    has_full_word = true
+                end
+                table.insert(words, cand)
+            end
+        end
         for _, cand in ipairs(prefix) do
             if is_emoji(cand.text or "") then
-                table.insert(emojis, cand)
-            else
-                table.insert(words, cand)
+                local partial_emoji = has_full_word and raw_len > 0 and cand._end and cand._end < raw_len
+                if not partial_emoji then
+                    table.insert(emojis, cand)
+                end
             end
         end
         local first_page = {}

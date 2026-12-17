@@ -140,12 +140,21 @@ def main() -> int:
         shutil.copy2(f, root / "lua" / f.name)
     for f in sorted((HERE.parent / "lua").glob("*.lua")):
         shutil.copy2(f, root / "lua" / f.name)
-    # 4. gloss table as buckets
+    # 4. gloss and prediction tables as buckets
     (root / "data").mkdir(exist_ok=True)
     stats = build_gloss_buckets.build(
         cfg / "data" / "english_gloss.tsv",
         root / "data" / "english_gloss.bkt",
         en_to_zh=cfg / "data" / "en_to_zh_gloss.tsv",
+    )
+    build_prediction_buckets = runpy.run_path(
+        str(cfg / "tools" / "build_prediction_buckets.py")
+    )["build_all"]
+    pred_stats = build_prediction_buckets(
+        root / "cn_dicts",
+        root / "data" / "first_row.bkt",
+        root / "data" / "next_word.bkt",
+        grammar_model=grammar_model,
     )
 
     # 4b. Keep the full Android-selected sense in Lua; Swift shortens only the
@@ -204,6 +213,7 @@ def main() -> int:
         "pack": str(zpath), "zip_bytes": zpath.stat().st_size, "sha256": sha,
         "files": len(files), "unpacked_bytes": sum(p.stat().st_size for p in files),
         "rime_ice_files": n_ice, "converted_to_lf": n_lf, "gloss_max_len": a.gloss_max_len, "gloss": stats,
+        "predictions": pred_stats,
         "dict_clean": clean_stats,
     }, ensure_ascii=False, indent=1))
     return 0

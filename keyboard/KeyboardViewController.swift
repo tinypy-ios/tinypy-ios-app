@@ -252,6 +252,51 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     }
   }
 
+  public func nextWordEnabled() -> Bool {
+    let file = keyboardRimeRoot.appendingPathComponent("next_word_override.txt")
+    guard let text = try? String(contentsOf: file, encoding: .utf8) else {
+      return true
+    }
+    let trimmed = text.filter { !$0.isWhitespace }
+    return trimmed != "0" && trimmed != "next_word=0"
+  }
+
+  public func setNextWord(_ enabled: Bool) {
+    let file = keyboardRimeRoot.appendingPathComponent("next_word_override.txt")
+    let temporary = file.deletingLastPathComponent().appendingPathComponent(
+      ".next_word_override.\(uuid).tmp")
+    let text = enabled ? "1\n" : "0\n"
+    do {
+      try FileManager.default.createDirectory(
+        at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data(text.utf8).write(to: temporary)
+      if FileManager.default.fileExists(atPath: file.path) {
+        _ = try FileManager.default.replaceItemAt(file, withItemAt: temporary)
+      } else {
+        try FileManager.default.moveItem(at: temporary, to: file)
+      }
+      if appGroupAvailable && keyboardDataRoot != appGroup {
+        let sharedFile = appGroupData.appendingPathComponent("rime/next_word_override.txt")
+        let sharedTemporary = sharedFile.deletingLastPathComponent().appendingPathComponent(
+          ".next_word_override.\(uuid).tmp")
+        try FileManager.default.createDirectory(
+          at: sharedFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: sharedTemporary)
+        if FileManager.default.fileExists(atPath: sharedFile.path) {
+          _ = try FileManager.default.replaceItemAt(sharedFile, withItemAt: sharedTemporary)
+        } else {
+          try FileManager.default.moveItem(at: sharedTemporary, to: sharedFile)
+        }
+      }
+      if !enabled {
+        resetInput()
+      }
+    } catch {
+      try? FileManager.default.removeItem(at: temporary)
+      FCITX_ERROR("Failed to save TinyPY next-word setting: \(error)")
+    }
+  }
+
   public func isCurrentDocument(_ program: String, _ documentIdentifier: String) -> Bool {
     guard isCurrentProgram(program), !documentIdentifier.isEmpty else { return false }
     let currentIdentifier = currentDocumentIdentifier()
@@ -1442,6 +1487,12 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     Fcitx.resetInput(program, currentDocumentIdentifier())
   }
 
+  /// Drops next-word suggestions only. The engine checks after every earlier key, so pinyin that is
+  /// still being composed is never lost.
+  private func clearPredictions() {
+    Fcitx.clearPredictions(program, currentDocumentIdentifier())
+  }
+
   public func triggerUnicode() {
     guard acceptsFcitxCommands else { return }
     Fcitx.triggerUnicode(program, currentDocumentIdentifier())
@@ -1637,6 +1688,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       logQueuedInputDrop(QueuedInputDrop(count: 1, reason: .uncertainSensitiveKey))
       return
     }
+    clearPredictions()
     forwardKey("\r", "")
   }
 
@@ -1721,6 +1773,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   public func paste() {
     guard acceptsFcitxCommands else { return }
+    clearPredictions()
     if let text = UIPasteboard.general.string {
       forwardKey(text, "")
       // No need to store it, as when user turns off full access, system restarts keyboard.
@@ -1838,6 +1891,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     guard canRunDirectProxyEdit else { return }
     if step < 0 {
       if !isSlidingBackspace {
+        clearPredictions()
         observeCurrentDocumentState()
         isSlidingBackspace = true
       }

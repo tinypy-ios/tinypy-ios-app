@@ -20,6 +20,7 @@ void forwardQueuedKey(const char *program, const char *documentIdentifier,
                       const char *key, const char *code);
 void finishQueuedReplay(const char *program, uint64_t replayID);
 void resetInput(const char *program, const char *documentIdentifier);
+void clearPredictions(const char *program, const char *documentIdentifier);
 void triggerUnicode(const char *program, const char *documentIdentifier);
 void triggerQuickPhrase(const char *program, const char *documentIdentifier);
 bool isClipboardMonitoringEnabled();

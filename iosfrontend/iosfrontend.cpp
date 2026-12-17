@@ -4,6 +4,7 @@
 #include "iosfrontend-swift.h"
 
 #include <atomic>
+#include <fcitx/inputpanel.h>
 #include <fcitx/userinterface.h>
 #include <utility>
 
@@ -157,7 +158,20 @@ void IosFrontend::focusOut(const std::string &program,
                            const std::string &documentIdentifier) {
     if (auto *ic = findInputContext(program, documentIdentifier);
         ic && ic->hasFocus()) {
+        clearPredictions(program, documentIdentifier);
         ic->focusOut();
+    }
+}
+
+void IosFrontend::clearPredictions(const std::string &program,
+                                   const std::string &documentIdentifier) {
+    // Next-word suggestions are the only candidates shown without a preedit.
+    if (auto *ic = findInputContext(program, documentIdentifier)) {
+        const auto &panel = ic->inputPanel();
+        if (panel.preedit().empty() && panel.clientPreedit().empty() &&
+            panel.candidateList()) {
+            ic->reset();
+        }
     }
 }
 
