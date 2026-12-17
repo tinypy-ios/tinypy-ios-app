@@ -23,14 +23,17 @@ func truncateExpandedGloss(
   if measure(first) <= width { return first }
   var prefix = ""
   var wordCount = 0
-  first.enumerateSubstrings(in: first.startIndex..<first.endIndex, options: .byWords) {
-    _, range, _, stop in
-    let next = String(first[..<range.upperBound])
-    if measure(next + "…") <= width {
-      prefix = next
-      wordCount += 1
-    } else {
-      stop = true
+  // enumerateSubstrings takes an escaping closure on SDK 27.1; measure only runs during the call.
+  withoutActuallyEscaping(measure) { measureWord in
+    first.enumerateSubstrings(in: first.startIndex..<first.endIndex, options: .byWords) {
+      _, range, _, stop in
+      let next = String(first[..<range.upperBound])
+      if measureWord(next + "…") <= width {
+        prefix = next
+        wordCount += 1
+      } else {
+        stop = true
+      }
     }
   }
   let trimmed = prefix.trimmingCharacters(in: .whitespaces)
