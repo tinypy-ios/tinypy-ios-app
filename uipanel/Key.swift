@@ -40,6 +40,81 @@ func getShadow(_ colorScheme: ColorScheme) -> Color {
   return colorScheme == .dark ? darkShadow : lightShadow
 }
 
+// VoiceKeyColors start
+enum VoiceKeyFillRole: Equatable, Sendable {
+  case keyIdle
+  case keyPressed
+  case captureAccent
+}
+
+enum VoiceKeyForegroundRole: Equatable, Sendable {
+  case keyNormal
+  case captureWhite
+}
+
+struct VoiceKeyColorRoles: Equatable, Sendable {
+  let background: VoiceKeyFillRole
+  let pressedBackground: VoiceKeyFillRole
+  let foreground: VoiceKeyForegroundRole
+  let pressedForeground: VoiceKeyForegroundRole
+
+  static func resolve(isHoldingCapture: Bool) -> VoiceKeyColorRoles {
+    if isHoldingCapture {
+      return VoiceKeyColorRoles(
+        background: .captureAccent,
+        pressedBackground: .captureAccent,
+        foreground: .captureWhite,
+        pressedForeground: .captureWhite
+      )
+    }
+    return VoiceKeyColorRoles(
+      background: .keyIdle,
+      pressedBackground: .keyPressed,
+      foreground: .keyNormal,
+      pressedForeground: .keyNormal
+    )
+  }
+}
+// VoiceKeyColors end
+
+struct VoiceKeyColors {
+  let background: Color
+  let pressedBackground: Color
+  let foreground: Color
+  let pressedForeground: Color
+
+  init(colorScheme: ColorScheme, isHoldingCapture: Bool) {
+    let roles = VoiceKeyColorRoles.resolve(isHoldingCapture: isHoldingCapture)
+    background = Self.fill(roles.background, colorScheme)
+    pressedBackground = Self.fill(roles.pressedBackground, colorScheme)
+    foreground = Self.foreground(roles.foreground, colorScheme)
+    pressedForeground = Self.foreground(roles.pressedForeground, colorScheme)
+  }
+
+  private static func fill(_ role: VoiceKeyFillRole, _ colorScheme: ColorScheme) -> Color {
+    switch role {
+    case .keyIdle:
+      return getKeyBackground(colorScheme)
+    case .keyPressed:
+      return getKeyBackground(colorScheme, isPressed: true)
+    case .captureAccent:
+      return .accentColor
+    }
+  }
+
+  private static func foreground(
+    _ role: VoiceKeyForegroundRole,
+    _ colorScheme: ColorScheme
+  ) -> Color {
+    switch role {
+    case .keyNormal:
+      return getNormalForeground(colorScheme)
+    case .captureWhite:
+      return .white
+    }
+  }
+}
+
 public func commitPanelCandidatesThenInsert(_ inputContext: String, _ text: String) {
   commitCandidatesThenInsert(inputContext, text)
 }

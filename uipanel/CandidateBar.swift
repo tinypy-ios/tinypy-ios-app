@@ -1,5 +1,55 @@
+import Foundation
 import SwiftUI
 import UIPanel
+
+// ExpandedGlossTruncation start
+let expandedCandidateLeadingPadding: CGFloat = 12
+let expandedCandidateTrailingPadding: CGFloat = 8
+
+func expandedCandidateGlossBudget(_ cellWidth: CGFloat) -> CGFloat {
+  max(0, cellWidth - expandedCandidateLeadingPadding - expandedCandidateTrailingPadding)
+}
+
+func truncateExpandedGloss(
+  _ raw: String,
+  width: CGFloat,
+  measure: (String) -> CGFloat
+) -> String {
+  guard !raw.isEmpty, width > 0 else { return "" }
+  let senses = raw.components(separatedBy: " / ").prefix(2)
+  let dual = senses.joined(separator: " / ")
+  if measure(dual) <= width { return dual }
+  let first = senses.first ?? ""
+  if measure(first) <= width { return first }
+  var prefix = ""
+  var wordCount = 0
+  first.enumerateSubstrings(in: first.startIndex..<first.endIndex, options: .byWords) {
+    _, range, _, stop in
+    let next = String(first[..<range.upperBound])
+    if measure(next + "…") <= width {
+      prefix = next
+      wordCount += 1
+    } else {
+      stop = true
+    }
+  }
+  let trimmed = prefix.trimmingCharacters(in: .whitespaces)
+  if !trimmed.isEmpty, wordCount > 1 || !first.hasPrefix(trimmed + ".") {
+    return trimmed + "…"
+  }
+  var clipped = ""
+  for character in first {
+    let next = clipped + String(character)
+    if measure(next + "…") <= width {
+      clipped = next
+    } else {
+      break
+    }
+  }
+  let clippedTrimmed = clipped.trimmingCharacters(in: .whitespaces)
+  return clippedTrimmed.isEmpty ? "" : clippedTrimmed + "…"
+}
+// ExpandedGlossTruncation end
 
 let auxPreeditRatio = 0.32  // Same with fcitx5-keyboard-web
 let candidateCountInRow = 10

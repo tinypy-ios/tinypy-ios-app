@@ -136,6 +136,100 @@ enum TinyPYHomeSwitchState {
 }
 // TinyPYHomeSwitchState end
 
+// TinyPYHomeSetupState start
+enum TinyPYSetupRowTone: Equatable, Sendable {
+  case ok
+  case attention
+  case neutral
+  case error
+}
+
+enum TinyPYSetupAction: Equatable, Sendable {
+  case openSettings
+  case checkFullAccess
+}
+
+struct TinyPYSetupRow: Equatable, Sendable {
+  let title: String
+  let detail: String
+  let symbol: String
+  let tone: TinyPYSetupRowTone
+  let accessibilityValue: String
+}
+
+enum TinyPYHomeSetupState {
+  private static let optionalSummary =
+    "可选。不开也能打字、看英文释义和删词。"
+    + "在这里改设置、自定义释义和用语音输入才需要开。"
+  private static let disabledDetail =
+    "可选。不开也能打字、看英文释义和删词。"
+    + "要在这里改设置、自定义释义或用语音，点下面「打开设置」→ 键盘。"
+
+  static func keyboard(enabled: Bool) -> TinyPYSetupRow {
+    if enabled {
+      return TinyPYSetupRow(
+        title: "键盘已启用",
+        detail: "",
+        symbol: "checkmark.circle.fill",
+        tone: .ok,
+        accessibilityValue: "已完成"
+      )
+    }
+    return TinyPYSetupRow(
+      title: "添加 TinyPY 键盘",
+      detail: "点「打开设置」→ 键盘，打开「TinyPY 拼音」",
+      symbol: "exclamationmark.circle.fill",
+      tone: .attention,
+      accessibilityValue: "未启用"
+    )
+  }
+
+  static func fullAccess(keyboardEnabled: Bool, fullAccess: Bool?) -> TinyPYSetupRow {
+    if fullAccess == true {
+      return TinyPYSetupRow(
+        title: "完全访问已开启",
+        detail: "",
+        symbol: "checkmark.circle.fill",
+        tone: .ok,
+        accessibilityValue: "已完成"
+      )
+    }
+    if !keyboardEnabled {
+      return TinyPYSetupRow(
+        title: "完全访问：未确认",
+        detail: optionalSummary,
+        symbol: "info.circle",
+        tone: .neutral,
+        accessibilityValue: "完全访问：未确认"
+      )
+    }
+    if fullAccess == false {
+      return TinyPYSetupRow(
+        title: "完全访问未开启",
+        detail: disabledDetail,
+        symbol: "info.circle",
+        tone: .neutral,
+        accessibilityValue: "未启用"
+      )
+    }
+    return TinyPYSetupRow(
+      title: "完全访问：未确认",
+      detail: optionalSummary,
+      symbol: "info.circle",
+      tone: .neutral,
+      accessibilityValue: "完全访问：未确认"
+    )
+  }
+
+  static func primaryAction(keyboardEnabled: Bool, fullAccess: Bool?) -> TinyPYSetupAction {
+    if !keyboardEnabled || fullAccess == false {
+      return .openSettings
+    }
+    return .checkFullAccess
+  }
+}
+// TinyPYHomeSetupState end
+
 private struct DeletedPhrase: Identifiable, Equatable {
   let code: String
   let word: String
@@ -359,8 +453,11 @@ struct TinyPYHomeView: View {
       glossEnabled: model.glossEnabled,
       partOfSpeechEnabled: model.partOfSpeechEnabled
     )
+    let setupAction = TinyPYHomeSetupState.primaryAction(
+      keyboardEnabled: model.keyboardEnabled,
+      fullAccess: model.fullAccess
+    )
     List {
-      brandHeader
       setupSection
       Section("试一试") {
         VStack(alignment: .leading, spacing: 6) {
@@ -407,9 +504,15 @@ struct TinyPYHomeView: View {
           HStack(alignment: .firstTextBaseline, spacing: 8) {
             Label("需要完全访问才能在这里改。", systemImage: "lock.fill")
               .foregroundStyle(.secondary)
-            Button("去确认 ›") { showingAccessCheck = true }
-              .foregroundStyle(.tint)
-              .fixedSize()
+            if setupAction == .openSettings {
+              Button("打开设置 ›") { openAppSettings() }
+                .foregroundStyle(.tint)
+                .fixedSize()
+            } else {
+              Button("去确认 ›") { showingAccessCheck = true }
+                .foregroundStyle(.tint)
+                .fixedSize()
+            }
           }
         }
       }
@@ -489,20 +592,23 @@ struct TinyPYHomeView: View {
   private var brandHeader: some View {
     HStack(alignment: .center, spacing: 12) {
       // Loose PNGs (TinyPYSeal@2x/@3x) in the bundle: SwiftUI's Image(_:) only reads asset
-      // catalogs and drew nothing; UIImage(named:) finds them.
+      // catalogs and drew nothing; UIImage(named:) finds them. Placed inside a Section header
+      // rather than a grouped row so iOS 26+'s insetGrouped cell corner clip never slices its
+      // leading edge, and clipped to the 22.3% continuous squircle matching the Home Screen icon.
       Image(uiImage: UIImage(named: "TinyPYSeal") ?? UIImage()).resizable()
         .frame(width: 56, height: 56)
+        .clipShape(RoundedRectangle(cornerRadius: 12.5, style: .continuous))
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
         Text(verbatim: "TinyPY").font(.largeTitle.bold())
+          .foregroundStyle(.primary)
           .accessibilityAddTraits(.isHeader)
         Text("带英文释义的拼音键盘").font(.subheadline)
           .foregroundStyle(.secondary)
       }
     }
-    .listRowBackground(Color.clear)
-    .listRowSeparator(.hidden)
-    .listRowInsets(EdgeInsets())
+    .textCase(nil)
+    .padding(.top, 4)
     .background {
       GeometryReader { geometry in
         Color.clear.preference(
@@ -550,59 +656,79 @@ struct TinyPYHomeView: View {
 
   private var setupSection: some View {
     let confirmed = model.fullAccess == true
-    let fullAccessHint: String
-    if confirmed {
-      fullAccessHint = ""
-    } else if !model.keyboardEnabled {
-      fullAccessHint = "先添加 TinyPY 键盘。"
-    } else if model.fullAccess == false {
-      fullAccessHint = "在系统设置的「键盘」里打开「允许完全访问」，再点「去确认」。"
-    } else {
-      fullAccessHint = "点下面的「去确认」，在键盘里打一个字就行。"
-    }
-    return Section("启用键盘") {
+    let keyboardRow = TinyPYHomeSetupState.keyboard(enabled: model.keyboardEnabled)
+    let fullAccessRow = TinyPYHomeSetupState.fullAccess(
+      keyboardEnabled: model.keyboardEnabled,
+      fullAccess: model.fullAccess
+    )
+    let fullAccessTitle =
+      confirmed ? "完全访问已开启" : (model.fullAccess == false ? "完全访问未开启" : "完全访问：未确认")
+    return Section {
       setupStep(
-        model.keyboardEnabled ? "键盘已启用" : "添加 TinyPY 键盘",
-        path: model.keyboardEnabled ? "" : "点「打开设置」→ 键盘，打开「TinyPY 拼音」",
-        complete: model.keyboardEnabled,
+        keyboardRow.title,
+        path: keyboardRow.detail,
+        symbol: keyboardRow.symbol,
+        tone: keyboardRow.tone,
+        accessibilityValue: keyboardRow.accessibilityValue,
         identifier: model.keyboardEnabled
           ? "TinyPYHome-KeyboardEnabled" : "TinyPYHome-KeyboardStep")
       setupStep(
-        confirmed ? "完全访问已开启" : (model.fullAccess == false ? "完全访问未开启" : "完全访问：未确认"),
-        path: fullAccessHint,
-        complete: model.fullAccess,
+        fullAccessTitle,
+        path: fullAccessRow.detail,
+        symbol: fullAccessRow.symbol,
+        tone: fullAccessRow.tone,
+        accessibilityValue: fullAccessRow.accessibilityValue,
         identifier: "TinyPYHome-FullAccessStep")
-      if !model.keyboardEnabled {
-        Button("打开设置") {
-          if let url = URL(string: UIApplication.openSettingsURLString) {
-            UIApplication.shared.open(url)
-          }
-        }
-        .accessibilityIdentifier("TinyPYHome-OpenSettings")
+      if !model.keyboardEnabled || model.fullAccess == false {
+        Button("打开设置") { openAppSettings() }
+          .accessibilityIdentifier("TinyPYHome-OpenSettings")
       } else {
         Button(confirmed ? "检查完全访问" : "去确认") { showingAccessCheck = true }
           .accessibilityIdentifier("TinyPYHome-CheckFullAccess")
       }
+    } header: {
+      VStack(alignment: .leading, spacing: 20) {
+        brandHeader
+        Text("启用键盘")
+      }
+    }
+  }
+
+  private func openAppSettings() {
+    if let url = URL(string: UIApplication.openSettingsURLString) {
+      UIApplication.shared.open(url)
     }
   }
 
   private func setupStep(
     _ title: String,
     path: String,
-    complete: Bool?,
+    symbol: String,
+    tone: TinyPYSetupRowTone,
+    accessibilityValue: String,
     identifier: String
   ) -> some View {
-    let warning =
-      colorScheme == .dark
-      ? Color(red: 1, green: 159 / 255, blue: 10 / 255)
-      : Color(red: 201 / 255, green: 52 / 255, blue: 0)
     let secondary =
       colorScheme == .dark
       ? Color(red: 152 / 255, green: 152 / 255, blue: 159 / 255)
       : Color(red: 108 / 255, green: 108 / 255, blue: 112 / 255)
+    let symbolColor: Color
+    switch tone {
+    case .ok:
+      symbolColor = .green
+    case .attention:
+      symbolColor =
+        colorScheme == .dark
+        ? Color(red: 1, green: 159 / 255, blue: 10 / 255)
+        : Color(red: 178 / 255, green: 80 / 255, blue: 0)
+    case .neutral:
+      symbolColor = secondary
+    case .error:
+      symbolColor = .red
+    }
     return HStack(alignment: .firstTextBaseline, spacing: 12) {
-      Image(systemName: complete == true ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-        .foregroundStyle(complete == true ? Color.green : warning)
+      Image(systemName: symbol)
+        .foregroundStyle(symbolColor)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {
         Text(title)
@@ -612,7 +738,7 @@ struct TinyPYHomeView: View {
       }
     }
     .accessibilityElement(children: .combine)
-    .accessibilityValue(complete.map { $0 ? "已完成" : "未启用" } ?? title)
+    .accessibilityValue(accessibilityValue)
     .accessibilityIdentifier(identifier)
   }
 

@@ -33,7 +33,8 @@ def test_first_overflow_starts_the_grid_at_its_original_index():
     assert "private let expandedRowHeight: CGFloat = 44" in bar
     candidate = (UI / "Candidate.swift").read_text(encoding="utf-8")
     assert "ceil(gloss * candidateGlossMinimumScale)" in candidate
-    assert "options: .byWords" in candidate and 'return prefix + "…"' in candidate
+    assert "truncateExpandedGloss(raw, width: width)" in candidate
+    assert "options: .byWords" in bar and 'return trimmed + "…"' in bar
 
 
 def test_compact_strip_keeps_its_scroll_anchor_and_native_scrolling():

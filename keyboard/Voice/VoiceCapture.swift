@@ -860,22 +860,22 @@ struct VoiceKeyView: View {
   }
 
   var body: some View {
-    Image(systemName: isHoldingCapture ? "mic.fill" : "mic")
+    let colors = VoiceKeyColors(colorScheme: colorScheme, isHoldingCapture: isHoldingCapture)
+    return Image(systemName: isHoldingCapture ? "mic.fill" : "mic")
       .resizable().aspectRatio(contentMode: .fit).frame(height: height * 0.4)
       .accessibilityLabel("语音输入")
       .accessibilityIdentifier("TinyPYKey-Voice")
       .keyProperties(
         x: x, y: y, width: width, height: height,
-        background: getFunctionBackground(colorScheme),
-        pressedBackground: isHoldingCapture
-          ? .accentColor : getNormalBackground(colorScheme),
-        foreground: getNormalForeground(colorScheme), shadow: getShadow(colorScheme),
+        background: colors.background,
+        pressedBackground: colors.pressedBackground,
+        foreground: colors.foreground, shadow: getShadow(colorScheme),
         action: GestureAction(
           onPress: { voice.start() },
           onSwipe: { direction in if direction == .up { voice.cancel() } },
           onRelease: { voice.finish() }
         ),
-        pressedForeground: .white)
+        pressedForeground: colors.pressedForeground)
   }
 }
 

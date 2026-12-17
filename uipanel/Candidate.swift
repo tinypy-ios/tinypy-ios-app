@@ -86,22 +86,9 @@ func compactCandidateWidths(_ candidate: CandidateEntry) -> (ideal: CGFloat, min
 }
 
 private func expandedGloss(_ raw: String, width: CGFloat) -> String {
-  let senses = raw.components(separatedBy: " / ").prefix(2)
-  let dual = senses.joined(separator: " / ")
-  if measuredGloss(dual, size: candidateCommentFontSize) <= width { return dual }
-  let first = senses.first ?? ""
-  if measuredGloss(first, size: candidateCommentFontSize) <= width { return first }
-  var prefix = ""
-  first.enumerateSubstrings(in: first.startIndex..<first.endIndex, options: .byWords) {
-    _, range, _, stop in
-    let next = String(first[..<range.upperBound])
-    if measuredGloss(next + "…", size: candidateCommentFontSize) <= width {
-      prefix = next
-    } else {
-      stop = true
-    }
+  truncateExpandedGloss(raw, width: width) {
+    measuredGloss($0, size: candidateCommentFontSize)
   }
-  return prefix + "…"
 }
 
 func getHighlightBackground(_ colorScheme: ColorScheme) -> Color {
@@ -122,7 +109,7 @@ struct CandidateView: View {
 
   private var displayComment: String {
     expanded
-      ? expandedGloss(candidate.comment, width: max(0, cellWidth - 12))
+      ? expandedGloss(candidate.comment, width: expandedCandidateGlossBudget(cellWidth))
       : compactMobileGloss(candidate.comment)
   }
 
@@ -154,12 +141,15 @@ struct CandidateView: View {
         if !comment.isEmpty {
           Text(attributedGloss(comment)).font(.system(size: candidateCommentFontSize))
             .foregroundStyle(candidateGlossColor(colorScheme))
+            .truncationMode(.tail)
             .layoutPriority(1)
         }
       }
       .lineLimit(1)
+      .truncationMode(.tail)
       .padding(.bottom, 4)
-      .padding(.leading, 12)
+      .padding(.leading, expandedCandidateLeadingPadding)
+      .padding(.trailing, expandedCandidateTrailingPadding)
       .frame(width: cellWidth, height: height, alignment: .leading)
     } else if comment.isEmpty {
       Text(candidate.text).font(.system(size: candidateFontSize))
