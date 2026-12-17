@@ -300,6 +300,8 @@ def unpack_device(root, ipa, bundle_id):
         for path in (
             "build/rime_ice.prism.bin",
             "data/english_gloss.bkt",
+            "data/first_row.bkt",
+            "data/next_word.bkt",
         )
     ):
         raise InputError("the signing archive lacks precompiled TinyPY Rime data")

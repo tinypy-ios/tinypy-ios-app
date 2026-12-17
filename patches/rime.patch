@@ -257,7 +257,7 @@ index c762aa1..c7c4471 100644
      } else {
          sharedDataDir_ = RIME_DATA_DIR;
      }
-@@ -203,8 +218,53 @@ RimeEngine::RimeEngine(Instance *instance)
+@@ -203,8 +218,59 @@ RimeEngine::RimeEngine(Instance *instance)
      separatorAction_.setSeparator(true);
      instance_->userInterfaceManager().registerAction("fcitx-rime-separator",
                                                       &separatorAction_);
@@ -288,6 +288,12 @@ index c762aa1..c7c4471 100644
 +            if (!session) {
 +                return;
 +            }
++            const char *rawInput = api_->get_input(session);
++            if (!rawInput || rawInput[0] == '\0') {
++                api_->clear_composition(session);
++                state->updateUI(ic);
++                return;
++            }
 +#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
 +            if (RIME_API_AVAILABLE(api_, highlight_candidate) &&
 +                ic->inputPanel().candidateList()) {
@@ -311,7 +317,7 @@ index c762aa1..c7c4471 100644
      deployAction_.connect<SimpleAction::Activated>([this](InputContext *ic) {
          deploy();
          auto *state = this->state(ic);
-@@ -214,10 +274,12 @@ RimeEngine::RimeEngine(Instance *instance)
+@@ -214,10 +280,12 @@ RimeEngine::RimeEngine(Instance *instance)
      });
      instance_->userInterfaceManager().registerAction("fcitx-rime-deploy",
                                                       &deployAction_);
@@ -324,7 +330,7 @@ index c762aa1..c7c4471 100644
      syncAction_.connect<SimpleAction::Activated>([this](InputContext *ic) {
          sync(/*userTriggered=*/true);
          auto *state = this->state(ic);
-@@ -225,10 +282,20 @@ RimeEngine::RimeEngine(Instance *instance)
+@@ -225,10 +288,20 @@ RimeEngine::RimeEngine(Instance *instance)
              state->updateUI(ic);
          }
      });
@@ -345,7 +351,7 @@ index c762aa1..c7c4471 100644
      schemaMenu_.addAction(&syncAction_);
      globalConfigReloadHandle_ = instance_->watchEvent(
          EventType::GlobalConfigReloaded, EventWatcherPhase::Default,
-@@ -334,7 +401,9 @@ void RimeEngine::rimeStart(bool fullcheck) {
+@@ -334,7 +407,9 @@ void RimeEngine::rimeStart(bool fullcheck) {
      }
      api_->initialize(&fcitx_rime_traits);
      api_->set_notification_handler(&rimeNotificationHandler, this);
@@ -356,7 +362,7 @@ index c762aa1..c7c4471 100644
  
      if (!api_->is_maintenance_mode()) {
          updateAppOptions();
-@@ -489,7 +558,9 @@ void RimeEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
+@@ -489,7 +564,9 @@ void RimeEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
                   << event.isRelease();
      auto *inputContext = event.inputContext();
      if (!event.isRelease()) {
@@ -367,7 +373,7 @@ index c762aa1..c7c4471 100644
              deploy();
              event.filterAndAccept();
              return;
-@@ -562,12 +633,14 @@ void RimeEngine::notify(RimeSessionId session, const std::string &messageType,
+@@ -562,12 +639,14 @@ void RimeEngine::notify(RimeSessionId session, const std::string &messageType,
      bool blockMessage = false;
      if (messageType == "deploy") {
          tipId = "fcitx-rime-deploy";
@@ -383,7 +389,7 @@ index c762aa1..c7c4471 100644
              if (!api_->is_maintenance_mode()) {
                  if (needRefreshAppOption_) {
                      api_->deploy_config_file("fcitx5.yaml", "config_version");
-@@ -582,6 +655,7 @@ void RimeEngine::notify(RimeSessionId session, const std::string &messageType,
+@@ -582,6 +661,7 @@ void RimeEngine::notify(RimeSessionId session, const std::string &messageType,
              needRefreshAppOption_ = false;
              message = _("Rime has encountered an error. "
                          "See log for details.");
@@ -391,7 +397,7 @@ index c762aa1..c7c4471 100644
              blockMessage = true;
          }
      } else if (messageType == "option") {
-@@ -728,17 +802,6 @@ void RimeEngine::updateSchemaMenu() {
+@@ -728,17 +808,6 @@ void RimeEngine::updateSchemaMenu() {
      RimeSchemaList list;
      list.size = 0;
      if (api_->get_schema_list(&list)) {

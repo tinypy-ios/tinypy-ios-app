@@ -64,6 +64,8 @@ public protocol FcitxProtocol: AnyObject {
   func hasKeyboardFullAccess() -> Bool
   func englishGlossEnabled() -> Bool
   func setEnglishGloss(_ enabled: Bool)
+  func nextWordEnabled() -> Bool
+  func setNextWord(_ enabled: Bool)
 }
 
 extension FcitxProtocol {

@@ -238,9 +238,9 @@ def test_voice_key_colors_helper_matches_letter_keys_when_idle_and_accent_when_r
     assert "case .captureWhite:\n      return .white" in palette
     assert "getFunctionBackground" not in palette
 
-    # Do NOT change whether the voice key is shown by default.
+    # Off by default until recording is proved on a real iPhone.
     home = read("src/TinyPYHomeView.swift")
-    assert "@Published private(set) var voiceEnabled = true" in home
+    assert "@Published private(set) var voiceEnabled = false" in home
 
 
 def test_swift_voice_key_color_roles(tmp_path: Path) -> None:

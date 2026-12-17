@@ -201,7 +201,8 @@ def test_first_row_filter_lua_ranking_and_guards(tmp_path: Path) -> None:
     out = [dict(v) for v in lua.globals().seen.values()]
     texts = [r["text"] for r in out]
     assert texts[0] == "苹果"
-    assert texts[:4] == ["苹果", "苹果电脑", "苹果手机", "苹果公司"]
+    # Two longer words, then the waiting exact match gets its turn
+    assert texts[:5] == ["苹果", "苹果电脑", "苹果手机", "评过", "苹果公司"]
     assert texts.index("平果") < texts.index("评估")
     # Injected readings have no brackets so english_hints processes and clears them
     assert out[1]["comment"] == "ping guo dian nao"

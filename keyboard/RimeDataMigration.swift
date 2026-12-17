@@ -23,6 +23,7 @@ struct RimeDataMigration {
   private let userGloss = "user_english_gloss.tsv"
   private let userGlossIndex = "user_english_gloss.idx"
   private let englishHintsOverride = "english_hints_override.txt"
+  private let nextWordOverride = "next_word_override.txt"
   private let transactionMarker = "ready"
   private let failureMarker = ".tinypy-migration-failure.json"
   private enum FaultPoint: String {
@@ -55,6 +56,7 @@ struct RimeDataMigration {
         try files.createDirectory(at: groupRime, withIntermediateDirectories: true)
         try migrateBlacklistToGroup()
         try mirrorFile(englishHintsOverride, from: privateRime, to: groupRime, removeMissing: false)
+        try mirrorFile(nextWordOverride, from: privateRime, to: groupRime, removeMissing: false)
       }
       FCITX_INFO("Checked TinyPY RIME data migration to App Group")
     }
@@ -76,6 +78,7 @@ struct RimeDataMigration {
         try? mirrorUserGloss(removingMissing: false)
         try synchronizeBlacklistToPrivate()
         try mirrorFile(englishHintsOverride, from: groupRime, to: privateRime, removeMissing: false)
+        try mirrorFile(nextWordOverride, from: groupRime, to: privateRime, removeMissing: false)
       }
     }
   }
@@ -96,6 +99,11 @@ struct RimeDataMigration {
         englishHintsOverride, from: groupRime, to: privateRime,
         removeMissing: !preservingPrivateEdits)
     }
+    let nextWord = Result {
+      try mirrorFile(
+        nextWordOverride, from: groupRime, to: privateRime,
+        removeMissing: !preservingPrivateEdits)
+    }
     let privateFile = privateRime.appendingPathComponent(blacklist)
     var privateChanged = false
     if preservingPrivateEdits {
@@ -109,6 +117,7 @@ struct RimeDataMigration {
     }
     try gloss.get()
     try override.get()
+    try nextWord.get()
   }
 
   private func mirrorFile(

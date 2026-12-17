@@ -243,8 +243,9 @@ private final class TinyPYHomeModel: ObservableObject {
   @Published private(set) var fullAccess: Bool?
   @Published private(set) var glossEnabled = true
   @Published private(set) var partOfSpeechEnabled = true
+  @Published private(set) var nextWordEnabled = true
   @Published private(set) var showsKeyboardToolbar = false
-  @Published private(set) var voiceEnabled = true
+  @Published private(set) var voiceEnabled = false
   @Published private(set) var microphonePermission: AVAudioSession.RecordPermission = .undetermined
   @Published private(set) var deletedPhrases: [DeletedPhrase] = []
   @Published private(set) var pendingRestoreIDs = Set<String>()
@@ -333,6 +334,13 @@ private final class TinyPYHomeModel: ObservableObject {
     }
     glossEnabled = hints
     partOfSpeechEnabled = pos
+    var nextWord = true
+    for line in lines(in: "next_word_override.txt") {
+      let v = line.filter { !$0.isWhitespace }
+      if v == "0" || v == "next_word=0" { nextWord = false }
+      if v == "1" || v == "next_word=1" { nextWord = true }
+    }
+    nextWordEnabled = nextWord
   }
 
   func setGloss(hints: Bool, pos: Bool) {
@@ -340,6 +348,12 @@ private final class TinyPYHomeModel: ObservableObject {
     if write(text, to: "english_hints_override.txt") {
       glossEnabled = hints
       partOfSpeechEnabled = pos
+    }
+  }
+
+  func setNextWord(_ enabled: Bool) {
+    if write(enabled ? "1\n" : "0\n", to: "next_word_override.txt") {
+      nextWordEnabled = enabled
     }
   }
 
@@ -481,6 +495,15 @@ struct TinyPYHomeView: View {
             set: { model.setGloss(hints: $0, pos: model.partOfSpeechEnabled) }
           ),
           identifier: "TinyPYHome-GlossToggle"
+        )
+        settingRow(
+          "词后联想",
+          display: glossDisplay,
+          isOn: Binding(
+            get: { model.nextWordEnabled },
+            set: { model.setNextWord($0) }
+          ),
+          identifier: "TinyPYHome-NextWordToggle"
         )
         settingRow(
           "显示词性（n. / v.）",

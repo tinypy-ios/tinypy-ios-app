@@ -393,6 +393,9 @@ public class ViewModel: ObservableObject {
         MenuItem(
           text: client.englishGlossEnabled() ? "关闭英文释义" : "打开英文释义",
           action: { client.setEnglishGloss(!client.englishGlossEnabled()) }),
+        MenuItem(
+          text: client.nextWordEnabled() ? "关闭词后联想" : "打开词后联想",
+          action: { client.setNextWord(!client.nextWordEnabled()) }),
       ])
   }
 

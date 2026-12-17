@@ -69,7 +69,8 @@ done
 test "$(find build -maxdepth 1 -name '*.schema.yaml' | wc -l)" -eq 3
 
 zip -q -r "$output/artifact.zip" build lua opencc custom_phrase.txt personal_symbols.txt \
-  en_dicts/cn_en.txt data/english_gloss.bkt .tinypy-data-version
+  en_dicts/cn_en.txt data/english_gloss.bkt data/first_row.bkt data/next_word.bkt \
+  .tinypy-data-version
 if [[ -n "$grammar_name" ]]; then
   test -s "$grammar_name"
   zip -q "$output/artifact.zip" "$grammar_name"

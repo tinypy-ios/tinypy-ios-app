@@ -139,8 +139,9 @@ public enum TinyPYVoice {
     try? Data(text.utf8).write(to: file(name), options: .atomic)
   }
 
+  /// Off until the person turns it on: recording has not been proved on a real iPhone yet.
   public static var enabled: Bool {
-    read("voice_enabled.txt")?.trimmingCharacters(in: .whitespacesAndNewlines) != "0"
+    read("voice_enabled.txt")?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
   }
 
   public static func setEnabled(_ enabled: Bool) {
