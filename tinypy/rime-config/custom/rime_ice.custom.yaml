@@ -9,6 +9,8 @@ patch:
       states: [ 。，, ., ]
     - name: hide_english_hints
       states: [ 英文提示, 隐藏英文 ]
+    - name: hide_next_word
+      states: [ 词后联想, 关闭联想 ]
     - name: hide_english_pos
       states: [ 显示词性, 隐藏词性 ]
     - name: traditionalization
@@ -58,6 +60,7 @@ patch:
 
   # 挂载处理器与过滤器链
   engine/processors:
+    - lua_processor@*next_word_processor
     - lua_processor@*escape_commit_processor
     - lua_processor@*phrase_blacklist_processor
     - lua_processor@*select_character
@@ -89,13 +92,14 @@ patch:
   engine/filters:
     - lua_filter@*corrector
     - lua_filter@*tinypy_corrector
+    - lua_filter@*long_word_filter
+    - lua_filter@*first_row_filter
     - lua_filter@*english_hints
     - lua_filter@*phrase_blacklist_filter
     - reverse_lookup_filter@radical_reverse_lookup
     - lua_filter@*autocap_filter
     - lua_filter@*v_filter
     - lua_filter@*pin_cand_filter
-    - lua_filter@*long_word_filter
     - lua_filter@*reduce_english_filter
     - simplifier@emoji
     - lua_filter@*emoji_page_filter

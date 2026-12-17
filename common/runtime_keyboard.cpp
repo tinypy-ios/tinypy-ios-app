@@ -89,6 +89,12 @@ void resetInput(const char *p, const char *d) {
         [=] { frontend->resetInput(program, documentIdentifier); });
 }
 
+void clearPredictions(const char *p, const char *d) {
+    std::string program = p, documentIdentifier = d;
+    dispatcher->schedule(
+        [=] { frontend->clearPredictions(program, documentIdentifier); });
+}
+
 void triggerUnicode(const char *p, const char *d) {
     std::string program = p, documentIdentifier = d;
     dispatcher->schedule([=] {

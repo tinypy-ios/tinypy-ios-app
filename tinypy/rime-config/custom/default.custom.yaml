@@ -11,6 +11,7 @@ patch:
     - emoji
     - full_shape
     - hide_english_hints
+    - hide_next_word
     - hide_english_pos
     - search_single_char
 

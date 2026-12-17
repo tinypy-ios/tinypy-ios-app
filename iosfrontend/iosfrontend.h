@@ -88,6 +88,8 @@ class IosFrontend : public AddonInstance {
     void destroyInputContext(const std::string &program);
     void resetInput(const std::string &program,
                     const std::string &documentIdentifier);
+    void clearPredictions(const std::string &program,
+                          const std::string &documentIdentifier);
     InputContext *inputContext(const std::string &program,
                                const std::string &documentIdentifier);
 
