@@ -199,9 +199,11 @@ public class ViewModel: ObservableObject {
 
   public func setDisplayMode(_ mode: DisplayMode, resetReturnMode: Bool = false) {
     let shouldResetInput = self.mode == .candidates && mode == .numpad
+    // A word picked on the 123 layer leaves suggestions nobody can see; drop them on the way back.
     let shouldClearPredictions =
-      self.mode == .candidates && !hasPreedit && mode != .candidates && mode != .numpad
-      && mode != .initial
+      !hasPreedit
+      && ((self.mode == .candidates && mode != .candidates && mode != .numpad && mode != .initial)
+        || (isNumberOrSymbolLayer && mode == .initial && !candidates.isEmpty))
     if resetReturnMode || mode == .numpad {
       returnMode = .initial
     } else if self.mode == .numpad

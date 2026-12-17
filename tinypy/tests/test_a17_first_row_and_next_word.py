@@ -302,7 +302,48 @@ def test_next_word_processor_lua_lookup_and_cjk_guard(tmp_path: Path) -> None:
     chars = module["_extract_cjk_chars"]("你好")
     found = [v for v in module["_lookup_next_words"](chars, bkt.as_posix()).values()]
     assert found == ["吗", "呀", "啊", "世界", "朋友"]
+
+    # A key starts where a word starts: 很好 sent as one word never continues from 好 alone,
+    # a single 好 does, and 很 + 你好 still finds 你好.
+    def look(text: str, starts: list[bool]) -> list[str]:
+        got = module["_lookup_next_words"](
+            module["_extract_cjk_chars"](text), bkt.as_posix(), lua.table_from(starts)
+        )
+        return list(got.values()) if got else []
+
+    assert look("很好", [True, False]) == []
+    assert look("好", [True]) == ["的", "了", "吗"]
+    assert look("很你好", [True, True, False])[:2] == ["吗", "呀"]
+    assert look("对不好", [True, False, True]) == ["的", "了", "吗"]
     module["_reset_cache"]()
+
+
+def test_blocked_words_are_never_offered(tmp_path: Path) -> None:
+    blocked = bpb.load_blocklist()
+    assert len(blocked) > 80 and len(set(blocked)) == len(blocked)
+    for phrase in ("老公操我", "对不起党", "妈妈走了", "妈的", "体内射精"):
+        assert bpb.is_blocked(phrase, blocked), phrase
+    for phrase in ("老公身边", "苹果电脑", "妈妈说", "今天晚上", "操作系统", "走了吗", "性能测试"):
+        assert not bpb.is_blocked(phrase, blocked), phrase
+    cn = tmp_path / "cn_dicts"
+    cn.mkdir()
+    head = "---\nname: x\n...\n"
+    (cn / "8105.dict.yaml").write_text(
+        head + "".join(f"{c}\tx\t900000\n" for c in "老公操我司身边"), encoding="utf-8"
+    )
+    (cn / "base.dict.yaml").write_text(
+        head
+        + "老公\tlao gong\t9000\n操我\tcao wo\t9000\n身边\tshen bian\t9000\n"
+        + "老公操我\tlao gong cao wo\t9000\n老公身边\tlao gong shen bian\t9000\n",
+        encoding="utf-8",
+    )
+    (cn / "ext.dict.yaml").write_text(head, encoding="utf-8")
+    (cn / "tinypy_everyday.dict.yaml").write_text(head, encoding="utf-8")
+    bpb.build_all(cn, tmp_path / "f.bkt", tmp_path / "n.bkt", grammar_model=None, buckets=8)
+    for name in ("f.bkt", "n.bkt"):
+        text = (tmp_path / name).read_text(encoding="utf-8")
+        assert "操我" not in text, name
+    assert "身边" in (tmp_path / "n.bkt").read_text(encoding="utf-8")
 
 
 def test_config_and_ios_wiring_and_formatting() -> None:

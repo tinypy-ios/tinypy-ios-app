@@ -1913,6 +1913,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       updateTextIsEmpty()
     } else {
       if !isSlidingBackspace {
+        clearPredictions()
         observeCurrentDocumentState()
         isSlidingBackspace = true
       }

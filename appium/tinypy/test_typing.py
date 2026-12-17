@@ -1086,7 +1086,10 @@ def pick_from_pages_timed(driver: WebDriver, text: str) -> dict[str, int | float
     try:
         return timing_guards.pick_from_pages_with_timing(
             wait_first_candidate=lambda: (
-                (items := by_id(driver, f"{CANDIDATE_PREFIX}0")) and items[0] or None
+                is_composing(driver)
+                and (items := by_id(driver, f"{CANDIDATE_PREFIX}0"))
+                and items[0]
+                or None
             ),
             find_candidate=lambda: candidate(driver, text),
             tap_element=tap,

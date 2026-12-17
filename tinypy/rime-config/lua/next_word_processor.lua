@@ -185,13 +185,22 @@ local function extract_cjk_chars(text)
     return chars
 end
 
-local function lookup_next_words(chars, custom_path)
+-- starts[i] is true when chars[i] begins a committed word. A key must begin where a word
+-- begins: 喝水 never looks up 水 (水平, 水果), and 对不起 + 了 never looks up 起了.
+-- The last two characters of one longer word are the exception (中国人民 -> 人民).
+local function lookup_next_words(chars, custom_path, starts)
     if not chars or #chars == 0 then return nil end
     local n = #chars
+    starts = starts or {true}
+    local last = n
+    while last > 1 and not starts[last] do last = last - 1 end
     local keys = {}
-    if n >= 3 then table.insert(keys, chars[n - 2] .. chars[n - 1] .. chars[n]) end
-    if n >= 2 then table.insert(keys, chars[n - 1] .. chars[n]) end
-    table.insert(keys, chars[n])
+    for len = math.min(3, n), 1, -1 do
+        local from = n - len + 1
+        if starts[from] or (len >= 2 and from > last) then
+            table.insert(keys, table.concat(chars, "", from, n))
+        end
+    end
     local out = {}
     local seen = {}
     for _, k in ipairs(keys) do
@@ -258,6 +267,7 @@ end
 
 function M.init(env)
     env.recent_chars = {}
+    env.recent_starts = {}
     env.pending_commit = false
     env.self_updating = false
 
@@ -277,11 +287,14 @@ function M.init(env)
             env.pending_commit = false
             return
         end
-        for _, ch in ipairs(chars) do
+        if #env.recent_chars == 0 then env.recent_starts = {} end
+        for i, ch in ipairs(chars) do
             table.insert(env.recent_chars, ch)
+            table.insert(env.recent_starts, i == 1)
         end
         while #env.recent_chars > 4 do
             table.remove(env.recent_chars, 1)
+            table.remove(env.recent_starts, 1)
         end
         env.pending_commit = true
     end)
@@ -297,7 +310,7 @@ function M.init(env)
             env.recent_chars = {}
             return
         end
-        local words = lookup_next_words(env.recent_chars, env.data_path)
+        local words = lookup_next_words(env.recent_chars, env.data_path, env.recent_starts)
         if not words or #words == 0 then return end
         words = convert_trad(words, c)
 

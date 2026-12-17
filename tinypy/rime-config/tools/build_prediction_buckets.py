@@ -74,7 +74,18 @@ BANNED_NEXT_1CHAR = set("之与亦而其于则即并乃曰焉乎哉兮")
 
 # Sentence-final modal particles do not start normal 1-char -> next-word chains
 # (e.g. "你好" -> "吗" should not chain to "吗啡").
-SENTENCE_FINAL_PARTICLES = set("吗呢吧啊呀哦嘛啦咧呗")
+SENTENCE_FINAL_PARTICLES = set("吗呢吧啊呀哦嘛啦咧呗了的")
+
+
+def load_blocklist(path: Path | None = None) -> tuple[str, ...]:
+    """Pieces of text that must never be offered unasked (see suggestion_blocklist.txt)."""
+    path = path or Path(__file__).with_name("suggestion_blocklist.txt")
+    lines = (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+    return tuple(line for line in lines if line and not line.startswith("#"))
+
+
+def is_blocked(text: str, blocked: tuple[str, ...]) -> bool:
+    return any(piece in text for piece in blocked)
 
 GRAM_CAP = {2: 13.80, 3: 16.05, 4: 18.42, 5: 22.33}
 
@@ -232,6 +243,7 @@ def build_all(
     buckets: int = BUCKETS,
 ) -> dict[str, dict[str, int]]:
     """Build both first_row.bkt and next_word.bkt in one pass over cn_dicts."""
+    blocked = load_blocklist()
     char_w: dict[str, int] = {}
     for parts in _iter_dict_rows(cn_dicts / "8105.dict.yaml"):
         if len(parts) >= 3 and len(parts[0]) == 1 and parts[2].isdigit():
@@ -303,6 +315,8 @@ def build_all(
         # 1. Score longer-word completions for first_row.bkt
         by_prefix: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
         for word, (wt, py, from_base) in longer_cands.items():
+            if is_blocked(word, blocked):
+                continue
             length = len(word)
             pref_lens: list[int] = []
             if (
@@ -409,7 +423,7 @@ def build_all(
         transitions: dict[str, dict[str, int]] = defaultdict(dict)
 
         def add_trans(key: str, nxt: str, score: int) -> None:
-            if score <= 0 or not nxt or key == nxt:
+            if score <= 0 or not nxt or key == nxt or is_blocked(key + nxt, blocked):
                 return
             if len(key) >= 2 and nxt == key[-1]:
                 return

@@ -619,7 +619,11 @@ def recover_apple_pair(
                 if stamps:
                     wd_calls_sec += time.monotonic() - t_type
                 match, poll_stats = timing_guards.poll_with_timing(
-                    lambda wanted=character: typing.labelled_candidate(driver, wanted),
+                    lambda wanted=character: (
+                        typing.labelled_candidate(driver, wanted)
+                        if typing.is_composing(driver)
+                        else None
+                    ),
                     timeout=4.0,
                     ignored_exceptions=(StaleElementReferenceException,),
                 )
