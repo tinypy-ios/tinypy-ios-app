@@ -42,6 +42,7 @@ public protocol FcitxProtocol: AnyObject {
   func commitCandidatesThenInsert(_ inputContext: String, _ text: String)
   func carriageReturn()
   func resetInput()
+  func clearPredictions()
   func triggerUnicode()
   func triggerQuickPhrase()
   func commitString(_ string: String)

@@ -9,7 +9,7 @@ index d8fd713..fd12c94 100644
  project(fcitx5-rime VERSION 5.1.17)
  
 diff --git a/src/rimecandidate.cpp b/src/rimecandidate.cpp
-index e339241..01afa9a 100644
+index e339241..9c88f4b 100644
 --- a/src/rimecandidate.cpp
 +++ b/src/rimecandidate.cpp
 @@ -8,6 +8,7 @@
@@ -20,7 +20,7 @@ index e339241..01afa9a 100644
  #include <fcitx/candidatelist.h>
  #include <memory>
  #include <rime_api.h>
-@@ -15,6 +16,83 @@
+@@ -15,6 +16,93 @@
  
  namespace fcitx::rime {
  
@@ -28,6 +28,16 @@ index e339241..01afa9a 100644
 +namespace {
 +
 +constexpr char tinyPyDeleteResult[] = "_tinypy_delete_result";
++
++bool hasTinyPyRawInput(RimeEngine *engine, RimeState *state) {
++    auto *api = engine->api();
++    if (!state || api->is_maintenance_mode()) {
++        return false;
++    }
++    const auto session = state->session(false);
++    const char *rawInput = session ? api->get_input(session) : nullptr;
++    return rawInput && rawInput[0] != '\0';
++}
 +
 +bool supportsTinyPyDelete(RimeEngine *engine, RimeState *state) {
 +    auto *api = engine->api();
@@ -104,7 +114,7 @@ index e339241..01afa9a 100644
  RimeCandidateWord::RimeCandidateWord(RimeEngine *engine,
                                       const RimeCandidate &candidate, int idx)
      : engine_(engine), idx_(idx) {
-@@ -135,22 +213,78 @@ const CandidateWord &RimeCandidateList::candidateFromAll(int idx) const {
+@@ -135,22 +223,85 @@ const CandidateWord &RimeCandidateList::candidateFromAll(int idx) const {
  
  int RimeCandidateList::totalSize() const { return -1; }
  
@@ -112,6 +122,9 @@ index e339241..01afa9a 100644
 -    // We can always reset rime candidate's frequency.
 +bool RimeCandidateList::hasAction(const CandidateWord &candidate) const {
 +#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
++    if (!hasTinyPyRawInput(engine_, engine_->state(ic_))) {
++        return false;
++    }
 +    return canDeleteTinyPyWord(candidate) ||
 +           !supportsTinyPyDelete(engine_, engine_->state(ic_));
 +#else
@@ -126,6 +139,9 @@ index e339241..01afa9a 100644
      std::vector<CandidateAction> actions;
      CandidateAction action;
 +#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
++    if (!hasTinyPyRawInput(engine_, engine_->state(ic_))) {
++        return actions;
++    }
 +    if (supportsTinyPyDelete(engine_, engine_->state(ic_))) {
 +        if (canDeleteTinyPyWord(candidate)) {
 +            action.setId(tinyPyDeleteActionId);
@@ -146,7 +162,8 @@ index e339241..01afa9a 100644
 +#ifndef FCITX_RIME_NO_HIGHLIGHT_CANDIDATE
 +bool RimeCandidateList::deleteTinyPYWord(const CandidateWord &candidate) {
 +    auto *state = engine_->state(ic_);
-+    if (!supportsTinyPyDelete(engine_, state) ||
++    if (!hasTinyPyRawInput(engine_, state) ||
++        !supportsTinyPyDelete(engine_, state) ||
 +        !canDeleteTinyPyWord(candidate)) {
 +        return false;
 +    }

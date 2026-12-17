@@ -199,13 +199,16 @@ public class ViewModel: ObservableObject {
 
   public func setDisplayMode(_ mode: DisplayMode, resetReturnMode: Bool = false) {
     let shouldResetInput = self.mode == .candidates && mode == .numpad
+    let shouldClearPredictions =
+      self.mode == .candidates && !hasPreedit && mode != .candidates && mode != .numpad
+      && mode != .initial
     if resetReturnMode || mode == .numpad {
       returnMode = .initial
     } else if self.mode == .numpad
       && (mode == .edit || mode == .clipboard || mode == .statusArea)
     {
       returnMode = .numpad
-    } else if self.mode == .candidates && mode == .symbol {
+    } else if self.mode == .candidates && hasPreedit && mode == .symbol {
       returnMode = .candidates
     } else if self.mode == .numbers && mode == .symbol {
       returnMode = .numbers
@@ -220,6 +223,8 @@ public class ViewModel: ObservableObject {
     self.mode = mode
     if shouldResetInput {
       client.resetInput()
+    } else if shouldClearPredictions {
+      client.clearPredictions()
     }
   }
 
@@ -287,6 +292,8 @@ public class ViewModel: ObservableObject {
     } else if self.mode == .candidates {
       setDisplayMode(.initial)
       expanded = false
+    } else if returnMode == .candidates {
+      returnMode = .initial
     }
     self.auxUp = auxUp
     self.preedit = preedit
@@ -468,6 +475,7 @@ public class ViewModel: ObservableObject {
     guard !showMenu, let text = clipboardSuggestion.presentedText else { return }
     pendingClipboardSuggestion = true
     clipboardSuggestionText = nil
+    client.clearPredictions()
     client.forwardKey(text, "")
   }
 
@@ -651,7 +659,7 @@ public class ViewModel: ObservableObject {
   }
 
   func slideBackspace(_ step: Int) {
-    if hasPreedit || !candidates.isEmpty {
+    if hasPreedit {
       if step == 0 {
         client.resetInput()
         client.slideBackspace(step)

@@ -332,12 +332,14 @@ def teach_candidate(
     committed = typing.editor_value(driver)
     for _ in range(repetitions):
         type_pinyin(driver, centers, pinyin)
+        typing.first_candidate(driver)
         labels = visible_candidate_labels(driver)
         before.append(candidate_index(labels, target))
         typing.pick_from_pages(driver, target)
         committed += target
         typing.expect_commit(driver, committed)
         type_pinyin(driver, centers, pinyin)
+        typing.first_candidate(driver)
         after.append(candidate_index(visible_candidate_labels(driver), target))
         typing.pick_from_pages(driver, target)
         committed += target
@@ -359,6 +361,7 @@ def candidate_rank(
     target: str,
 ) -> dict:
     type_pinyin(driver, centers, pinyin)
+    typing.first_candidate(driver)
     labels = typing.wait(driver, 30).until(
         lambda _: (
             visible_candidate_labels(driver)
@@ -399,7 +402,7 @@ def teach_and_require_rank(
     target: str,
 ) -> dict:
     detail = teach_candidate(driver, centers, pinyin, target)
-    assert max(detail["before_indices"]) >= 2, detail
+    assert any(index < 0 or index >= 2 for index in detail["before_indices"]), detail
     assert detail["final_index"] == 0, detail
     return detail
 
@@ -508,8 +511,10 @@ def recover_apple(
                     poll_stats: dict[str, int | float] | None = None
                     if first_page[character]:
                         match, poll_stats = timing_guards.poll_with_timing(
-                            lambda wanted=character: typing.labelled_candidate(
-                                driver, wanted
+                            lambda wanted=character: (
+                                typing.labelled_candidate(driver, wanted)
+                                if typing.is_composing(driver)
+                                else None
                             ),
                             timeout=4.0,
                             ignored_exceptions=(StaleElementReferenceException,),

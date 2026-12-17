@@ -497,15 +497,6 @@ struct TinyPYHomeView: View {
           identifier: "TinyPYHome-GlossToggle"
         )
         settingRow(
-          "词后联想",
-          display: glossDisplay,
-          isOn: Binding(
-            get: { model.nextWordEnabled },
-            set: { model.setNextWord($0) }
-          ),
-          identifier: "TinyPYHome-NextWordToggle"
-        )
-        settingRow(
           "显示词性（n. / v.）",
           display: partOfSpeechDisplay,
           isOn: Binding(
@@ -520,8 +511,17 @@ struct TinyPYHomeView: View {
           Text("自定义释义")
         }
         .accessibilityIdentifier("TinyPYHome-UserGloss")
+        settingRow(
+          "词后联想",
+          display: glossDisplay,
+          isOn: Binding(
+            get: { model.nextWordEnabled },
+            set: { model.setNextWord($0) }
+          ),
+          identifier: "TinyPYHome-NextWordToggle"
+        )
       } header: {
-        Text("英文释义")
+        Text("候选与释义")
       } footer: {
         if !model.canEditSharedData {
           HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -841,9 +841,13 @@ struct TinyPYHomeView: View {
         ),
         identifier: "TinyPYHome-VoiceToggle"
       )
-      Text("空格键左边是 TinyPY 的麦克风，右下角是苹果听写。")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
+      Text(
+        voiceAvailable && model.voiceEnabled
+          ? "空格键左边是 TinyPY 的麦克风，右下角是苹果听写。"
+          : "默认关闭。打开后，空格键左边会出现 TinyPY 的麦克风；右下角是苹果听写。"
+      )
+      .font(.footnote)
+      .foregroundStyle(.secondary)
       Text("按住语音键说话，松开后由 Google 识别。录音经 Falconshire 服务器发送。")
         .font(.footnote)
         .foregroundStyle(.secondary)

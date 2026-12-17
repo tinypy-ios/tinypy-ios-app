@@ -124,7 +124,8 @@ def test_build_prediction_buckets_without_gram(tmp_path: Path) -> None:
     first_out = tmp_path / "first_row.bkt"
     next_out = tmp_path / "next_word.bkt"
     stats = bpb.build_all(cn, first_out, next_out, grammar_model=None, buckets=64)
-    assert stats["first_row"]["keys"] >= 3
+    # 苹果 and 火车 have compound completions; 你好 only has modal-particle tails (next_word only).
+    assert stats["first_row"]["keys"] >= 2
     assert stats["next_word"]["keys"] >= 4
 
     pg_val = _read_bucket_value(first_out, "苹果", bpb.FIRST_ROW_MAGIC)
@@ -336,7 +337,7 @@ def test_config_and_ios_wiring_and_formatting() -> None:
         assert "clearPredictions()" in body and "resetInput()" not in body
 
     bar = (ROOT / "uipanel" / "CandidateBar.swift").read_text(encoding="utf-8")
-    assert "!hasPreedit && !expanded && candidates.count <= widths.count" in bar
+    assert "candidates.isEmpty || (!hasPreedit && !expanded)" in bar
 
     frontend = (ROOT / "iosfrontend" / "iosfrontend.cpp").read_text(encoding="utf-8")
     assert "#include <fcitx/inputpanel.h>" in frontend

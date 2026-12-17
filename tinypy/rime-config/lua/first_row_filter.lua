@@ -306,7 +306,18 @@ function M.func(input, env)
         yield(first_cand)
         for _, cand in ipairs(pinned) do yield(cand) end
         for _, item in ipairs(merged) do yield(item.cand) end
-        for _, cand in ipairs(partial) do yield(cand) end
+        -- Partial matches: the start of the first word (数据 of 数据线) and single characters help
+        -- to pick piece by piece; other partial words (评估 for pingguo) only look wrong.
+        local rest = {}
+        for _, cand in ipairs(partial) do
+            local text = cand.text or ""
+            if first_cand.text:sub(1, #text) == text or utf8_cjk_len(text) == 1 then
+                yield(cand)
+            else
+                table.insert(rest, cand)
+            end
+        end
+        for _, cand in ipairs(rest) do yield(cand) end
     end
 
     for cand in input:iter() do

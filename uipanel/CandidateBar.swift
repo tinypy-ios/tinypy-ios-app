@@ -468,9 +468,7 @@ struct CandidateBarView: View {
           }
           if showsLayerBackButton && !expanded {
             LayerBackButton(width: width / 7)
-          } else if candidates.isEmpty
-            || (!hasPreedit && !expanded && candidates.count <= widths.count)
-          {
+          } else if candidates.isEmpty || (!hasPreedit && !expanded) {
             DismissKeyboardButton()
           } else {
             Button {

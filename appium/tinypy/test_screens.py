@@ -240,6 +240,11 @@ class ScreenRun:
                 "Voice key visible without relay configuration"
             )
             return
+        self.open_tiny()
+        assert not typing.by_id(self.driver, "TinyPYKey-Voice"), (
+            "Voice key should be hidden by default"
+        )
+        self.home()
         self.set_switch("TinyPYHome-VoiceToggle", True)
         self.open_tiny()
         voice = typing.element(self.driver, "TinyPYKey-Voice")
@@ -1571,7 +1576,7 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
             typing.element(driver, "TinyPYHome-VoiceToggle").get_attribute("enabled")
             == "true"
         ):
-            run.set_switch("TinyPYHome-VoiceToggle", True)
+            run.set_switch("TinyPYHome-VoiceToggle", False)
 
     apple_enabled = False
     with suppress(*STEP_ERRORS):

@@ -521,6 +521,11 @@ void commitCandidatesThenInsert(const char *inputContext, const char *text) {
                 action->activate(ic);
             }
             ic->commitString(literal);
+            const auto &panel = ic->inputPanel();
+            if (!literal.empty() && panel.preedit().empty() &&
+                panel.clientPreedit().empty() && panel.candidateList()) {
+                ic->reset();
+            }
         }
     });
 }

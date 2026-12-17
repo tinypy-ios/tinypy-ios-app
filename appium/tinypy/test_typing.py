@@ -995,7 +995,16 @@ def labelled_candidate(driver: WebDriver, text: str) -> WebElement | None:
 
 
 def first_candidate(driver: WebDriver) -> WebElement:
-    return element(driver, f"{CANDIDATE_PREFIX}0", seconds=60)
+    def _find(_: object) -> WebElement | bool:
+        if not is_composing(driver):
+            return False
+        items = by_id(driver, f"{CANDIDATE_PREFIX}0")
+        return items[0] if items else False
+
+    return wait(driver, 60).until(
+        _find,
+        message="Missing composing first candidate",
+    )
 
 
 def advance_candidate_page(driver: WebDriver) -> bool:
@@ -2054,7 +2063,11 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
                     poll_stats: dict[str, int | float] | None = None
                     if first_page[character]:
                         match, poll_stats = timing_guards.poll_with_timing(
-                            lambda wanted=character: labelled_candidate(driver, wanted),
+                            lambda wanted=character: (
+                                labelled_candidate(driver, wanted)
+                                if is_composing(driver)
+                                else None
+                            ),
                             timeout=4.0,
                             ignored_exceptions=(StaleElementReferenceException,),
                         )

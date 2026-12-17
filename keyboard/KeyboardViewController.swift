@@ -275,21 +275,26 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       } else {
         try FileManager.default.moveItem(at: temporary, to: file)
       }
-      if appGroupAvailable && keyboardDataRoot != appGroup {
+      if hasFullAccess && appGroupAvailable && keyboardDataRoot != appGroup {
         let sharedFile = appGroupData.appendingPathComponent("rime/next_word_override.txt")
         let sharedTemporary = sharedFile.deletingLastPathComponent().appendingPathComponent(
           ".next_word_override.\(uuid).tmp")
-        try FileManager.default.createDirectory(
-          at: sharedFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(text.utf8).write(to: sharedTemporary)
-        if FileManager.default.fileExists(atPath: sharedFile.path) {
-          _ = try FileManager.default.replaceItemAt(sharedFile, withItemAt: sharedTemporary)
-        } else {
-          try FileManager.default.moveItem(at: sharedTemporary, to: sharedFile)
+        do {
+          try FileManager.default.createDirectory(
+            at: sharedFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+          try Data(text.utf8).write(to: sharedTemporary)
+          if FileManager.default.fileExists(atPath: sharedFile.path) {
+            _ = try FileManager.default.replaceItemAt(sharedFile, withItemAt: sharedTemporary)
+          } else {
+            try FileManager.default.moveItem(at: sharedTemporary, to: sharedFile)
+          }
+        } catch {
+          try? FileManager.default.removeItem(at: sharedTemporary)
+          FCITX_ERROR("Failed to mirror TinyPY next-word setting: \(error)")
         }
       }
       if !enabled {
-        resetInput()
+        clearPredictions()
       }
     } catch {
       try? FileManager.default.removeItem(at: temporary)
@@ -1489,7 +1494,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   /// Drops next-word suggestions only. The engine checks after every earlier key, so pinyin that is
   /// still being composed is never lost.
-  private func clearPredictions() {
+  public func clearPredictions() {
+    guard acceptsFcitxCommands, !inputQueue.hasPendingEvents, !inputQueue.hasInFlightReplay else {
+      return
+    }
     Fcitx.clearPredictions(program, currentDocumentIdentifier())
   }
 

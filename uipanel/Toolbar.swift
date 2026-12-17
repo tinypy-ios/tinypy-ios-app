@@ -90,11 +90,13 @@ struct DismissKeyboardButton: View {
     Button {
       client.dismissKeyboard()
     } label: {
-      Image(systemName: "chevron.down").resizable()
+      Image(systemName: "keyboard.chevron.compact.down").resizable()
         .foregroundColor(getNormalForeground(colorScheme))
         .aspectRatio(contentMode: .fit).frame(width: barHeight * expandIconRatio)
         .frame(width: barHeight * expandButtonRatio, height: barHeight)
     }
+    .accessibilityLabel(Text("收起键盘"))
+    .accessibilityIdentifier("TinyPYDismissKeyboard")
   }
 }
 
