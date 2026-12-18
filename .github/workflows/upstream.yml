@@ -57,7 +57,9 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/upstream.zip" "$UPSTREAM_URL"
           echo "$UPSTREAM_SHA256  $RUNNER_TEMP/upstream.zip" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/upstream"
-          unzip -q "$RUNNER_TEMP/upstream.zip" -d "$RUNNER_TEMP/upstream"
+          # macOS unzip stops on the UTF-8 name of the release notes (发布说明-必读.md); Python reads it.
+          python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
+            "$RUNNER_TEMP/upstream.zip" "$RUNNER_TEMP/upstream"
           project=$(dirname "$(find "$RUNNER_TEMP/upstream" -maxdepth 3 -name project.yml | head -1)")
           echo "UPSTREAM_PROJECT=$project" >> "$GITHUB_ENV"
           python3 - "$project" "$BUNDLE_IDENTIFIER" <<'PY'
