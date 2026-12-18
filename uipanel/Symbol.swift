@@ -104,14 +104,9 @@ struct SymbolButton: View {
         }
       }
       .contentShape(Rectangle())
-      .onTapGesture {
+      .onFingerTap(onPressingChanged: { pressing in isPressed = pressing }) {
         action()
       }
-      .onLongPressGesture(
-        minimumDuration: .infinity,
-        pressing: { pressing in
-          isPressed = pressing
-        }, perform: {})
   }
 }
 
@@ -139,7 +134,8 @@ struct SymbolView: View {
                 .background(
                   selectedKey == category.key ? getFunctionBackground(colorScheme) : Color.clear
                 )
-                .onTapGesture {
+                .contentShape(Rectangle())
+                .onFingerTap {
                   selectedKey = category.key
                 }
             }

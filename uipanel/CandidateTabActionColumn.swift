@@ -32,14 +32,9 @@ struct CandidateTabActionItemView: View {
       .cornerRadius(keyCornerRadius)
       .frame(width: width, height: actionHeight)
       .contentShape(Rectangle())
-      .onTapGesture {
+      .onFingerTap(onPressingChanged: { pressing in isPressed = pressing }) {
         activateCandidateTabAction(inputContext, action.id)
       }
-      .onLongPressGesture(
-        minimumDuration: .infinity,
-        pressing: { pressing in
-          isPressed = pressing
-        }, perform: {})
 
       if paddingBottom > 0 {
         Spacer().frame(height: paddingBottom)

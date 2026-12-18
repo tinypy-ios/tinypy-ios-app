@@ -188,9 +188,10 @@ struct CandidateView: View {
       .accessibilityLabel(Text(verbatim: candidate.text))
       .accessibilityValue(Text(verbatim: expanded ? candidate.comment : displayComment))
       .accessibilityIdentifier("TinyPYCandidate-\(index)")
-      .onTapGesture {
-        selectCandidate(inputContext, revision, Int32(index))
-      }.onContextMenu(
+      .onTapAndContextMenu(
+        onTap: {
+          selectCandidate(inputContext, revision, Int32(index))
+        },
         onPressingChanged: { pressing in
           isPressed = pressing
         },

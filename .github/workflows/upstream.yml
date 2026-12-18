@@ -1,0 +1,185 @@
+name: TinyPY upstream iOS
+
+# The TinyPY author's own iPhone app (his Xcode project, downloaded from his site and pinned by SHA-256),
+# built under TinyPY's bundle IDs and sent to TestFlight under TinyPY's app record, in its own external
+# group with its own public link. TinyPY's own builds and their public link are not touched.
+#   build              compile the project and run its unit tests; no signing
+#   testflight         compile, sign with TinyPY's distribution identity, upload, wait for processing
+#   testflight-public  external group "TinyPY 作者版" and its public link (API only, no Mac)
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: build, testflight or testflight-public
+        type: choice
+        required: true
+        options:
+          - build
+          - testflight
+          - testflight-public
+      build_number:
+        description: testflight-public only. Build number to give the external group (e.g. 20232.1.1)
+        type: string
+      dry_run:
+        description: testflight-public only. Read from Apple and list the changes without making them
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tinypy-ad-hoc
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_URL: https://fishtank.qiling.me/downloads/tinypy/2.1.13/TinyPY-iOS-2.1.13-XcodeProject.zip
+  UPSTREAM_SHA256: 48807b2770ab087088a49a90db721c650fa9f4fd185bf96094457e25212a1053
+  BUNDLE_IDENTIFIER: app.tinypy.ios
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/tinypy' && inputs.operation != 'testflight-public'
+    runs-on: ${{ vars.MAC_RUNNER || 'xcode-27' }}
+    environment: adhoc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: 27.1
+
+      - name: Fetch the upstream project and swap in TinyPY's IDs
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/upstream.zip" "$UPSTREAM_URL"
+          echo "$UPSTREAM_SHA256  $RUNNER_TEMP/upstream.zip" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/upstream"
+          unzip -q "$RUNNER_TEMP/upstream.zip" -d "$RUNNER_TEMP/upstream"
+          project=$(dirname "$(find "$RUNNER_TEMP/upstream" -maxdepth 3 -name project.yml | head -1)")
+          echo "UPSTREAM_PROJECT=$project" >> "$GITHUB_ENV"
+          python3 - "$project" "$BUNDLE_IDENTIFIER" <<'PY'
+          import pathlib, sys
+          root, app_id = pathlib.Path(sys.argv[1]), sys.argv[2]
+          swaps = [("group.me.qiling.tinypy", "group." + app_id), ("me.qiling.tinypy.keyboard", app_id + ".Rime"),
+                   ("me.qiling.tinypy.tests", app_id + ".tests"), ("me.qiling.tinypy", app_id)]
+          files = [root / "TinyPY.xcodeproj/project.pbxproj", root / "project.yml",
+                   *(root / "Resources").glob("*.plist"), *(root / "Resources").glob("*.entitlements"),
+                   *(root / "Sources").rglob("*.swift")]
+          for path in files:
+              text = path.read_text(encoding="utf-8")
+              new = text
+              for old, value in swaps:
+                  new = new.replace(old, value)
+              if new != text:
+                  path.write_text(new, encoding="utf-8")
+                  print("swapped IDs in", path.relative_to(root))
+          left = [str(p.relative_to(root)) for p in files if "me.qiling.tinypy" in p.read_text(encoding="utf-8")]
+          if left:
+              sys.exit("upstream IDs left in: " + ", ".join(left))
+          PY
+
+      - name: Build the upstream app (unsigned, iPhone only)
+        run: |
+          set -euo pipefail
+          cd "$UPSTREAM_PROJECT"
+          log="$RUNNER_TEMP/xcodebuild.log"
+          if ! xcodebuild -project TinyPY.xcodeproj -scheme TinyPY -configuration Release \
+              -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd" \
+              -skipPackagePluginValidation -skipMacroValidation \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+              TARGETED_DEVICE_FAMILY=1 build > "$log" 2>&1; then
+            grep -E 'error:|BUILD FAILED' "$log" | head -60
+            tail -80 "$log"
+            exit 1
+          fi
+          grep -c 'warning:' "$log" | sed 's/^/warnings: /'
+          app="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/TinyPY.app"
+          test -d "$app"
+          echo "UPSTREAM_APP=$app" >> "$GITHUB_ENV"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' \
+            -c 'Print :CFBundleVersion' "$app/Info.plist"
+          ls "$app/PlugIns" "$app/Frameworks" 2>/dev/null || true
+          du -sh "$app"
+
+      - name: Run the upstream unit tests on a simulator
+        if: inputs.operation == 'build'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          cd "$UPSTREAM_PROJECT"
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          names = [d["name"] for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds]
+          print(next((n for n in names if n.startswith("iPhone 1")), names[0]))')
+          log="$RUNNER_TEMP/xcodetest.log"
+          status=0
+          xcodebuild test -project TinyPY.xcodeproj -scheme TinyPY -destination "platform=iOS Simulator,name=$device" \
+            -derivedDataPath "$RUNNER_TEMP/dd-test" -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO > "$log" 2>&1 || status=$?
+          grep -E "Test Case .*(passed|failed)|Executed [0-9]+ test|error:" "$log" | tail -40
+          exit $status
+
+      - name: Install signing dependencies
+        if: inputs.operation == 'testflight'
+        run: |
+          brew install openssl@3
+          curl -fsSL --retry 2 https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/AppleWWDRCAG3.cer" \
+            || echo 'Could not fetch WWDR G3; using the installed macOS chain.'
+
+      - uses: actions/setup-python@v5
+        if: inputs.operation == 'testflight'
+        with:
+          python-version: '3.12'
+
+      - name: Sign and upload to TestFlight
+        if: inputs.operation == 'testflight'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ADHOC_P12_BASE64: ${{ secrets.ADHOC_P12_BASE64 }}
+          ADHOC_P12_PASSWORD: ${{ secrets.ADHOC_P12_PASSWORD }}
+        run: |
+          export OPENSSL_BIN="$(brew --prefix openssl@3)/bin/openssl"
+          python3 -B tinypy/signing/upstream.py testflight --app "$UPSTREAM_APP" \
+            --output "$RUNNER_TEMP/tinypy-upstream-$GITHUB_RUN_ATTEMPT"
+
+  testflight-public:
+    if: github.ref == 'refs/heads/tinypy' && inputs.operation == 'testflight-public'
+    runs-on: ubuntu-24.04
+    environment: adhoc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up the author's-edition group and its public link
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          BETA_FEEDBACK_EMAIL: ${{ secrets.BETA_FEEDBACK_EMAIL }}
+          BETA_CONTACT_FIRST_NAME: ${{ secrets.BETA_CONTACT_FIRST_NAME }}
+          BETA_CONTACT_LAST_NAME: ${{ secrets.BETA_CONTACT_LAST_NAME }}
+          BETA_CONTACT_PHONE: ${{ secrets.BETA_CONTACT_PHONE }}
+          BETA_CONTACT_EMAIL: ${{ secrets.BETA_CONTACT_EMAIL }}
+        run: |
+          arguments=()
+          if [[ -n "$BUILD_NUMBER" ]]; then
+            arguments+=(--build-number "$BUILD_NUMBER")
+          fi
+          if [[ "$DRY_RUN" == true ]]; then
+            arguments+=(--dry-run)
+          fi
+          python3 -B tinypy/signing/upstream.py testflight-public \
+            --output "$RUNNER_TEMP/tinypy-upstream-public" "${arguments[@]}"

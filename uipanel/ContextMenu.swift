@@ -159,17 +159,27 @@ struct ContextMenuOverlay: View {
 
 // To get element frame on long press.
 struct LongPressMeasureModifier: ViewModifier {
+  var onTap: (() -> Void)? = nil
   let onPressingChanged: ((Bool) -> Void)?
   let getMenuItems: () -> [MenuItem]
   @State private var showMeasurement = false
 
   func body(content: Content) -> some View {
     ZStack {
-      content
-        .onLongPressGesture(
-          perform: {
+      if let onTap {
+        // Tap and hold from one finger-tap gesture (see FingerTapModifier).
+        content.onFingerTap(
+          onPressingChanged: onPressingChanged,
+          onLongPress: {
             showMeasurement = true
-          }, onPressingChanged: onPressingChanged)
+          }, onTap)
+      } else {
+        content
+          .onLongPressGesture(
+            perform: {
+              showMeasurement = true
+            }, onPressingChanged: onPressingChanged)
+      }
 
       if showMeasurement {
         GeometryReader { geometry in
@@ -195,5 +205,15 @@ extension View {
   ) -> some View {
     self.modifier(
       LongPressMeasureModifier(onPressingChanged: onPressingChanged, getMenuItems: getMenuItems))
+  }
+
+  // A tap that acts, and a hold that opens the menu, from one finger-tap gesture.
+  func onTapAndContextMenu(
+    onTap: @escaping () -> Void, onPressingChanged: ((Bool) -> Void)? = nil,
+    _ getMenuItems: @escaping () -> [MenuItem]
+  ) -> some View {
+    self.modifier(
+      LongPressMeasureModifier(
+        onTap: onTap, onPressingChanged: onPressingChanged, getMenuItems: getMenuItems))
   }
 }

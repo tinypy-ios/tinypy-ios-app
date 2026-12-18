@@ -132,3 +132,127 @@ struct KeyTouchGesture: UIGestureRecognizerRepresentable {
     }
   }
 }
+
+// A tap that a finger can make on the iPhone Duo. On the Duo, candidates, symbols and the
+// candidate tab actions (SwiftUI onTapGesture next to onLongPressGesture, inside a ScrollView) did
+// not respond to a finger, while the keys, which take their touch from KeyTouchRecognizer, typed
+// (owner, 2026-12-19). This modifier takes the touch from the same recognizer: a touch that stays
+// within fingerTapSlop of where it landed acts when it lifts; one held for menuDelay calls
+// onLongPress instead (when given); one that moves further is a scroll and does nothing. The
+// ScrollView still scrolls, since the recognizer never prevents another one. iOS 16-17 keep the
+// SwiftUI gestures.
+let fingerTapSlop: CGFloat = 12
+
+struct FingerTapModifier: ViewModifier {
+  let menuDelay: TimeInterval
+  let onTap: () -> Void
+  let onPressingChanged: ((Bool) -> Void)?
+  let onLongPress: (() -> Void)?
+
+  @State private var start: CGPoint?
+  @State private var moved = false
+  @State private var longPressed = false
+  @State private var pressing = false
+  // Counts touches, so the hold timer of an earlier touch does nothing (as KeyModifier's timer).
+  @State private var touchId = 0
+
+  private func setPressing(_ value: Bool) {
+    if pressing != value {
+      pressing = value
+      onPressingChanged?(value)
+    }
+  }
+
+  private func beyondSlop(_ location: CGPoint) -> Bool {
+    guard let start else { return true }
+    return hypot(location.x - start.x, location.y - start.y) > fingerTapSlop
+  }
+
+  private func begin(_ location: CGPoint) {
+    touchId += 1
+    let currentTouchId = touchId
+    start = location
+    moved = false
+    longPressed = false
+    setPressing(true)
+    if onLongPress != nil {
+      DispatchQueue.main.asyncAfter(deadline: .now() + menuDelay) {
+        onHoldTimer(currentTouchId)
+      }
+    }
+  }
+
+  private func onHoldTimer(_ id: Int) {
+    guard id == touchId, start != nil, !moved, !longPressed else { return }
+    longPressed = true
+    setPressing(false)
+    onLongPress?()
+  }
+
+  private func move(_ location: CGPoint) {
+    if !moved && beyondSlop(location) {
+      moved = true
+      setPressing(false)
+    }
+  }
+
+  private func finish() {
+    touchId += 1
+    start = nil
+    setPressing(false)
+  }
+
+  private func end(_ location: CGPoint) {
+    let taps = start != nil && !moved && !longPressed && !beyondSlop(location)
+    finish()
+    if taps {
+      onTap()
+    }
+  }
+
+  func body(content: Content) -> some View {
+    if #available(iOS 18.0, *) {
+      content
+        .gesture(
+          KeyTouchGesture(
+            onStart: { location, _ in begin(location) },
+            onMove: { location, _ in move(location) },
+            onEnd: { location, _ in end(location) },
+            onCancel: { _ in finish() }
+          )
+        )
+        .accessibilityAction { onTap() }
+    } else {
+      swiftUIGestures(content)
+    }
+  }
+
+  @ViewBuilder
+  private func swiftUIGestures(_ content: Content) -> some View {
+    if let onLongPress {
+      content
+        .onTapGesture(perform: onTap)
+        .onLongPressGesture(
+          minimumDuration: menuDelay, perform: onLongPress,
+          onPressingChanged: onPressingChanged)
+    } else {
+      content
+        .onTapGesture(perform: onTap)
+        .onLongPressGesture(
+          minimumDuration: .infinity,
+          pressing: { onPressingChanged?($0) }, perform: {})
+    }
+  }
+}
+
+extension View {
+  func onFingerTap(
+    menuDelay: TimeInterval = 0.5, onPressingChanged: ((Bool) -> Void)? = nil,
+    onLongPress: (() -> Void)? = nil, _ onTap: @escaping () -> Void
+  ) -> some View {
+    modifier(
+      FingerTapModifier(
+        menuDelay: menuDelay, onTap: onTap, onPressingChanged: onPressingChanged,
+        onLongPress: onLongPress))
+  }
+}
