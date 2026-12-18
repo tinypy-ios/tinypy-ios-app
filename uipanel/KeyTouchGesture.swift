@@ -248,7 +248,7 @@ struct FingerTapModifier: ViewModifier {
 extension View {
   func onFingerTap(
     menuDelay: TimeInterval = 0.5, onPressingChanged: ((Bool) -> Void)? = nil,
-    onLongPress: (() -> Void)? = nil, _ onTap: @escaping () -> Void
+    onLongPress: (() -> Void)? = nil, perform onTap: @escaping () -> Void
   ) -> some View {
     modifier(
       FingerTapModifier(

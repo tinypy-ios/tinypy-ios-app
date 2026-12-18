@@ -172,7 +172,7 @@ struct LongPressMeasureModifier: ViewModifier {
           onPressingChanged: onPressingChanged,
           onLongPress: {
             showMeasurement = true
-          }, onTap)
+          }, perform: onTap)
       } else {
         content
           .onLongPressGesture(

@@ -104,9 +104,11 @@ struct SymbolButton: View {
         }
       }
       .contentShape(Rectangle())
-      .onFingerTap(onPressingChanged: { pressing in isPressed = pressing }) {
-        action()
-      }
+      .onFingerTap(
+        onPressingChanged: { pressing in isPressed = pressing },
+        perform: {
+          action()
+        })
   }
 }
 
