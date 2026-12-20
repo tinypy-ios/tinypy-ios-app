@@ -12,6 +12,16 @@ on:
           Run only these screen roles, e.g. ["duo","duo-inner"]; empty = all jobs and displays
         required: false
         default: ''
+      typing_attempts:
+        description: >-
+          Run only these typing attempts, e.g. [1]; empty = all jobs
+        required: false
+        default: ''
+      runner:
+        description: >-
+          Mac runner label for this run only (e.g. xcode-27-xlarge, paid); empty = MAC_RUNNER or xcode-27
+        required: false
+        default: ''
   workflow_run:
     workflows: [ci]
     branches: [tinypy]
@@ -33,7 +43,7 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' ||
         github.event.workflow_run.event == 'workflow_dispatch'))
-    runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || vars.MAC_RUNNER || 'xcode-27' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || github.event.inputs.runner || vars.MAC_RUNNER || 'xcode-27' }}
     # One attempt takes 70-80 minutes on a free runner; a slow one was cut off at 90
     # with only the last step left (run 46933015543).
     timeout-minutes: 240
@@ -43,7 +53,7 @@ jobs:
         # Three baseline typing scenarios, a runner for the populated 300-character
         # workload and early-key probes, and a dedicated runner for the 12-minute
         # candidate expand/collapse stress check so wave13 keeps headroom under 120 m.
-        attempt: [1, 2, 3, wave13, stress]
+        attempt: ${{ fromJSON(github.event.inputs.typing_attempts || '[1, 2, 3, "wave13", "stress"]') }}
     steps:
       - name: Select the CI artifact and its source revision
         id: ci
@@ -171,12 +181,13 @@ jobs:
 
   lifecycle:
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.event.inputs.screens_roles == '') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.screens_roles == '' &&
+       github.event.inputs.typing_attempts == '') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' ||
         github.event.workflow_run.event == 'workflow_dispatch'))
-    runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || vars.MAC_RUNNER || 'xcode-27' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || github.event.inputs.runner || vars.MAC_RUNNER || 'xcode-27' }}
     timeout-minutes: 180
     steps:
       - name: Select the CI artifact and its source revision
@@ -297,12 +308,13 @@ jobs:
 
   migration:
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.event.inputs.screens_roles == '') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.screens_roles == '' &&
+       github.event.inputs.typing_attempts == '') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' ||
         github.event.workflow_run.event == 'workflow_dispatch'))
-    runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || vars.MAC_RUNNER || 'xcode-27' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || github.event.inputs.runner || vars.MAC_RUNNER || 'xcode-27' }}
     # On a free runner the seed takes about 35 minutes and each fault point about 25
     # (run 46965059468 was cut off at 90 with two of five points done), so the scenario
     # runs as three parts side by side, each seeding its own fresh simulator. Part c is
@@ -433,12 +445,12 @@ jobs:
 
   screens:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.typing_attempts == '') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' ||
         github.event.workflow_run.event == 'workflow_dispatch'))
-    runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || vars.MAC_RUNNER || 'xcode-27' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || github.event.inputs.runner || vars.MAC_RUNNER || 'xcode-27' }}
     timeout-minutes: 240
     strategy:
       fail-fast: false

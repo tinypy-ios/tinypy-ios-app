@@ -841,6 +841,7 @@ public struct VirtualKeyboardView: View {
         updateSize(newWidth)
       }
     }.frame(height: viewModel.totalHeight)
+      .padding(.top, keyboardTopGap)
       .overlay {
         if viewModel.showOpenURLFullAccessDialog {
           FullAccessDialogView(

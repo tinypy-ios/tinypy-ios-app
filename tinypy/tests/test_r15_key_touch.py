@@ -65,9 +65,11 @@ def test_the_recognizer_begins_on_touch_down_and_follows_one_touch() -> None:
         < began.index("} else if touch !== trackedTouch {")
         < began.index("ignore(touch, for: event)")
     )
-    # Nothing to wait for and no distance to cover.
+    # Nothing to wait for and no distance to cover. FingerTapModifier, after the
+    # recognizer, waits on purpose: its long-press menu opens after a hold.
+    recognizer = gesture.split("struct FingerTapModifier")[0]
     for delay in ("asyncAfter", "Timer", "minimumDistance", "allowableMovement"):
-        assert delay not in gesture.replace("DragGesture(minimumDistance: 0)", ""), (
+        assert delay not in recognizer.replace("DragGesture(minimumDistance: 0)", ""), (
             delay
         )
     assert "state = .failed" not in gesture

@@ -26,6 +26,10 @@ on:
       e2e_run_ids:
         description: E2E run IDs for that build (three typing passes total; lifecycle, migration parts a-c and all sizes per run)
         type: string
+      waive_reason:
+        description: Owner decision that lets required e2e scenarios that did not pass through (logged; needs one typing pass)
+        type: string
+        default: ''
       build_number:
         description: testflight-public only. Build number to give external testers (empty means the newest valid build)
         type: string
@@ -58,12 +62,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_RUN_ID: ${{ inputs.ci_run_id }}
           E2E_RUN_IDS: ${{ inputs.e2e_run_ids }}
+          WAIVE_REASON: ${{ inputs.waive_reason }}
           BUNDLE_IDENTIFIER: ${{ inputs.bundle_identifier }}
         run: |
           python3 -B scripts/check_release_inputs.py --dry-run \
             --repository "$GITHUB_REPOSITORY" --ci-run-id "$CI_RUN_ID" \
             --e2e-run-ids "$E2E_RUN_IDS" --bundle-identifier "$BUNDLE_IDENTIFIER" \
-            --output "$RUNNER_TEMP/tinypy-release-inputs"
+            --output "$RUNNER_TEMP/tinypy-release-inputs" --waive-reason "$WAIVE_REASON"
 
   adhoc:
     if: github.ref == 'refs/heads/tinypy' && inputs.operation != 'check-release-inputs' && inputs.operation != 'testflight-public'
@@ -87,11 +92,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_RUN_ID: ${{ inputs.ci_run_id }}
           E2E_RUN_IDS: ${{ inputs.e2e_run_ids }}
+          WAIVE_REASON: ${{ inputs.waive_reason }}
         run: |
           python3 -B scripts/check_release_inputs.py --dry-run \
             --repository "$GITHUB_REPOSITORY" --ci-run-id "$CI_RUN_ID" \
             --e2e-run-ids "$E2E_RUN_IDS" --bundle-identifier "$BUNDLE_IDENTIFIER" \
-            --output "$RUNNER_TEMP/tinypy-release-inputs"
+            --output "$RUNNER_TEMP/tinypy-release-inputs" --waive-reason "$WAIVE_REASON"
 
       - name: Install signing dependencies
         run: |

@@ -891,7 +891,7 @@ def test_e2e_workflow_moves_stress_check_out_of_wave13() -> None:
     wave13 = (E2E / "test_wave13_typing.py").read_text(encoding="utf-8")
     stress = (E2E / "test_expand_stress.py").read_text(encoding="utf-8")
 
-    assert "attempt: [1, 2, 3, wave13, stress]" in workflow
+    assert "'[1, 2, 3, \"wave13\", \"stress\"]'" in workflow
     assert "matrix.attempt == 'stress' && 'test_expand_stress.py'" in workflow
     assert "test_expand_collapse_stress" not in wave13
     assert "def test_expand_collapse_stress(" in stress

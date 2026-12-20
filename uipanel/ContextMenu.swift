@@ -104,7 +104,11 @@ struct ContextMenuOverlay: View {
 
       if compact || deleteCallout, let item = items.first {
         GeometryReader { geometry in
-          let origin = item.anchorInGlobalSpace ? geometry.frame(in: .global).origin : .zero
+          // The other anchors are global frames of a view at the window origin, which the
+          // Duo's top gap moves down.
+          let origin =
+            item.anchorInGlobalSpace
+            ? geometry.frame(in: .global).origin : CGPoint(x: 0, y: keyboardTopGap)
           CompactMenuLayout(
             anchor: frame.offsetBy(dx: -origin.x, dy: -origin.y), containerSize: geometry.size,
             deleteCallout: deleteCallout

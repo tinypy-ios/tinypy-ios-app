@@ -71,6 +71,29 @@ func getKeyboardState() -> KeyboardState {
 
 private let modernPhoneBarHeight: CGFloat = 36
 
+/// The device's model identifier ("iPhone19,4"); a simulator reports the model it simulates.
+private let deviceModel: String = {
+  if let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] {
+    return simulated
+  }
+  var info = utsname()
+  uname(&info)
+  return withUnsafeBytes(of: &info.machine) { raw in
+    String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+  }
+}()
+
+/// On the iPhone Duo (iPhone19,4) the top of a keyboard extension takes no touches: on the
+/// owner's Duo with iOS 27.2.1, taps 1 to 16 pt below the top of a candidate failed every time
+/// and taps from 20 pt down worked (probe_edge, 2026-12-20), so a finger on a candidate's
+/// characters missed. There the keyboard is this much taller and its content starts below it.
+let duoTopGapHeight: CGFloat = 18
+
+@MainActor
+var keyboardTopGap: CGFloat {
+  deviceModel == "iPhone19,4" ? duoTopGapHeight : 0
+}
+
 // Apple's iOS 27 Simplified Pinyin keyboard on a phone on its side, measured on iPhone 17e, 17
 // and 18 Pro Max (the same on all three): the keyboard view is 204 pt tall, the keycaps are
 // 32 pt tall and 40 pt apart, the first cap starts 50 pt below the top and the last one ends

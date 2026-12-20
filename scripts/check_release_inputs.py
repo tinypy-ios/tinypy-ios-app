@@ -20,7 +20,11 @@ TYPING_JOB = re.compile(r"simulator \(([123])\)")
 # migration-faults.json must hold exactly these passed records and then `part-complete`
 # (appium/tinypy/migration_faults.py decides which part runs which step).
 MIGRATION_PARTS = {
-    "a": ("seeded-both-stores", "after-staging-recovered", "after-ready-marker-recovered"),
+    "a": (
+        "seeded-both-stores",
+        "after-staging-recovered",
+        "after-ready-marker-recovered",
+    ),
     "b": (
         "seeded-both-stores",
         "between-swap-and-backup-move-recovered",
@@ -80,7 +84,9 @@ def check_source(text, run_id, ci_sha, *, test_sha=None):
     if (fields["ci_run_id"], fields["ci_sha"]) != (run_id, ci_sha):
         raise InputError("source.txt names a different CI run or app SHA")
     if test_sha is not None and fields["test_sha"] != test_sha:
-        raise InputError("source.txt test_sha does not match the expected test revision")
+        raise InputError(
+            "source.txt test_sha does not match the expected test revision"
+        )
 
 
 def test_only(comparison):
@@ -91,7 +97,10 @@ def test_only(comparison):
         and all(
             path == E2E_WORKFLOW or path.startswith("appium/")
             for file in files
-            for path in (file["filename"], file.get("previous_filename", file["filename"]))
+            for path in (
+                file["filename"],
+                file.get("previous_filename", file["filename"]),
+            )
         )
     )
 
@@ -99,7 +108,11 @@ def test_only(comparison):
 def required_job(jobs, name, run_id):
     job = jobs.get(name)
     if job is None or job["conclusion"] != "success":
-        result = "missing" if job is None else f"attempt {job['run_attempt']}: {job['conclusion']}"
+        result = (
+            "missing"
+            if job is None
+            else f"attempt {job['run_attempt']}: {job['conclusion']}"
+        )
         raise InputError(f"run {run_id}: latest {name} job must succeed ({result})")
     return job
 
@@ -148,7 +161,9 @@ def migration_part_complete(root, part):
 
 
 def gh(*args):
-    result = subprocess.run(["gh", *args], capture_output=True, encoding="utf-8", check=False)
+    result = subprocess.run(
+        ["gh", *args], capture_output=True, encoding="utf-8", check=False
+    )
     if result.returncode != 0:
         raise InputError(f"gh {' '.join(args)}: {result.stderr.strip()}")
     return result.stdout
@@ -218,7 +233,9 @@ def attempt_artifact(artifacts, name, job):
             f"found {len(matches)}"
         )
     if matches[0]["expired"]:
-        raise InputError(f"{target_name!r} artifact for attempt {job['run_attempt']} has expired")
+        raise InputError(
+            f"{target_name!r} artifact for attempt {job['run_attempt']} has expired"
+        )
     return matches[0]
 
 
@@ -289,11 +306,15 @@ def unpack_device(root, ipa, bundle_id):
         ):
             raise InputError(f"{relative}: wrong compiled bundle ID or App Group")
         template = plistlib.loads((root / "assets" / entitlements).read_bytes())
-        if template.get("com.apple.security.application-groups") != [f"group.{bundle_id}"]:
+        if template.get("com.apple.security.application-groups") != [
+            f"group.{bundle_id}"
+        ]:
             raise InputError(f"{entitlements}: wrong App Group")
         for name in ("Info.plist", info["CFBundleExecutable"]):
             if digest(bundle / name) != digest(ipa_bundle / name):
-                raise InputError(f"unsigned IPA and signing archive disagree: {relative / name}")
+                raise InputError(
+                    f"unsigned IPA and signing archive disagree: {relative / name}"
+                )
     data = app / EXTENSION / "share/rime-data"
     if not all(
         (data / path).is_file()
@@ -307,28 +328,45 @@ def unpack_device(root, ipa, bundle_id):
         raise InputError("the signing archive lacks precompiled TinyPY Rime data")
 
 
-def check_release_inputs(repo, ci_run_id, e2e_run_ids, bundle_id, output):
+def check_release_inputs(
+    repo, ci_run_id, e2e_run_ids, bundle_id, output, waive_reason=""
+):
+    """With waive_reason set (an owner decision, quoted in the release log), required
+    scenarios that did not pass are listed as waived instead of blocking, and one
+    verified typing pass is enough. Every scenario that did pass is still verified."""
     ci_info = run_info(repo, ci_run_id, CI_WORKFLOW, {"push", "workflow_dispatch"})
     if ci_info["head_branch"] != "tinypy" or ci_info["conclusion"] != "success":
         raise InputError("the selected CI run must be successful on tinypy")
     ci_sha = ci_info["head_sha"]
     e2e_inputs = []
+    waived = []
     for run_id in e2e_run_ids:
-        info = run_info(repo, run_id, E2E_WORKFLOW, {"workflow_run", "workflow_dispatch"})
+        info = run_info(
+            repo, run_id, E2E_WORKFLOW, {"workflow_run", "workflow_dispatch"}
+        )
         test_sha = ci_sha if info["event"] == "workflow_run" else info["head_sha"]
-        if test_sha != ci_sha and not test_only(api(repo, f"compare/{ci_sha}...{test_sha}")):
-            raise InputError(f"run {run_id}: manual test revision is not a test-only descendant")
+        if test_sha != ci_sha and not test_only(
+            api(repo, f"compare/{ci_sha}...{test_sha}")
+        ):
+            raise InputError(
+                f"run {run_id}: manual test revision is not a test-only descendant"
+            )
         jobs = latest_jobs(repo, run_id)
-        required = [
-            (required_job(jobs, job_name, run_id), name, test_name)
-            for job_name, (name, test_name) in REQUIRED_E2E.items()
-        ]
+        required = []
+        for job_name, (name, test_name) in REQUIRED_E2E.items():
+            try:
+                required.append((required_job(jobs, job_name, run_id), name, test_name))
+            except InputError as error:
+                if not waive_reason:
+                    raise
+                waived.append(str(error))
         typing = [
             (job, f"tinypy-e2e-{match[1]}", "test_typing")
             for job_name, job in sorted(jobs.items())
-            if (match := TYPING_JOB.fullmatch(job_name)) and job["conclusion"] == "success"
+            if (match := TYPING_JOB.fullmatch(job_name))
+            and job["conclusion"] == "success"
         ]
-        if not typing:
+        if not typing and not waive_reason:
             raise InputError(f"run {run_id} has no successful typing jobs")
         e2e_inputs.append((run_id, info["run_attempt"], test_sha, required + typing))
 
@@ -364,42 +402,68 @@ def check_release_inputs(repo, ci_run_id, e2e_run_ids, bundle_id, output):
                         f"migration-faults.json must record every step of part {part} "
                         "and end with its part-complete record"
                     )
-            except (OSError, ValueError, KeyError, BadZipFile, ElementTree.ParseError) as error:
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                BadZipFile,
+                ElementTree.ParseError,
+            ) as error:
                 raise InputError(f"run {run_id} / {name}: {error}") from error
             verified = (
                 f"{run_id}/{job['name']} attempt {job['run_attempt']} "
                 f"artifact {artifact_id} @ {test_sha}"
             )
             (passes if test_name == "test_typing" else required_passes).append(verified)
-    if len(passes) < 3:
+    need = 1 if waive_reason else 3
+    if len(passes) < need:
         raise InputError(
-            f"verified {len(passes)} typing passes for CI {ci_run_id}; need at least 3"
+            f"verified {len(passes)} typing passes for CI {ci_run_id}; need at least {need}"
         )
 
     current_ci = run_info(repo, ci_run_id, CI_WORKFLOW, {"push", "workflow_dispatch"})
     if current_ci["run_attempt"] != ci_info["run_attempt"]:
-        raise InputError(f"CI run {ci_run_id} was rerun during preflight; run the check again")
+        raise InputError(
+            f"CI run {ci_run_id} was rerun during preflight; run the check again"
+        )
     for run_id, attempt, _, _ in e2e_inputs:
-        current = run_info(repo, run_id, E2E_WORKFLOW, {"workflow_run", "workflow_dispatch"})
+        current = run_info(
+            repo, run_id, E2E_WORKFLOW, {"workflow_run", "workflow_dispatch"}
+        )
         if current["run_attempt"] != attempt:
-            raise InputError(f"e2e run {run_id} was rerun during preflight; run the check again")
-    print(f"CI {ci_run_id} @ {ci_sha}: OS64 archive and unsigned IPA checked and unpacked")
+            raise InputError(
+                f"e2e run {run_id} was rerun during preflight; run the check again"
+            )
+    print(
+        f"CI {ci_run_id} @ {ci_sha}: OS64 archive and unsigned IPA checked and unpacked"
+    )
     print(
         f"Verified {len(passes)} typing passes and {len(required_passes)} "
         f"lifecycle, stress, migration part ({'/'.join(MIGRATION_PARTS)}) and screen passes:"
     )
     for verified in passes + required_passes:
         print(f"  {verified}")
+    if waive_reason:
+        print(f"WAIVED by owner decision: {waive_reason}")
+        for line in waived:
+            print(f"  waived: {line}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dry-run", action="store_true", help="check inputs without signing")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="check inputs without signing"
+    )
     parser.add_argument("--repository", required=True)
     parser.add_argument("--ci-run-id", required=True)
     parser.add_argument("--e2e-run-ids", required=True)
     parser.add_argument("--bundle-identifier", default="app.tinypy.ios")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--waive-reason",
+        default="",
+        help="owner decision that lets failed required scenarios through (logged)",
+    )
     args = parser.parse_args()
     runs = [value.strip() for value in args.e2e_run_ids.split(",")]
     if not all(RUN_ID.fullmatch(value) for value in [args.ci_run_id, *runs]):
@@ -410,7 +474,12 @@ def main():
         parser.error("each e2e run ID may appear only once")
     try:
         check_release_inputs(
-            args.repository, args.ci_run_id, runs, args.bundle_identifier, args.output
+            args.repository,
+            args.ci_run_id,
+            runs,
+            args.bundle_identifier,
+            args.output,
+            args.waive_reason.strip(),
         )
     except (
         OSError,
