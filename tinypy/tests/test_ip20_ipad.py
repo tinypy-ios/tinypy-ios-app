@@ -75,6 +75,7 @@ def test_ipad_height_table(tmp_path):
     driver = tmp_path / "Pad.swift"
     driver.write_text(
         """
+import CoreGraphics
 import Foundation
 enum Idiom { case phone, pad }
 struct UIDevice {
