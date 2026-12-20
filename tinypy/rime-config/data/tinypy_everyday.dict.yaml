@@ -1,13 +1,13 @@
 # Rime dictionary
 # encoding: utf-8
 # Everyday spoken Chinese short-fragment weights for sentence ranking.
-# Preserves G4 spoken classes and adds short (<=4 char) everyday fragments for
+# Short collocations cover retail, cooking, family, travel, work and
 # sentence-final particles, 再/在, 坐/做, 喝/和, 时间/是件, verb+noun boundaries,
 # and personal-name + particle; participates in normal composition and user learning.
 
 ---
 name: tinypy_everyday
-version: '3'
+version: '4'
 ...
 
 # Spoken stay and duration (待/坐 vs 带/做)
@@ -188,3 +188,479 @@ version: '3'
 老李吧	lao li ba	300000
 老张吧	lao zhang ba	300000
 老刘吧	lao liu ba	300000
+
+# Retail sizes, trials and returns
+这双鞋	zhe shuang xie	900000
+那双鞋	na shuang xie	900000
+这件衣服	zhe jian yi fu	900000
+小码吗	xiao ma ma	900000
+大码吗	da ma ma	900000
+中码吗	zhong ma ma	900000
+有小码	you xiao ma	900000
+有大码	you da ma	900000
+大一码	da yi ma	900000
+小一码	xiao yi ma	900000
+大两码	da liang ma	900000
+小两码	xiao liang ma	900000
+试一下吗	shi yi xia ma	900000
+上门吗	shang men ma	1800000
+实物吗	shi wu ma	900000
+看实物	kan shi wu	900000
+减多少	jian duo shao	900000
+退多少	tui duo shao	900000
+衣服洗	yi fu xi	900000
+能退吗	neng tui ma	900000
+镜框	jing kuang	250000
+戴着	dai zhe	250000
+有点紧	you dian jin	900000
+
+
+# Orders, shipping and payments
+闲置的	xian zhi de	1800000
+买两盒	mai liang he	900000
+买一盒	mai yi he	900000
+买两袋	mai liang dai	900000
+买一袋	mai yi dai	900000
+一袋吗	yi dai ma	900000
+一盒吗	yi he ma	900000
+分开寄	fen kai ji	900000
+少寄	shao ji	250000
+多寄	duo ji	250000
+漏寄	lou ji	250000
+放驿站	fang yi zhan	1800000
+取货码	qu huo ma	900000
+取件码	qu jian ma	900000
+这单	zhe dan	250000
+补货	bu huo	250000
+哪天补	na tian bu	900000
+钱已经	qian yi jing	900000
+款已经	kuan yi jing	900000
+少转了	shao zhuan le	900000
+多转了	duo zhuan le	900000
+先垫	xian dian	250000
+垫上了	dian shang le	900000
+小票吧	xiao piao ba	900000
+寄一份	ji yi fen	900000
+寄两份	ji liang fen	900000
+
+
+# Cooking and seasoning
+这个菜	zhe ge cai	900000
+那个菜	na ge cai	900000
+这道菜	zhe dao cai	900000
+辣不辣	la bu la	900000
+酸不酸	suan bu suan	900000
+甜不甜	tian bu tian	900000
+咸不咸	xian bu xian	900000
+有点咸	you dian xian	900000
+有点酸	you dian suan	900000
+有点苦	you dian ku	900000
+有点凉	you dian liang	900000
+一点硬	yi dian ying	900000
+别加冰	bie jia bing	900000
+别加糖	bie jia tang	900000
+加蛋	jia dan	250000
+加蛋吗	jia dan ma	900000
+煎透	jian tou	250000
+煮透	zhu tou	250000
+煎黄	jian huang	250000
+翻面	fan mian	250000
+炖得	dun de	250000
+烤得	kao de	250000
+蒸了	zheng le	250000
+烤几个	kao ji ge	900000
+多煮	duo zhu	250000
+少煮	shao zhu	250000
+煮点	zhu dian	250000
+煮点粥	zhu dian zhou	900000
+添点	tian dian	250000
+添点水	tian dian shui	900000
+还没熟	hai mei shu	900000
+香菇馅	xiang gu xian	900000
+白菜馅	bai cai xian	900000
+咸的	xian de	250000
+少冰	shao bing	250000
+半糖	ban tang	250000
+半糖少冰	ban tang shao bing	900000
+和香菜	he xiang cai	900000
+加一点	jia yi dian	900000
+沥一下	li yi xia	900000
+沥干水	li gan shui	900000
+
+
+# Serving sizes and dishes
+一包盐	yi bao yan	900000
+带包盐	dai bao yan	900000
+买包盐	mai bao yan	900000
+一碗粥	yi wan zhou	900000
+碗粥	wan zhou	250000
+那碗	na wan	250000
+这碗	zhe wan	250000
+半碗面	ban wan mian	900000
+盛了	cheng le	250000
+两碗	liang wan	250000
+点两份	dian liang fen	900000
+点一份	dian yi fen	900000
+点份	dian fen	250000
+两盒带走	liang he dai zou	900000
+分两盒	fen liang he	900000
+吃碗	chi wan	250000
+吃一碗	chi yi wan	900000
+这个汤	zhe ge tang	900000
+那个汤	na ge tang	900000
+一个汤	yi ge tang	900000
+汤放	tang fang	250000
+锅里的粥	guo li de zhou	900000
+两份饺子	liang fen jiao zi	900000
+两杯豆浆	liang bei dou jiang	900000
+一杯豆浆	yi bei dou jiang	900000
+壶绿茶	hu lv cha	900000
+泡了壶	pao le hu	900000
+尝一口	chang yi kou	900000
+拿个	na ge	250000
+打包吗	da bao ma	900000
+能打包	neng da bao	900000
+
+
+# Household objects and family
+我妈	wo ma	250000
+带我爸	dai wo ba	900000
+带我妈	dai wo ma	900000
+送猫	song mao	250000
+送狗	song gou	250000
+送孩子	song hai zi	900000
+白鞋	bai xie	250000
+黑鞋	hei xie	250000
+这把伞	zhe ba san	900000
+伞带上	san dai shang	900000
+伞和	san he	250000
+把药	ba yao	250000
+这个药	zhe ge yao	900000
+那个药	na ge yao	900000
+浇了水	jiao le shui	900000
+浇水	jiao shui	250000
+晾一下	liang yi xia	900000
+钥匙在	yao shi zai	900000
+我的眼镜	wo de yan jing	900000
+你的眼镜	ni de yan jing	900000
+我的杯子	wo de bei zi	900000
+你的杯子	ni de bei zi	900000
+把纸箱	ba zhi xiang	900000
+充电线	chong dian xian	900000
+打点气	da dian qi	900000
+有没有锁	you mei you suo	900000
+新号码	xin hao ma	900000
+记反了	ji fan le	900000
+拿错包	na cuo bao	900000
+别替	bie ti	250000
+
+
+# Appointments and time
+约的是	yue de shi	900000
+我们约	wo men yue	900000
+约好	yue hao	250000
+到九点	dao jiu dian	900000
+到八点	dao ba dian	900000
+到七点	dao qi dian	900000
+晚到	wan dao	250000
+早到	zao dao	250000
+往后推	wang hou tui	900000
+再过几站	zai guo ji zhan	900000
+不堵	bu du	250000
+变灯	bian deng	250000
+天没黑	tian mei hei	900000
+小时后	xiao shi hou	900000
+十多分钟	shi duo fen zhong	900000
+赶回来	gan hui lai	900000
+月初去	yue chu qu	900000
+月底去	yue di qu	900000
+下个月初	xia ge yue chu	900000
+上个月初	shang ge yue chu	900000
+点半见	dian ban jian	900000
+我们上午	wo men shang wu	900000
+不用着急	bu yong zhao ji	1800000
+
+
+# Transit and reservations
+坐哪	zuo na	250000
+坐哪趟	zuo na tang	900000
+哪趟车	na tang che	900000
+坐早班	zuo zao ban	900000
+想坐	xiang zuo	250000
+借辆车	jie liang che	900000
+订一张	ding yi zhang	900000
+订两张	ding liang zhang	900000
+订到	ding dao	250000
+座位留着	zuo wei liu zhe	900000
+留着	liu zhe	250000
+换乘	huan cheng	250000
+延误了	yan wu le	900000
+高速上	gao su shang	900000
+九号登机	jiu hao deng ji	900000
+去骑车	qu qi che	900000
+骑车吧	qi che ba	900000
+遛狗吧	liu gou ba	900000
+
+
+# Sequence and aspect
+再打	zai da	250000
+再找	zai zhao	250000
+再核对	zai he dui	1800000
+再回家	zai hui jia	900000
+再决定	zai jue ding	1800000
+再骑车	zai qi che	900000
+再收拾	zai shou shi	1800000
+再热	zai re	250000
+再查	zai cha	250000
+再留	zai liu	250000
+再一起	zai yi qi	150000
+再出一个	zai chu yi ge	900000
+再告诉	zai gao su	900000
+再点份	zai dian fen	900000
+别再	bie zai	250000
+说得对	shuo de dui	900000
+说得挺	shuo de ting	900000
+想趁	xiang chen	250000
+换我	huan wo	1800000
+来试	lai shi	250000
+先发一个	xian fa yi ge	900000
+
+
+# Office actions and documents
+一下邮件	yi xia you jian	900000
+发不出去	fa bu chu qu	900000
+发得出去	fa de chu qu	900000
+会议快	hui yi kuai	900000
+页码	ye ma	250000
+新同事	xin tong shi	900000
+新员工	xin yuan gong	900000
+补齐	bu qi	250000
+改好的	gai hao de	900000
+重新发	chong xin fa	900000
+核一遍	he yi bian	900000
+核一下	he yi xia	900000
+原件	yuan jian	250000
+那一列	na yi lie	900000
+这一列	zhe yi lie	900000
+排班	pai ban	250000
+在清点	zai qing dian	900000
+这页	zhe ye	250000
+改需求	gai xu qiu	900000
+搁在	ge zai	250000
+投一下屏	tou yi xia ping	900000
+邮编	you bian	250000
+填反了	tian fan le	900000
+三箱	san xiang	250000
+两箱	liang xiang	250000
+简短一点	jian duan yi dian	900000
+报到	bao dao	250000
+重新修改	chong xin xiu gai	1800000
+这个接口	zhe ge jie kou	900000
+给经理	gei jing li	900000
+发报价	fa bao jia	900000
+
+
+# Conversational endings
+他吧	ta ba	250000
+她吧	ta ba	250000
+小票呢	xiao piao ne	900000
+大家吗	da jia ma	900000
+一半吧	yi ban ba	900000
+见吧	jian ba	250000
+再说嘛	zai shuo ma	900000
+这事儿	zhe shi er	900000
+
+
+# Shopping and delivery contexts
+大一码的	da yi ma de	900000
+小一码的	xiao yi ma de	900000
+有大一码	you da yi ma	900000
+有小一码	you xiao yi ma	900000
+送货上门	song huo shang men	900000
+可以减	ke yi jian	900000
+闲置桌子	xian zhi zhuo zi	900000
+放门卫	fang men wei	900000
+门卫那	men wei na	900000
+留个	liu ge	250000
+取货码吧	qu huo ma ba	900000
+取件码吧	qu jian ma ba	900000
+买了新鲜	mai le xin xian	900000
+市场买	shi chang mai	900000
+市场买了	shi chang mai le	900000
+这个镜框	zhe ge jing kuang	900000
+一点紧	yi dian jin	900000
+哪天了	na tian le	900000
+哪天有	na tian you	900000
+哪天能	na tian neng	900000
+哪天补货	na tian bu huo	900000
+
+
+# Cooking verbs and utensils
+给你喝	gei ni he	900000
+给我喝	gei wo he	900000
+添点热水	tian dian re shui	900000
+添点茶水	tian dian cha shui	900000
+这个橘子	zhe ge ju zi	900000
+那个橘子	na ge ju zi	900000
+再加一点	zai jia yi dian	900000
+加点盐	jia dian yan	900000
+刚蒸了	gang zheng le	900000
+刚煮了	gang zhu le	900000
+刚烤了	gang kao le	900000
+虾最好	xia zui hao	900000
+剩菜	sheng cai	250000
+剩饭	sheng fan	250000
+那碗是	na wan shi	900000
+这碗是	zhe wan shi	900000
+沥一下水	li yi xia shui	900000
+盛了半碗	cheng le ban wan	900000
+盛了一碗	cheng le yi wan	900000
+拿个干净	na ge gan jing	900000
+油壶	you hu	250000
+酱油瓶	jiang you ping	900000
+想吃碗	xiang chi wan	900000
+还是咸的	hai shi xian de	900000
+还是甜的	hai shi tian de	900000
+刚泡了	gang pao le	900000
+泡了壶茶	pao le hu cha	900000
+
+
+# Time, movement and communication
+才回来	cai hui lai	900000
+等到九点	deng dao jiu dian	900000
+等到八点	deng dao ba dian	900000
+等到七点	deng dao qi dian	900000
+再打电话	zai da dian hua	900000
+再找吃的	zai zhao chi de	900000
+再端上来	zai duan shang lai	900000
+再留点	zai liu dian	900000
+再核一遍	zai he yi bian	900000
+先在这	xian zai zhe	900000
+先在家	xian zai jia	900000
+坐哪一路	zuo na yi lu	900000
+坐哪班	zuo na ban	900000
+想坐早	xiang zuo zao	900000
+变灯了	bian deng le	900000
+早到的	zao dao de	900000
+晚到的	wan dao de	900000
+在哪里	zai na li	900000
+切回来	qie hui lai	900000
+切回去	qie hui qu	900000
+上错号	shang cuo hao	900000
+
+
+# Objects and work
+带上吧	dai shang ba	900000
+和水	he shui	250000
+水都	shui dou	250000
+订了票	ding le piao	900000
+开始了	kai shi le	900000
+网又断	wang you duan	900000
+把药放	ba yao fang	900000
+药放在	yao fang zai	900000
+我放桌上	wo fang zhuo shang	900000
+充电线在	chong dian xian zai	900000
+别替我	bie ti wo	900000
+窗帘洗	chuang lian xi	900000
+看看海	kan kan hai	900000
+一下页码	yi xia ye ma	900000
+这期排班	zhe qi pai ban	900000
+做了一半	zuo le yi ban	900000
+到齐了	dao qi le	900000
+能借	neng jie	250000
+借你的	jie ni de	900000
+写得简短	xie de jian duan	900000
+文案重新	wen an chong xin	900000
+别再上网	bie zai shang wang	900000
+给大家吗	gei da jia ma	900000
+问他吧	wen ta ba	900000
+
+
+# Booking and errands
+住的地方	zhu de di fang	900000
+订了房	ding le fang	900000
+先带我妈	xian dai wo ma	900000
+先带我爸	xian dai wo ba	900000
+带我妈去	dai wo ma qu	900000
+带我爸去	dai wo ba qu	900000
+鱼还没熟	yu hai mei shu	900000
+肉还没熟	rou hai mei shu	900000
+还没煮熟	hai mei zhu shu	900000
+那包盐	na bao yan	900000
+这包盐	zhe bao yan	900000
+一点盐吧	yi dian yan ba	900000
+新鲜的虾	xin xian de xia	900000
+新鲜的鱼	xin xian de yu	900000
+给你盛	gei ni cheng	900000
+给我盛	gei wo cheng	900000
+
+
+# Delivery, timing and plans
+镜框戴着	jing kuang dai zhe	900000
+放驿站里	fang yi zhan li	900000
+放驿站吧	fang yi zhan ba	900000
+帮我留个	bang wo liu ge	900000
+给我留个	gei wo liu ge	900000
+再做决定	zai zuo jue ding	900000
+开始搬	kai shi ban	900000
+帮你搬	bang ni ban	900000
+帮我搬	bang wo ban	900000
+换我送	huan wo song	900000
+明天报到	ming tian bao dao	900000
+今天报到	jin tian bao dao	900000
+先在这里	xian zai zhe li	900000
+先在那里	xian zai na li	900000
+你坐哪趟	ni zuo na tang	1800000
+我坐哪趟	wo zuo na tang	900000
+你坐哪	ni zuo na	900000
+我坐哪	wo zuo na	900000
+已经延误	yi jing yan wu	900000
+
+
+# Work and scheduling
+单子补齐	dan zi bu qi	900000
+重发一遍	chong fa yi bian	900000
+再发一遍	zai fa yi bian	900000
+金额核对	jin e he dui	900000
+新版发	xin ban fa	900000
+样品搁	yang pin ge	900000
+还没到齐	hai mei dao qi	900000
+人到齐了	ren dao qi le	900000
+邮编是	you bian shi	900000
+周四才	zhou si cai	900000
+周五才	zhou wu cai	900000
+就开始了	jiu kai shi le	900000
+需要再	xu yao zai	900000
+约好再	yue hao zai	900000
+这事怪	zhe shi guai	900000
+这事回头	zhe shi hui tou	900000
+这事我来	zhe shi wo lai	900000
+
+# Resale and booking verbs with object or aspect context
+在卖一张	zai mai yi zhang	900000
+在卖一台	zai mai yi tai	900000
+在卖一套	zai mai yi tao	900000
+卖一张	mai yi zhang	300000
+卖一台	mai yi tai	300000
+卖一套	mai yi tao	300000
+卖闲置	mai xian zhi	600000
+一张闲置	yi zhang xian zhi	900000
+一台闲置	yi tai xian zhi	900000
+一件闲置	yi jian xian zhi	900000
+订好了	ding hao le	300000
+订了房间	ding le fang jian	600000
+
+# Repeated actions and conversational transitions
+重发了	chong fa le	900000
+重发一次	chong fa yi ci	900000
+再收拾好	zai shou shi hao	600000
+再决定吧	zai jue ding ba	600000
+我再决定	wo zai jue ding	900000
+再一起走	zai yi qi zou	600000
+再一起去	zai yi qi qu	600000
+等会再打	deng hui zai da	600000
+一会再打	yi hui zai da	600000
+在商量中	zai shang liang zhong	600000
+别卡着	bie ka zhe	600000
+卡着时间	ka zhe shi jian	600000
+不用急	bu yong ji	300000
