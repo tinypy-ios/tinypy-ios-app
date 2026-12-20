@@ -38,7 +38,7 @@ local cache = {
     hot = {},
     hot_n = 0,
     s2t = nil,
-    s2t_tried = false,
+    t2s = nil,
 }
 
 local function path_sep()
@@ -247,25 +247,41 @@ local function has_next_word_segment(ctx)
     return seg ~= nil and seg:has_tag("next_word")
 end
 
-local function convert_trad(words, ctx)
-    if not ctx or not ctx:get_option("traditionalization") then return words end
-    if not cache.s2t_tried then
-        cache.s2t_tried = true
+local function convert(text, direction)
+    if cache[direction] == nil then
+        cache[direction] = false
         if Opencc then
-            local ok, cc = pcall(Opencc, "s2t.json")
-            if ok and cc then cache.s2t = cc end
+            local ok, cc = pcall(Opencc, direction .. ".json")
+            if ok and cc then cache[direction] = cc end
         end
     end
-    if not cache.s2t then return words end
+    local cc = cache[direction]
+    if cc then
+        local ok, result = pcall(function() return cc:convert(text) end)
+        if ok and result and result ~= "" then return result end
+    end
+    return text
+end
+
+-- A prediction has no input code. Check all readings and both spellings
+-- each time the menu opens, without mutating the cached bucket or recovery hits.
+local function visible_words(words, ctx, store)
+    local traditional = ctx:get_option("traditionalization")
     local out = {}
     for _, w in ipairs(words) do
-        local ok, tw = pcall(function() return cache.s2t:convert(w) end)
-        table.insert(out, (ok and tw and tw ~= "") and tw or w)
+        local multi = store.utf8_len(w) > 1
+        local deleted = multi and store.has_word_deleted(w)
+        local check_tw = multi and not deleted and next(store.map) ~= nil
+        local tw = (traditional or check_tw) and convert(w, "s2t") or w
+        if not deleted and not (check_tw and tw ~= w and store.has_word_deleted(tw)) then
+            table.insert(out, traditional and tw or w)
+        end
     end
     return out
 end
 
 function M.init(env)
+    local store = require("phrase_blacklist_store")
     env.recent_chars = {}
     env.recent_starts = {}
     env.pending_commit = false
@@ -281,6 +297,7 @@ function M.init(env)
             return
         end
         local text = c:get_commit_text() or ""
+        if c:get_option("traditionalization") then text = convert(text, "t2s") end
         local chars = extract_cjk_chars(text)
         if not chars or #chars == 0 then
             env.recent_chars = {}
@@ -312,7 +329,8 @@ function M.init(env)
         end
         local words = lookup_next_words(env.recent_chars, env.data_path, env.recent_starts)
         if not words or #words == 0 then return end
-        words = convert_trad(words, c)
+        words = visible_words(words, c, store)
+        if #words == 0 then return end
 
         local seg = Segment(0, 0)
         seg.tags = Set{"next_word", "placeholder"}
@@ -375,6 +393,6 @@ M._reset_cache = function()
     cache.hot = {}
     cache.hot_n = 0
     cache.s2t = nil
-    cache.s2t_tried = false
+    cache.t2s = nil
 end
 return M

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import mmap
+import re
 import struct
 from collections import defaultdict
 from pathlib import Path
@@ -86,6 +87,18 @@ def load_blocklist(path: Path | None = None) -> tuple[str, ...]:
 
 def is_blocked(text: str, blocked: tuple[str, ...]) -> bool:
     return any(piece in text for piece in blocked)
+
+
+# These fragments can be harmless inside a compound (性能, 操作), but read
+# differently when displayed alone. Family subjects also change neutral verbs.
+STANDALONE = frozenset("性操干草奶阴精滚猪狗鬼臭贼穷肥痴毒鸡")
+FAMILY = ("爸", "妈", "爹", "娘", "爷", "奶", "婆", "公", "父亲", "母亲", "全家", "孩子")
+FAMILY_LOSS = ("走了", "没了", "不在了", "不行了", "离开了", "出事", "完了", "倒了")
+
+
+def blocked_context(key: str, suffix: str) -> bool:
+    return suffix in STANDALONE or (key.endswith(FAMILY) and suffix.startswith(FAMILY_LOSS))
+
 
 GRAM_CAP = {2: 13.80, 3: 16.05, 4: 18.42, 5: 22.33}
 
@@ -243,7 +256,13 @@ def build_all(
     buckets: int = BUCKETS,
 ) -> dict[str, dict[str, int]]:
     """Build both first_row.bkt and next_word.bkt in one pass over cn_dicts."""
-    blocked = load_blocklist()
+    # Compile once for the full dictionary pass. Check the visible fragment
+    # separately from the compound, before ranking so safe alternatives move up.
+    match = re.compile("|".join(map(re.escape, load_blocklist()))).search
+
+    def excluded(key: str, suffix: str) -> bool:
+        return blocked_context(key, suffix) or bool(match(suffix) or match(key + suffix))
+
     char_w: dict[str, int] = {}
     for parts in _iter_dict_rows(cn_dicts / "8105.dict.yaml"):
         if len(parts) >= 3 and len(parts[0]) == 1 and parts[2].isdigit():
@@ -315,8 +334,6 @@ def build_all(
         # 1. Score longer-word completions for first_row.bkt
         by_prefix: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
         for word, (wt, py, from_base) in longer_cands.items():
-            if is_blocked(word, blocked):
-                continue
             length = len(word)
             pref_lens: list[int] = []
             if (
@@ -383,6 +400,8 @@ def build_all(
             syls = py.split(" ")
             for pl in pref_lens:
                 suf = word[pl:]
+                if excluded(word[:pl], suf):
+                    continue
                 if len(suf) == 1:
                     if suf in DROP_1CHAR_TAILS:
                         continue
@@ -423,7 +442,7 @@ def build_all(
         transitions: dict[str, dict[str, int]] = defaultdict(dict)
 
         def add_trans(key: str, nxt: str, score: int) -> None:
-            if score <= 0 or not nxt or key == nxt or is_blocked(key + nxt, blocked):
+            if score <= 0 or not nxt or key == nxt or excluded(key, nxt):
                 return
             if len(key) >= 2 and nxt == key[-1]:
                 return
