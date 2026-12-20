@@ -4,6 +4,17 @@ import SwiftUI
 import SwiftUtil
 import UIPanel
 
+// Keyboard-private so this also survives a restart without Full Access.
+public func savedTraditionalization() -> Int32 {
+  guard let value = UserDefaults.standard.object(forKey: "tinypy.traditionalization") as? Bool
+  else { return -1 }
+  return value ? 1 : 0
+}
+
+public func saveTraditionalization(_ enabled: Bool) {
+  UserDefaults.standard.set(enabled, forKey: "tinypy.traditionalization")
+}
+
 public func logLatinModeToggle(_ inputContext: String, _ before: Bool, _ after: Bool) {
   FCITX_INFO("Latin toggle token=\(inputContext) before=\(before) after=\(after)")
 }

@@ -48,6 +48,43 @@ InputContext *findInputContext(Instance *instance, std::string_view token) {
     return instance->inputContextManager().findByUUID(uuid);
 }
 
+constexpr char scriptActionName[] = "fcitx-rime-rime_ice-traditionalization";
+
+// Only the dispatcher accesses this choice. A missing preference leaves
+// Rime's own initial setting intact.
+int &scriptChoice() {
+    static int choice = KeyboardUI::savedTraditionalization();
+    return choice;
+}
+
+int scriptValue(Action *action, InputContext *ic) {
+    const auto text = action->shortText(ic);
+    if (text == "简 → 繁") {
+        return 0;
+    }
+    if (text == "繁 → 简") {
+        return 1;
+    }
+    return -1;
+}
+
+void toggleScript(InputContext *ic, Action *action) {
+    const int before = scriptValue(action, ic);
+    if (before < 0) {
+        return;
+    }
+    auto &choice = scriptChoice();
+    const int previous = choice;
+    choice = 1 - before;
+    action->activate(ic);
+    if (scriptValue(action, ic) == choice) {
+        KeyboardUI::saveTraditionalization(choice == 1);
+    } else {
+        choice = previous;
+    }
+    ic->updateUserInterface(UserInterfaceComponent::StatusArea);
+}
+
 bool rimeAsciiMode(Instance *instance, InputContext *ic) {
     auto *action = rimeAction(instance, ic, rimeLatinModeAction);
     return action &&
@@ -278,10 +315,17 @@ void UIPanel::updateStatusArea(InputContext &ic) {
     }
     auto actions = swift::Array<KeyboardUI::StatusAreaAction>::init();
     auto &statusArea = ic.statusArea();
+    auto *script = rimeAction(instance_, &ic, scriptActionName);
     for (auto *action : statusArea.allActions()) {
         if (!action->id()) {
             // Not registered with UI manager.
             continue;
+        }
+        if (action == script && scriptChoice() >= 0) {
+            const int current = scriptValue(action, &ic);
+            if (current >= 0 && current != scriptChoice()) {
+                action->activate(&ic);
+            }
         }
         actions.append(convertAction(action, &ic));
     }
@@ -541,6 +585,10 @@ void activateStatusAreaAction(const char *inputContext, int id) {
                 action == fcitx::rimeAction(instance.get(), ic,
                                             fcitx::rimeLatinModeAction)) {
                 fcitx::toggleRimeAsciiMode(ic, action);
+            } else if (action &&
+                       action == fcitx::rimeAction(instance.get(), ic,
+                                                   fcitx::scriptActionName)) {
+                fcitx::toggleScript(ic, action);
             } else if (action) {
                 action->activate(ic);
             }

@@ -166,6 +166,7 @@ struct KeyModifier: ViewModifier {
       return
     }
     isTouchAccepted = true
+    vm.keyTouchDown()
     let touchTime = Date()
     touchId = (touchId + 1) & 0xFFFF
     let currentTouchId = touchId

@@ -4,6 +4,7 @@ import FcitxIpc
 import FcitxProtocol
 import SwiftUI
 import SwiftUtil
+import UIKit
 import UIPanel
 import os
 
@@ -41,6 +42,7 @@ public func setClient(_ cli: FcitxProtocol) {
   client = cli
   let fullAccess = cli.hasKeyboardFullAccess()
   recordTinyPYFullAccess(fullAccess)
+  vm.configureHaptics(fullAccess: fullAccess)
   vm.showsKeyboardToolbar = fullAccess && isTinyPYToolbarEnabled()
   setOpenURLPermissionCheck { [weak cli] in
     guard let cli else { return false }
@@ -160,6 +162,25 @@ public class ViewModel: ObservableObject {
     if nextKeyboardKeyShown != shown {
       nextKeyboardKeyShown = shown
     }
+  }
+
+  private var impact: UIImpactFeedbackGenerator?
+  private var hapticsEnabled = false
+
+  fileprivate func configureHaptics(fullAccess: Bool) {
+    hapticsEnabled = fullAccess
+    if fullAccess && appGroupAvailable {
+      let setting = appGroup.appendingPathComponent("tinypy.hapticEnabled")
+      hapticsEnabled = (try? String(contentsOf: setting, encoding: .utf8)) != "0"
+    }
+    if hapticsEnabled && impact == nil {
+      impact = UIImpactFeedbackGenerator(style: .light)
+      impact?.prepare()
+    }
+  }
+
+  func keyTouchDown() {
+    if hapticsEnabled { impact?.impactOccurred() }
   }
 
   func observeVoiceSetting() {
@@ -381,11 +402,23 @@ public class ViewModel: ObservableObject {
     toggleRimeAsciiMode(inputContext)
   }
 
+  // fcitx-rime ToggleAction reports current → target, not a check mark.
+  var scriptAction: StatusAreaAction? {
+    actions.first { $0.desc == "简 → 繁" || $0.desc == "繁 → 简" }
+  }
+
   func showLanguageMenu(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) {
     let frame = CGRect(x: x, y: y + getBarHeight(totalHeight), width: width, height: height)
+    let scriptItems = scriptAction.map { action in
+      [
+        MenuItem(
+          text: action.desc == "简 → 繁" ? "切换到繁体" : "切换到简体",
+          action: { [inputContext] in activateStatusAreaAction(inputContext, action.id) })
+      ]
+    } ?? []
     showContextMenu(
       frame,
-      [
+      scriptItems + [
         MenuItem(
           text: "Unicode",
           action: {

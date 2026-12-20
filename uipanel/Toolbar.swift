@@ -169,6 +169,18 @@ struct ToolbarView: View {
             .frame(width: width / 7, height: getBarHeight(totalHeight))
         }
         .accessibilityIdentifier("ShowToolbar")
+      } else if let action = viewModel.scriptAction {
+        let simplified = action.desc == "简 → 繁"
+        Button {
+          activateStatusAreaAction(viewModel.inputContext, action.id)
+        } label: {
+          Text(simplified ? "简" : "繁")
+            .foregroundColor(getNormalForeground(colorScheme))
+            .frame(width: width / 7, height: getBarHeight(totalHeight))
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(simplified ? "切换到繁体" : "切换到简体"))
+        .accessibilityIdentifier("TinyPYScriptToggle")
       } else {
         Spacer().frame(width: width / 7)
       }
