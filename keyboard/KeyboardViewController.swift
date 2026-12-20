@@ -586,6 +586,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
           }
           guard !currentDocumentState.identifier.isEmpty else { return }
         }
+        if currentDocumentState != self.documentState { VoiceRuntime.shared.clearUndo() }
         if currentDocumentState.identifier != self.documentState?.identifier {
           self.cancelVerticalMovements()
           self.isSlidingBackspace = false
@@ -1183,6 +1184,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     // median of 0.42 s on the simulators of 2026-12-04).
     if acceptsFcitxCommands {
       startClipboardMonitoring()
+      VoiceRuntime.shared.appear()
     }
     var gapLine =
       "event=view_did_appear_gap_ms t_ns=\(now) delay_ms=\(delayMilliseconds)"
@@ -1268,6 +1270,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   override func selectionDidChange(_ textInput: UITextInput?) {
     super.selectionDidChange(textInput)
+    VoiceRuntime.shared.clearUndo()
     handleHostChangeSignal(.selectionDidChange)
     guard !isAwaitingAppearance, acceptsFcitxCommands else { return }
     updateInputDocument(currentDocumentIdentifier())
@@ -1280,6 +1283,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   override func textDidChange(_ textInput: UITextInput?) {
     super.textDidChange(textInput)
+    VoiceRuntime.shared.clearUndo()
     handleHostChangeSignal(.textDidChange)
     guard hasAppearedForCurrentAppearance else { return }
     guard !isAwaitingAppearance else { return }
@@ -1661,7 +1665,28 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     } else {
       guard currentVoiceDestination() != nil else { return false }
     }
+    let destination = currentVoiceDestination()
+    let previous = hostTextBefore() ?? ""
     commitString(text)
+    guard let destination, let before = hostTextBefore(),
+      before.hasSuffix(text), (previous + text).hasSuffix(before),
+      (previous + text).count == previous.count + text.count
+    else { return true }
+    let after = hostTextAfter()
+    VoiceRuntime.shared.offerUndo { [weak self] in
+      guard let self, self.canRunDirectProxyEdit, !self.hasMarkedText,
+        self.currentVoiceDestination() == destination,
+        self.hostTextSelected()?.isEmpty != false,
+        self.hostTextBefore() == before,
+        self.hostTextAfter() == after
+      else { return }
+      for _ in text {
+        self.textDocumentProxy.deleteBackward()
+      }
+      self.observeCurrentDocumentState()
+      self.recordOwnDocumentContext()
+      self.updateTextIsEmpty()
+    }
     return true
   }
 

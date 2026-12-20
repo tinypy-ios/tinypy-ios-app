@@ -18,6 +18,16 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   // Built on the first hold of the mic key, never while the key is off: a WKWebView made at
   // every keyboard appearance cost about 5 MiB before any typing (e2e 47731383621).
   @Published private(set) var webView: WKWebView?
+  @Published fileprivate var undoInsertion: (@MainActor () -> Void)?
+
+  public func offerUndo(_ action: @escaping @MainActor () -> Void) {
+    undoInsertion = action
+  }
+
+  public func clearUndo() {
+    if undoInsertion != nil { undoInsertion = nil }
+  }
+
   private var loaded = false
   private var pendingStart = false
   private var routeA = false
@@ -46,6 +56,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     currentDestination: @escaping @MainActor () -> VoiceDestination?,
     commit: @escaping @MainActor (String, VoiceDestination?, Bool) -> Bool
   ) {
+    if activeHostID != ownerID { clearUndo() }
     activeHostID = ownerID
     destinationProvider = currentDestination
     voiceCommitter = commit
@@ -92,6 +103,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   var statusShown: Bool { status != "idle" && status != "done" }
 
   public func dismissTransientStatus() {
+    clearUndo()
     if status == "error" || status == "pendingInsert" {
       reset()
     } else if status == "fallback", TinyPYVoice.state().status == "fallback" {
@@ -102,6 +114,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
 
   // A setting change can arrive while recognition or an app fallback is in flight.
   public func clearStatus() {
+    clearUndo()
     fallbackTimer?.invalidate()
     fallbackTimer = nil
     cancelDirectRequest()
@@ -112,7 +125,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   public func appear() {
     fallbackTimer?.invalidate()
     fallbackTimer = nil
-    if status == "error" || status == "pendingInsert" { reset() }
+    if status == "error" { reset() }
     guard vm.voiceKeyShown else {
       releaseWebView()
       clearStatus()
@@ -139,6 +152,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
 
   public func disappear(ownerID: String? = nil) {
     if let ownerID, let activeHostID, ownerID != activeHostID { return }
+    clearUndo()
     fallbackTimer?.invalidate()
     fallbackTimer = nil
     cancelDirectRequest()
@@ -182,15 +196,20 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
 
   func start() {
     guard vm.voiceKeyShown else { return }
-    guard AVAudioSession.sharedInstance().recordPermission == .granted else {
-      showError("先在 TinyPY App 里允许麦克风")
+    guard let destination = destinationProvider?(), !destination.documentIdentifier.isEmpty else {
+      showError("输入框还没准备好，请稍后再试")
       return
     }
+    clearUndo()
     cancelDirectRequest()
     clearFallbackRequest()
     pendingInsertText = nil
-    guard let destination = destinationProvider?(), !destination.documentIdentifier.isEmpty else {
-      showError("输入框还没准备好，请稍后再试")
+    guard TinyPYVoice.useRelay else {
+      useFallback()
+      return
+    }
+    guard AVAudioSession.sharedInstance().recordPermission == .granted else {
+      showError("先在 TinyPY App 里允许麦克风")
       return
     }
     let stamp = VoiceRequestStamp(
@@ -536,15 +555,23 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     TinyPYVoice.clearResult()
     TinyPYVoice.setPendingRequest(stamp)
     TinyPYVoice.writeState("fallback", message: message, requestID: stamp.requestID)
-    openURL("fcitx://voice/record?request=\(stamp.requestID)")
+    if TinyPYVoice.useRelay {
+      openURL("fcitx://voice/record?request=\(stamp.requestID)")
+    } else {
+      openURL("tinypy://voice")
+    }
   }
 
   private func refreshFallbackState() {
     guard vm.voiceKeyShown, !routeA else { return }
-    guard let pending = pendingFallbackRequest else {
-      if TinyPYVoice.peekResult() != nil {
-        TinyPYVoice.clearResult()
-      }
+    guard let pending = pendingFallbackRequest else { return }
+    guard let stored = TinyPYVoice.pendingRequest() else {
+      pendingFallbackRequest = nil
+      reset()
+      return
+    }
+    guard stored.requestID == pending.requestID else {
+      pendingFallbackRequest = stored
       return
     }
     if let peeked = TinyPYVoice.peekResult() {
@@ -563,7 +590,13 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     if let stateRequestID = state.requestID, stateRequestID != pending.requestID {
       return
     }
-    if state.status == "error" {
+    if state.status == "done" {
+      // The result may have arrived between reading the file and reading the state.
+      if TinyPYVoice.peekResult() == nil {
+        clearFallbackRequest()
+        reset()
+      }
+    } else if state.status == "error" {
       clearFallbackRequest()
       showError(state.message ?? VoiceRelayErrorCategory.other.message)
     } else if state.status == "idle" {
@@ -873,7 +906,7 @@ struct VoiceKeyView: View {
         action: GestureAction(
           onPress: { voice.start() },
           onSwipe: { direction in if direction == .up { voice.cancel() } },
-          onRelease: { voice.finish() }
+          onRelease: { if TinyPYVoice.useRelay { voice.finish() } }
         ),
         pressedForeground: colors.pressedForeground)
   }
@@ -898,6 +931,18 @@ struct VoiceBarSlot<Bar: View>: View {
       VoiceStatusView()
         .frame(maxWidth: .infinity)
         .frame(height: getBarHeight(totalHeight))
+    } else if hasBar, let undo = voice.undoInsertion {
+      HStack {
+        Button("撤销语音", role: .destructive) {
+          voice.clearUndo()
+          undo()
+        }
+        .accessibilityIdentifier("TinyPYVoiceUndo")
+        Spacer()
+        Button("保留") { voice.clearUndo() }
+      }
+      .padding(.horizontal, 16)
+      .frame(height: getBarHeight(totalHeight))
     } else {
       bar
     }

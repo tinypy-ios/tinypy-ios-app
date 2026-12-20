@@ -53,7 +53,10 @@ public struct VoiceFallbackResult: Equatable, Sendable, Codable {
   public let requestID: String
   public let text: String
 
+  public let createdAt: TimeInterval
+
   public init(requestID: String, text: String) {
+    createdAt = Date().timeIntervalSince1970
     self.requestID = requestID
     self.text = text
   }
@@ -139,9 +142,14 @@ public enum TinyPYVoice {
     try? Data(text.utf8).write(to: file(name), options: .atomic)
   }
 
-  /// Off until the person turns it on: recording has not been proved on a real iPhone yet.
   public static var enabled: Bool {
-    read("voice_enabled.txt")?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+    guard let value = read("voice_enabled.txt") else { return appGroupAvailable }
+    return value.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+  }
+
+  public static var useRelay: Bool {
+    get { VoiceRelayConfig.isConfigured && read("voice_route.txt") == "relay" }
+    set { write(newValue ? "relay" : "apple", "voice_route.txt") }
   }
 
   public static func setEnabled(_ enabled: Bool) {
@@ -221,7 +229,9 @@ public enum TinyPYVoice {
   }
 
   public static func setResult(_ text: String, requestID: String) {
-    let payload = VoiceFallbackResult(requestID: requestID, text: text)
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    let payload = VoiceFallbackResult(requestID: requestID, text: trimmed)
     guard let data = try? JSONEncoder().encode(payload),
       let encoded = String(data: data, encoding: .utf8)
     else { return }
@@ -234,13 +244,23 @@ public enum TinyPYVoice {
       let result = try? JSONDecoder().decode(VoiceFallbackResult.self, from: Data(text.utf8)),
       !result.text.isEmpty, !result.requestID.isEmpty
     else { return nil }
+    let age = Date().timeIntervalSince1970 - result.createdAt
+    guard (0...180).contains(age) else {
+      clearResult()
+      return nil
+    }
     return result
   }
 
   public static func takeResult() -> VoiceFallbackResult? {
-    let result = peekResult()
-    clearResult()
-    return result
+    guard let result = peekResult() else { return nil }
+    // Only the reader that successfully unlinks the hand-off may insert it.
+    do {
+      try FileManager.default.removeItem(at: file("voice_result.json"))
+      return result
+    } catch {
+      return nil
+    }
   }
 
   public static func clearResult() {

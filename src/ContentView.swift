@@ -110,6 +110,14 @@ struct ContentView: View {
     ) { _ in
       voiceRecorder.checkEnabled()
     }
+    .onReceive(NotificationCenter.default.publisher(for: TinyPYVoice.stateChanged)) { _ in
+      let state = TinyPYVoice.state()
+      guard state.status == "done" || state.status == "error" else { return }
+      icon = state.status == "done" ? "success" : "error"
+      message = state.message ?? "返回原来的输入框，TinyPY 会自动插入文字"
+      duration = 4
+      showToast = true
+    }
     .toast(isPresenting: $showToast, duration: duration) {
       AlertToast(
         displayMode: .alert,
