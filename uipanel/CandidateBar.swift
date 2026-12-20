@@ -103,9 +103,8 @@ private struct CandidateGridViewport: PreferenceKey {
 
 private struct GridScrollMetrics: Equatable, Sendable {
   let offset: Int
-  let contentHeight: Int
 
-  static let zero = Self(offset: 0, contentHeight: 0)
+  static let zero = Self(offset: 0)
 }
 
 private func roundedScrollPoints(_ value: CGFloat) -> Int {
@@ -125,6 +124,40 @@ private func firstStripWidths(_ candidates: [CandidateEntry], width: CGFloat) ->
   }
   return widths
 }
+
+// ExpandedGridSlots start
+private struct ExpandedCell {
+  let index: Int
+  let span: Int
+}
+
+// One slot per column. Only the leading slot owns a view and its original candidate index.
+private func expandedGridSlots(
+  _ entries: ArraySlice<CandidateEntry>, width: CGFloat, columns: Int,
+  measure: (CandidateEntry) -> CGFloat
+) -> [ExpandedCell?] {
+  guard columns > 0, width > 0 else { return [] }
+  let unit = width / CGFloat(columns)
+  var slots: [ExpandedCell?] = []
+  for index in entries.indices {
+    let required = measure(entries[index])
+    var span = 1
+    while span < columns && required > expandedCandidateGlossBudget(unit * CGFloat(span)) {
+      span += 1
+    }
+    let remaining = columns - slots.count % columns
+    if span > remaining {
+      slots.append(contentsOf: repeatElement(nil, count: remaining))
+    }
+    slots.append(ExpandedCell(index: index, span: span))
+    slots.append(contentsOf: repeatElement(nil, count: span - 1))
+  }
+  while !slots.count.isMultiple(of: columns) {
+    slots.append(nil)
+  }
+  return slots
+}
+// ExpandedGridSlots end
 
 private func candidatePageRows(
   offset: CGFloat, contentHeight: CGFloat, viewportHeight: CGFloat,
@@ -273,19 +306,22 @@ struct CandidateBarView: View {
 
   @ViewBuilder
   private func expandedGrid(
-    width: CGFloat, height: CGFloat, first: Int, columns: Int, rows: Int, proxy: ScrollViewProxy
+    width: CGFloat, height: CGFloat, first: Int, columns: Int,
+    slots: [ExpandedCell?], proxy: ScrollViewProxy
   ) -> some View {
+    let rows = slots.count / columns
     let cellWidth = width / CGFloat(columns)
     let gridRows = LazyVStack(alignment: .leading, spacing: 0) {
       ForEach(0..<rows, id: \.self) { row in
         HStack(spacing: 0) {
           ForEach(0..<columns, id: \.self) { column in
             let index = first + row * columns + column
-            if index < candidates.count {
+            if let cell = slots[index - first] {
+              let index = cell.index
               CandidateView(
                 candidate: candidates[index], inputContext: inputContext, revision: revision,
                 index: index, highlighted: highlighted, height: expandedRowHeight, expanded: true,
-                cellWidth: cellWidth
+                cellWidth: cellWidth * CGFloat(cell.span)
               )
               .id(revision)
             }
@@ -313,9 +349,7 @@ struct CandidateBarView: View {
         }
         .onScrollGeometryChange(for: GridScrollMetrics.self) { geometry in
           GridScrollMetrics(
-            offset: roundedScrollPoints(geometry.contentOffset.y + geometry.contentInsets.top),
-            contentHeight: roundedScrollPoints(geometry.contentSize.height)
-          )
+            offset: roundedScrollPoints(geometry.contentOffset.y + geometry.contentInsets.top))
         } action: { _, newValue in
           updateGridMetrics(newValue)
         }
@@ -332,14 +366,8 @@ struct CandidateBarView: View {
         }
         .coordinateSpace(name: CandidateCoordinateSpace.grid)
         .onPreferenceChange(CandidateGridViewport.self) { rect in
-          let next =
-            rect.map {
-              GridScrollMetrics(
-                offset: roundedScrollPoints(-$0.minY),
-                contentHeight: roundedScrollPoints($0.height)
-              )
-            } ?? .zero
-          updateGridMetrics(next)
+          let offset = roundedScrollPoints(-(rect?.minY ?? 0))
+          updateGridMetrics(GridScrollMetrics(offset: offset))
         }
         if #available(iOS 17.0, *) {
           scroll.scrollTargetBehavior(CandidateRowScrollBehavior())
@@ -446,10 +474,14 @@ struct CandidateBarView: View {
     let tabWidth = tabActions.isEmpty ? 0 : (width - actionWidth) / 6
     let gridWidth = width - actionWidth - tabWidth
     let columns = candidateGridColumns(gridWidth)
-    let rows = (candidates.count - widths.count + columns - 1) / columns
-    let gridContentHeight =
-      gridMetrics.contentHeight > 0
-      ? CGFloat(gridMetrics.contentHeight) : CGFloat(rows) * expandedRowHeight
+    let slots =
+      expanded
+      ? expandedGridSlots(
+        candidates.dropFirst(widths.count), width: gridWidth, columns: columns,
+        measure: expandedCandidateWidth)
+      : []
+    let rows = slots.count / columns
+    let gridContentHeight = CGFloat(rows) * expandedRowHeight
     let pageRows = candidatePageRows(
       offset: CGFloat(gridMetrics.offset), contentHeight: gridContentHeight,
       viewportHeight: gridHeight, rowPitch: expandedRowHeight, rowCount: rows)
@@ -509,7 +541,7 @@ struct CandidateBarView: View {
             }
             expandedGrid(
               width: gridWidth, height: gridHeight, first: widths.count, columns: columns,
-              rows: rows, proxy: proxy)
+              slots: slots, proxy: proxy)
             pageControls(
               keyWidth: actionWidth, keyHeight: keyboardHeight / 4, pageRows: pageRows,
               proxy: proxy)

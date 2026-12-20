@@ -82,11 +82,24 @@ func compactCandidateWidths(_ candidate: CandidateEntry) -> (ideal: CGFloat, min
   let main = ceil(getTextWidth(candidate.text, comment.isEmpty ? candidateFontSize : 18))
   let gloss = measuredGloss(comment, size: candidateGlossFontSize)
   let padding = 2 * candidateHorizontalPadding
-  return (max(main, gloss) + padding, max(main, ceil(gloss * candidateGlossMinimumScale)) + padding)
+  let minimum = max(main, ceil(gloss * candidateGlossMinimumScale)) + padding
+  return (max(main, gloss) + padding, minimum)
+}
+
+private let expandedTextSize: CGFloat = 20
+
+func expandedCandidateWidth(_ candidate: CandidateEntry) -> CGFloat {
+  let text = getTextWidth(candidate.text, expandedTextSize)
+  let gloss =
+    candidate.comment.isEmpty ? 0 : getTextWidth(candidate.comment, candidateCommentFontSize)
+  return ceil(max(text, gloss))
 }
 
 private func expandedGloss(_ raw: String, width: CGFloat) -> String {
-  truncateExpandedGloss(raw, width: width) {
+  if raw.contains(" / "), measuredGloss(raw, size: candidateCommentFontSize) <= width {
+    return raw
+  }
+  return truncateExpandedGloss(raw, width: width) {
     measuredGloss($0, size: candidateCommentFontSize)
   }
 }
@@ -136,17 +149,35 @@ struct CandidateView: View {
   private var label: some View {
     let comment = displayComment
     if expanded {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(candidate.text).font(.system(size: 20))
-        if !comment.isEmpty {
-          Text(attributedGloss(comment)).font(.system(size: candidateCommentFontSize))
+      let budget = expandedCandidateGlossBudget(cellWidth)
+      let overflow = getTextWidth(candidate.text, expandedTextSize) > budget
+      // If the one-line preview would drop a sense, let a swipe reveal the complete entry.
+      let scrolls = overflow || comment != candidate.comment
+      let lines = VStack(alignment: .leading, spacing: 2) {
+        Text(verbatim: candidate.text).font(.system(size: expandedTextSize))
+        if !candidate.comment.isEmpty {
+          Text(attributedGloss(candidate.comment))
+            .font(.system(size: candidateCommentFontSize))
             .foregroundStyle(candidateGlossColor(colorScheme))
-            .truncationMode(.tail)
-            .layoutPriority(1)
         }
       }
       .lineLimit(1)
-      .truncationMode(.tail)
+      .fixedSize(horizontal: true, vertical: false)
+      Group {
+        if scrolls {
+          HStack(spacing: 4) {
+            ScrollView(.horizontal, showsIndicators: false) {
+              lines.frame(height: height - 4)
+            }
+            Image(systemName: "arrow.left.and.right")
+              .font(.system(size: 10))
+              .foregroundStyle(.secondary)
+          }
+          .frame(height: height - 4)
+        } else {
+          lines
+        }
+      }
       .padding(.bottom, 4)
       .padding(.leading, expandedCandidateLeadingPadding)
       .padding(.trailing, expandedCandidateTrailingPadding)
