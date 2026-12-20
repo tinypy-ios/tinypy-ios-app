@@ -2,6 +2,9 @@ import Darwin
 import Foundation
 import Security
 
+typealias ChallengeCompletion =
+  @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+
 private final class SyncPolicy: NSObject, URLSessionTaskDelegate {
   let name: String?
 
@@ -20,8 +23,7 @@ private final class SyncPolicy: NSObject, URLSessionTaskDelegate {
   // Named servers are dialed by private IP. Validate TLS against the original name.
   func urlSession(
     _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) ->
-      Void
+    completionHandler: @escaping ChallengeCompletion
   ) {
     guard let name,
       challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,

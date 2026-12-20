@@ -409,13 +409,14 @@ public class ViewModel: ObservableObject {
 
   func showLanguageMenu(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) {
     let frame = CGRect(x: x, y: y + getBarHeight(totalHeight), width: width, height: height)
-    let scriptItems = scriptAction.map { action in
-      [
-        MenuItem(
-          text: action.desc == "简 → 繁" ? "切换到繁体" : "切换到简体",
-          action: { [inputContext] in activateStatusAreaAction(inputContext, action.id) })
-      ]
-    } ?? []
+    let scriptItems =
+      scriptAction.map { action in
+        [
+          MenuItem(
+            text: action.desc == "简 → 繁" ? "切换到繁体" : "切换到简体",
+            action: { [inputContext] in activateStatusAreaAction(inputContext, action.id) })
+        ]
+      } ?? []
     showContextMenu(
       frame,
       scriptItems + [
