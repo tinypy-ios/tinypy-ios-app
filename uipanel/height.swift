@@ -18,7 +18,11 @@ enum KeyboardState {
 }
 
 @MainActor
-private var isFloating = false
+private var isFloating: Bool {
+  let shortSide = min(screenBounds.width, screenBounds.height)
+  return UIDevice.current.userInterfaceIdiom == .pad && keyboardWidth > 0
+    && keyboardWidth < shortSide - 1
+}
 
 /// Bounds of the screen the keyboard is shown on, from the keyboard's own window. `UIScreen.main`
 /// is the device's built-in screen; on the foldable iPhone Duo it need not be the screen in use,
@@ -44,9 +48,6 @@ private var keyboardWidth: CGFloat = 0
 @MainActor
 func setFloating(_ width: CGFloat) {
   keyboardWidth = width
-  isFloating =
-    (screenBounds.width >= 1000 || screenBounds.height > 1000)
-    && width < screenBounds.width && width < screenBounds.height
 }
 
 @MainActor
@@ -62,6 +63,11 @@ func getKeyboardState() -> KeyboardState {
   // so a phone is on its side when the keyboard is wider than the screen's short side.
   if UIDevice.current.userInterfaceIdiom == .phone && keyboardWidth > 0 {
     return keyboardWidth > min(screen.width, screen.height) + 1 ? .landscape : .portrait
+  }
+  // A resized iPad window can be portrait-width on a landscape display. Use the
+  // tall landscape rows only at the full long edge, allowing for pixel rounding.
+  if UIDevice.current.userInterfaceIdiom == .pad && keyboardWidth > 0 {
+    return keyboardWidth >= max(screen.width, screen.height) - 1 ? .landscape : .portrait
   }
   if screen.width < screen.height {
     return .portrait
@@ -136,9 +142,13 @@ private var modernPhoneRowHeight: CGFloat { usesWidePhoneLayout ? 56 : 54 }
 
 @MainActor
 func getDefaultTotalHeight() -> CGFloat {
+  let screen = screenBounds
+  let isPad = UIDevice.current.userInterfaceIdiom == .pad
+  let longSide = max(screen.width, screen.height)
+  let shortSide = min(screen.width, screen.height)
   switch getKeyboardState() {
   case .portrait:
-    let height = screenBounds.height
+    let height = isPad ? longSide : screen.height
     if usesModernPhoneLayout {
       let bottomTrim: CGFloat = usesWidePhoneLayout ? 4 : 5
       return modernPhoneBarHeight + 4 * modernPhoneRowHeight - bottomTrim
@@ -150,7 +160,7 @@ func getDefaultTotalHeight() -> CGFloat {
       return 260
     } else if height < 1200 {
       // Older 11-inch Pros are shorter than 1200 pt but keep the Pro keyboard size.
-      return screenBounds.width >= 834 ? 260 : 255
+      return (isPad ? shortSide : screen.width) >= 834 ? 260 : 255
     } else if height < 1300 {
       return 260
     }
@@ -159,14 +169,15 @@ func getDefaultTotalHeight() -> CGFloat {
     if usesModernPhoneKeycapStyle {
       return phoneLandscapeBarHeight + 4 * phoneLandscapeRowHeight - phoneLandscapeBottomTrim
     }
-    let height = screenBounds.width
+    let height = isPad ? longSide : screen.width
+    let width = isPad ? shortSide : screen.height
     if height < 1000 {
       return 198
     } else if height < 1150 {
       // The 10.5-inch Air uses the compact landscape keyboard.
-      return screenBounds.height >= 834 ? 342 : 348
+      return width >= 834 ? 342 : 348
     } else if height < 1200 {
-      return screenBounds.height >= 834 ? 348 : 342
+      return width >= 834 ? 348 : 342
     } else if height < 1300 {
       return 348
     }

@@ -353,6 +353,9 @@ struct UserGlossView: View {
       }
     }
     .listStyle(.insetGrouped)
+    .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 720 : .infinity)
+    .frame(maxWidth: .infinity)
+    .background(Color(uiColor: .systemGroupedBackground))
     .navigationTitle("自定义释义")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear { model.refresh() }

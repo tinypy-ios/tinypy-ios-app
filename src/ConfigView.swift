@@ -41,6 +41,9 @@ struct ConfigView: View {
         }
       }
     }
+    .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 720 : .infinity)
+    .frame(maxWidth: .infinity)
+    .background(Color(uiColor: .systemGroupedBackground))
     .navigationTitle(title)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {

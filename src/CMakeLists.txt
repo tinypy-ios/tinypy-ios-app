@@ -39,6 +39,7 @@ add_executable(${BUNDLE_NAME} MACOSX_BUNDLE
     VoiceText/VoiceTextStore.swift
     ${CONFIG_UI_FILES}
 )
+set_target_properties(${BUNDLE_NAME} PROPERTIES XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")
 
 if (TINYPY_ONLY_RIME)
     target_compile_options(${BUNDLE_NAME} PRIVATE

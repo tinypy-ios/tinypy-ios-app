@@ -42,6 +42,7 @@ function(add_keyboard_extension keyboard language targets)
         "${PROJECT_BINARY_DIR}/${keyboard}.plist" @ONLY
     )
     set_target_properties(${extension} PROPERTIES
+        XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
         MACOSX_BUNDLE_INFO_PLIST "${PROJECT_BINARY_DIR}/${keyboard}.plist"
         OUTPUT_NAME "${keyboard}"
     )

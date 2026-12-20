@@ -35,6 +35,9 @@ struct AboutView: View {
         Text("遇到 iOS 版问题，请把构建编号和具体现象发给发包人。")
       }
     }
+    .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 720 : .infinity)
+    .frame(maxWidth: .infinity)
+    .background(Color(uiColor: .systemGroupedBackground))
     .navigationTitle("关于 TinyPY")
   }
 }

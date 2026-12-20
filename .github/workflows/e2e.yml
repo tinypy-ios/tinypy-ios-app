@@ -9,7 +9,7 @@ on:
         default: ''
       screens_roles:
         description: >-
-          Run only these screen roles, e.g. ["duo","duo-inner"]; empty = all jobs and displays
+          Run selected screens, e.g. ["ipad"] or ["duo","duo-inner"]; empty runs default jobs
         required: false
         default: ''
       typing_attempts:
@@ -512,7 +512,20 @@ jobs:
           ROLE: ${{ matrix.role }}
           TINYPY_E2E_RUNS: '1'
           TINYPY_E2E_TEST: test_screens.py
-        run: python appium/tinypy/screen_device.py "$ROLE" build/e2e/download
+        run: |
+          if [ "$ROLE" = ipad ]; then
+            PYTHONPATH=appium/tinypy python - <<'PY'
+          import screen_device
+
+          screen_device.DEVICES["ipad"] = (
+              "iPad (A16)", "iPad Air 11-inch (M4)", "iPad Air 11-inch (M3)",
+              "iPad Pro 11-inch (M5)", "iPad Pro 11-inch (M4)",
+          )
+          raise SystemExit(screen_device.run("ipad", "build/e2e/download"))
+          PY
+          else
+            python appium/tinypy/screen_device.py "$ROLE" build/e2e/download
+          fi
 
       - name: Compose comparison sheets
         if: always()
