@@ -31,6 +31,12 @@ add_executable(${BUNDLE_NAME} MACOSX_BUNDLE
     BackupArchive.swift
     DatabaseBackup.swift
     Voice/VoiceRecorder.swift
+    VoiceTextSettingsView.swift
+    VoiceText/PrivatePolish.swift
+    VoiceText/TinyPyVoiceHotwords.swift
+    VoiceText/TinyPyVoicePolish.swift
+    VoiceText/VoiceTextPipeline.swift
+    VoiceText/VoiceTextStore.swift
     ${CONFIG_UI_FILES}
 )
 
@@ -178,6 +184,7 @@ target_link_libraries(${BUNDLE_NAME}
     "$<COMPILE_ONLY:FcitxIpc;GRDB>"
     ZIPFoundation
     "-framework AVFoundation"
+    "-framework Security"
 )
 
 list(JOIN KEYBOARDS "\n" KEYBOARD_EXTENSION_LIST)
@@ -212,6 +219,8 @@ foreach(Keyboard Chinese Hallelujah Mozc Rime)
     add_custom_target(${Keyboard}EmbeddedExtension DEPENDS "${embedded_binary}")
     add_dependencies(${BUNDLE_NAME} ${Keyboard}EmbeddedExtension)
 endforeach()
+
+copy_to(app copy "${CMAKE_CURRENT_SOURCE_DIR}/VoiceText/char_pinyin.tsv" "char_pinyin.tsv")
 
 # Settings bundle
 copy_to(app copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Settings.bundle" "Settings.bundle")
