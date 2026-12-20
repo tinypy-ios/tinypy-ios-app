@@ -208,6 +208,13 @@ def test_preflight_passes_a_run_without_migration_jobs(monkeypatch, tmp_path, ca
     assert "1 typing passes and 4 lifecycle, stress, screen" in capsys.readouterr().out
 
 
+def test_preflight_ignores_a_skipped_migration_job(monkeypatch, tmp_path, capsys):
+    jobs = e2e_jobs(migration=False)
+    jobs["migration"] = {"name": "migration", "conclusion": "skipped", "run_attempt": 1}
+    preflight(monkeypatch, tmp_path / "out", jobs)
+    assert "1 typing passes and 4 lifecycle, stress, screen" in capsys.readouterr().out
+
+
 def test_preflight_rejects_a_run_without_a_typing_pass(monkeypatch, tmp_path):
     jobs = e2e_jobs()
     del jobs["simulator (1)"]

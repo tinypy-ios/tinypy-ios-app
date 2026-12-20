@@ -358,7 +358,11 @@ def check_release_inputs(
         jobs = latest_jobs(repo, run_id)
         required = []
         expected = dict(REQUIRED_E2E)
-        if any(job_name.startswith("migration") for job_name in jobs):
+        # A migration job the run skipped (not asked for) does not count as run.
+        if any(
+            name.startswith("migration") and job.get("conclusion") != "skipped"
+            for name, job in jobs.items()
+        ):
             expected |= MIGRATION_E2E
         for job_name, (name, test_name) in expected.items():
             try:
