@@ -26,7 +26,8 @@ FOOTPRINT = re.compile(
 UNIT_POWER = {"B": 0, "K": 1, "M": 2, "G": 3, "T": 4}
 
 
-def simctl(*arguments: str, timeout: int = 60) -> str:
+def simctl(*arguments: str, timeout: int = 180) -> str:
+    # 180 s: on a loaded free runner (December 2026) list and delete took over 60 s.
     result = subprocess.run(
         ["xcrun", "simctl", *arguments],
         capture_output=True,
@@ -351,9 +352,9 @@ def boot_simulator(app: Path, artifacts: Path) -> Generator[Simulator, None, Non
                 try:
                     simctl(action, udid)
                 except (RuntimeError, subprocess.TimeoutExpired) as error:
+                    # A simulator left behind on a throwaway runner costs nothing;
+                    # failing a scenario that already finished over it hid real results.
                     log.write(f"{error}\n")
-                    if action == "delete":
-                        raise
 
 
 @contextmanager

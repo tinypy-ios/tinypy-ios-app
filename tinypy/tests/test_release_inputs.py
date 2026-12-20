@@ -108,7 +108,7 @@ def test_lifecycle_and_migration_artifacts_match_e2e_workflow():
     assert matrix and matrix[1] == f"        part: [{', '.join(PARTS_ABC)}]"
     assert "          TINYPY_MIGRATION_PART: ${{ matrix.part }}\n" in migration
     assert workflow.count("TINYPY_MIGRATION_PART") == 1
-    assert "\n    timeout-minutes: 150\n" in migration
+    assert "\n    timeout-minutes: 240\n" in migration
     # Nothing else in the workflow waits for the migration job or reads its evidence.
     assert not re.search(r"needs:.*migration|(pattern|name): tinypy-migration(?!-\$)", workflow)
 

@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 from simulator import simctl
@@ -124,7 +125,8 @@ def run(role: str, download: str) -> int:
             ).returncode
         finally:
             if seed:
-                simctl("delete", seed)
+                with suppress(RuntimeError, subprocess.TimeoutExpired):
+                    simctl("delete", seed)
     selection.write_text("\n".join(attempts) + "\n", encoding="utf-8")
     raise RuntimeError(f"No simulator for {role}: {'; '.join(attempts)}")
 
