@@ -163,7 +163,7 @@ def record_ranking(
     candidates: Callable[[], list[object]],
     committed: str,
 ) -> None:
-    """Write ranking.json; failures are recorded and never raised to the job."""
+    """Record ranking errors, but never continue typing into an uncleared field."""
     del driver
     record: dict[str, object] = {
         "inputs": list(RANKING_INPUTS),
@@ -178,6 +178,7 @@ def record_ranking(
     assert isinstance(grammar_probes, list)
     assert isinstance(results, list)
     assert isinstance(errors, list)
+    cleanup_failed = False
     try:
         for pinyin in RANKING_INPUTS:
             try:
@@ -208,13 +209,15 @@ def record_ranking(
             finally:
                 try:
                     clear_composition(committed, pinyin)
-                except Exception as error:  # noqa: BLE001
+                except Exception as error:
+                    cleanup_failed = True
                     errors.append(
                         {
                             "pinyin": pinyin,
                             "clear_error": f"{type(error).__name__}: {error}",
                         }
                     )
+                    raise
         grammar = {"loaded": False, "name": None, "line": None, "evidence": []}
         try:
             grammar = _grammar_from_keyboard_log(simulator.app_group() / "log.txt")
@@ -229,7 +232,9 @@ def record_ranking(
             evidence = [*evidence, *legacy_evidence]
         grammar["evidence"] = [*grammar["evidence"], *evidence]
         record["grammar"] = grammar
-    except Exception as error:  # noqa: BLE001
+    except Exception as error:
+        if cleanup_failed:
+            raise
         errors.append({"fatal": f"{type(error).__name__}: {error}"})
     finally:
         artifacts.mkdir(parents=True, exist_ok=True)

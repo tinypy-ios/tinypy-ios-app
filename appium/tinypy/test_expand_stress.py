@@ -61,12 +61,22 @@ def read_toggle_events(simulator: Simulator) -> list[dict]:
     return parse_expand_toggles(raw)
 
 
+@pytest.fixture
+def general_settings(
+    session: tuple[Simulator, WebDriver],
+) -> tuple[Simulator, WebDriver]:
+    # A WDA stall opening Apple's General page is a simulator setup error.
+    # Keep registration and every keyboard interaction in the non-retried body.
+    typing.open_general_settings(session[1])
+    return session
+
+
 def test_expand_collapse_stress(
-    session: tuple[Simulator, WebDriver], artifacts: Path
+    general_settings: tuple[Simulator, WebDriver], artifacts: Path
 ) -> None:
     """Aim for 40x light + 40x dark within 12 minutes, requiring at least 20x each."""
-    simulator, driver = session
-    typing.enable_keyboard(driver)
+    simulator, driver = general_settings
+    typing.enable_keyboard_from_general(driver)
     expand_point: list[tuple[int, int]] = []
 
     def close_editor() -> None:

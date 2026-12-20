@@ -358,15 +358,18 @@ struct BackspaceView: View {
 
   @State private var deleteTimer: Timer? = nil
   @State private var deleteSession: UUID? = nil
+  @State private var didRepeatDelete = false
 
   func startDelete() {
     stopDelete()
     let session = UUID()
     deleteSession = session
+    didRepeatDelete = false
     deleteTimer = Timer.scheduledTimer(withTimeInterval: keyRepeatInterval, repeats: true) { _ in
       Task { @MainActor in
         // Ignore repeats queued before sliding, release, or a new press stopped this session.
         guard deleteSession == session else { return }
+        didRepeatDelete = true
         client.keyPressed("", "Backspace")
         vm.resetLayerIfNotLocked()
       }
@@ -395,6 +398,13 @@ struct BackspaceView: View {
           onTap: { activate() },
           onLongPress: { _ in
             startDelete()
+          },
+          onHoldEnd: {
+            // The 300 ms hold timer can beat a delayed release, but the first repeat
+            // might never run. Keep that press without adding a delete after a repeat.
+            if deleteSession != nil && !didRepeatDelete {
+              activate()
+            }
           },
           onSlideStart: {
             stopDelete()

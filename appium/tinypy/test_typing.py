@@ -109,6 +109,7 @@ def wait(driver: WebDriver, seconds: float = 15) -> WebDriverWait:
 # ("Fetching of XC_kAXXCAttributeIsVisible ... failed") and reports rows in plain view
 # as hidden, so there an element counts as shown when its frame lies on the screen.
 FRAME_VISIBILITY = os.environ.get("TINYPY_E2E_DEVICE", "").startswith("iPhone Duo")
+DUO_COVER = FRAME_VISIBILITY and os.environ.get("TINYPY_E2E_SCREEN_ROLE") != "duo-inner"
 
 
 def shown_by_frame(driver: WebDriver, item: WebElement) -> bool:
@@ -249,20 +250,23 @@ def keyboard_setting(driver: WebDriver) -> WebElement:
             f'type == "XCUIElementTypeCell" AND label BEGINSWITH "{KEYBOARD_NAME}"'
         )
     screen = driver.get_window_size()
+    # On the Duo cover a swipe selected Chochenyo. Drag in the table's left
+    # inset (table x=8, cells x=24), so a drag read as a tap selects nothing.
+    drag_x = 16 if DUO_COVER else screen["width"] / 2
     for attempt in range(12):
         matches = visible(driver, AppiumBy.IOS_PREDICATE, predicate)
         if matches:
             return matches[0]
-        if attempt % 2:
+        if DUO_COVER or attempt % 2:
             # On the Duo's inner screen `mobile: swipe` left the sheet where it was
             # (e2e 48850148435); a drag scrolls it.
             driver.execute_script(
                 "mobile: dragFromToForDuration",
                 {
                     "duration": 0.5,
-                    "fromX": screen["width"] / 2,
+                    "fromX": drag_x,
                     "fromY": screen["height"] * 0.75,
-                    "toX": screen["width"] / 2,
+                    "toX": drag_x,
                     "toY": screen["height"] * 0.30,
                 },
             )
@@ -319,7 +323,7 @@ def add_tinypy(driver: WebDriver) -> None:
     fields = visible(
         driver, AppiumBy.IOS_PREDICATE, 'type == "XCUIElementTypeSearchField"'
     )
-    if FRAME_VISIBILITY and os.environ.get("TINYPY_E2E_SCREEN_ROLE") != "duo-inner":
+    if DUO_COVER:
         # The Duo cover screen's search (behind a Search button) finds languages
         # only, not third-party keyboards, so the list is scrolled instead.
         fields = []
@@ -347,13 +351,14 @@ def add_tinypy(driver: WebDriver) -> None:
         rect = row.rect
         middle = rect["y"] + rect["height"] / 2
         if middle > screen["height"] - 220:
+            drag_x = 16 if DUO_COVER else screen["width"] / 2
             driver.execute_script(
                 "mobile: dragFromToForDuration",
                 {
                     "duration": 0.6,
-                    "fromX": screen["width"] / 2,
+                    "fromX": drag_x,
                     "fromY": screen["height"] * 0.60,
-                    "toX": screen["width"] / 2,
+                    "toX": drag_x,
                     "toY": screen["height"] * 0.35,
                 },
             )
@@ -451,8 +456,16 @@ def long_press(
 
 
 def enable_keyboard(driver: WebDriver) -> None:
+    open_general_settings(driver)
+    enable_keyboard_from_general(driver)
+
+
+def open_general_settings(driver: WebDriver) -> None:
     bring_to_front(driver, SETTINGS)
     press(lambda: settings_row(driver, "General"))
+
+
+def enable_keyboard_from_general(driver: WebDriver) -> None:
     press(lambda: settings_row(driver, "Keyboard"))
     dump_step(driver, "1-keyboard")
     press(lambda: settings_cell(driver, "KEYBOARDS", "Keyboards"))
@@ -1218,8 +1231,20 @@ def expect_hidden_apple(driver: WebDriver, *, all_pages: bool = False) -> None:
 def clear_composition(
     driver: WebDriver, committed: str, pinyin: str = APPLE_PINYIN
 ) -> None:
+    def state(_):
+        # A missing Expand button alone doesn't prove the preedit is gone.
+        if is_composing(driver):
+            return "composing"
+        return "clear" if editor_value(driver) == committed else None
+
     for _ in pinyin:
-        if not is_composing(driver):
+        # During ranking, WDA returned an empty AX snapshot while the keyboard
+        # stalled for 111 s. Wait for a positive signal before sending any more
+        # keys. The delete budget and final expect_commit check stay unchanged.
+        if (
+            wait(driver, 120).until(state, message="Cannot confirm preedit state")
+            == "clear"
+        ):
             break
         tap(element(driver, BACKSPACE))
     expect_commit(driver, committed)

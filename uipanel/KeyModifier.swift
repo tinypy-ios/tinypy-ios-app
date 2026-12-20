@@ -7,6 +7,7 @@ struct GestureAction {
   var onTap: (() -> Void)? = nil
   var onDoubleTap: (() -> Void)? = nil
   var onLongPress: ((Int) -> Void)? = nil
+  var onHoldEnd: (() -> Void)? = nil
   var onSwipe: ((SwipeDirection) -> Void)? = nil
   var onSlideStart: (() -> Void)? = nil
   var onSlide: ((Int) -> Void)? = nil
@@ -364,7 +365,8 @@ struct KeyModifier: ViewModifier {
         return action.onTap != nil || action.onPress != nil ? "tap" : "none"
       }
     }
-    // The long-press action ran when the timer fired; a held space bar that never slid has none.
+    // Only a completed hold reaches here. Cancellation and slides still run onRelease.
+    action.onHoldEnd?()
     return action.onLongPress != nil ? "hold" : "none"
   }
 
