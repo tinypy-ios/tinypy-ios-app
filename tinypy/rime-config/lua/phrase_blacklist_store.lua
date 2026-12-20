@@ -141,6 +141,9 @@ function S.resolve_path(override_path)
     return "deleted_phrases.tsv"
 end
 
+local apply_incoming
+local checked_at
+
 function S.load(override_path, force)
     local target = S.resolve_path(override_path)
     if S.loaded and not force and S.path == target then
@@ -174,6 +177,7 @@ function S.load(override_path, force)
         fh:close()
     end
     S.loaded = true
+    apply_incoming()
     return true
 end
 
@@ -235,7 +239,95 @@ function S.save()
     return true
 end
 
+-- Only the keyboard publishes the live v1 snapshot. The app drops a v2
+-- snapshot beside it. Claim by rename so a newer delivery survives this pass.
+local function merge_incoming(path)
+    local log = S.path:gsub("deleted_phrases%.tsv$", ".tinypy-blacklist-events.tsv")
+    if log == S.path then return false end
+    local events = {}
+    local fh, _, err = io.open(log, "rb")
+    if fh then
+        for line in fh:lines() do
+            local ts, op, key, hits, decision = line:match(
+                "^([0-9]+)\t([DR])\t([^\t]+\t[^\t]+)\t([0-9]+)\t?([0-9]*)\r?$")
+            if not ts then fh:close(); return false end
+            events[key] = {tonumber(ts), op == "R" and -1 or tonumber(hits), decision}
+        end
+        fh:close()
+    elseif err ~= 2 then
+        return false
+    end
+
+    fh = io.open(path, "rb")
+    if not fh then return false end
+    local updated = {}
+    for key, hits in pairs(S.map) do updated[key] = hits end
+    for line in fh:lines() do
+        local code, word, h, t = line:match("^([a-z]+)\t([^\t]+)\t(%-?[0-9]+)\t([0-9]+)\r?$")
+        if code and S.utf8_len(word) > 1 then
+            local key = code .. "\t" .. word
+            local hits, stamp = tonumber(h), tonumber(t)
+            local prev = events[key]
+            local old_time = prev and prev[1] or 0
+            local old_hits = prev and prev[2] or updated[key]
+            if stamp > old_time or (stamp == old_time and
+                (not old_hits or hits == -1 or (old_hits >= 0 and hits >= old_hits))) then
+                -- Keep local decision identity when replaying a committed change.
+                local decision = prev and prev[3] or ""
+                if stamp > old_time or not prev then
+                    decision = tostring(stamp * 1000000 + 1)
+                end
+                events[key] = {stamp, hits, decision}
+                if hits == -1 then updated[key] = nil else updated[key] = hits end
+            end
+        end
+    end
+    fh:close()
+
+    local keys = {}
+    for key in pairs(events) do keys[#keys + 1] = key end
+    table.sort(keys)
+    local tmp = log .. ".tmp"
+    fh = io.open(tmp, "wb")
+    if not fh then return false end
+    for _, key in ipairs(keys) do
+        local stamp, hits, decision = table.unpack(events[key])
+        if not fh:write(stamp, hits == -1 and "\tR\t" or "\tD\t", key, "\t",
+            math.max(hits, 0), decision ~= "" and ("\t" .. decision) or "", "\n") then
+            fh:close()
+            os.remove(tmp)
+            return false
+        end
+    end
+    if not fh:close() or not replace_snapshot(tmp, log) then return false end
+    local previous = S.map
+    S.map = updated
+    if S.save() then return true end
+    S.map = previous
+    return false
+end
+
+apply_incoming = function()
+    checked_at = os.time()
+    if not S.path then return end
+    local pending = S.path .. ".incoming"
+    local claimed = pending .. ".claimed"
+    for _ = 1, 2 do
+        local fh = io.open(claimed, "rb")
+        if fh then
+            fh:close()
+        else
+            fh = io.open(pending, "rb")
+            if not fh then return end
+            fh:close()
+            if not os.rename(pending, claimed) then return end
+        end
+        if not merge_incoming(claimed) or not os.remove(claimed) then return end
+    end
+end
+
 function S.is_deleted(code, word)
+    if S.loaded and os.time() ~= checked_at then apply_incoming() end
     if not S.loaded then S.load() end
     if S.utf8_len(word) <= 1 then return false end
     local nc = S.normalize_code(code)
