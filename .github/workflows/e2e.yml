@@ -131,20 +131,11 @@ jobs:
           python -m pip install -r appium/requirements.txt
 
       - name: Restart the simulator service
-        # Free xcode-27 runners (Dec 2026) often hang in CoreSimulator: every simctl call times out
-        # before the app starts. Restart the service and wait until simctl answers.
-        run: |
-          for attempt in 1 2 3 4; do
-            sudo killall -9 com.apple.CoreSimulator.CoreSimulatorService 2>/dev/null || true
-            sleep 5
-            if perl -e 'alarm 120; exec @ARGV' xcrun simctl list devices available -j > /dev/null; then
-              echo "simctl answered on attempt $attempt"
-              exit 0
-            fi
-            echo "RETRY {\"what\": \"simctl list\", \"attempt\": $attempt, \"max_attempts\": 4}"
-          done
-          echo "simctl never answered"
-          exit 1
+        run: python appium/tinypy/setup_ci.py restart
+
+      - name: Build WebDriverAgent for the iOS Simulator
+        timeout-minutes: 45
+        run: python appium/tinypy/setup_ci.py build
 
       - name: Run the typing scenario on a fresh simulator
         env:
@@ -265,20 +256,11 @@ jobs:
           python -m pip install -r appium/requirements.txt
 
       - name: Restart the simulator service
-        # Free xcode-27 runners (Dec 2026) often hang in CoreSimulator: every simctl call times out
-        # before the app starts. Restart the service and wait until simctl answers.
-        run: |
-          for attempt in 1 2 3 4; do
-            sudo killall -9 com.apple.CoreSimulator.CoreSimulatorService 2>/dev/null || true
-            sleep 5
-            if perl -e 'alarm 120; exec @ARGV' xcrun simctl list devices available -j > /dev/null; then
-              echo "simctl answered on attempt $attempt"
-              exit 0
-            fi
-            echo "RETRY {\"what\": \"simctl list\", \"attempt\": $attempt, \"max_attempts\": 4}"
-          done
-          echo "simctl never answered"
-          exit 1
+        run: python appium/tinypy/setup_ci.py restart
+
+      - name: Build WebDriverAgent for the iOS Simulator
+        timeout-minutes: 45
+        run: python appium/tinypy/setup_ci.py build
 
       - name: Run the Full Access lifecycle scenario
         env:
@@ -397,20 +379,11 @@ jobs:
           python -m pip install -r appium/requirements.txt
 
       - name: Restart the simulator service
-        # Free xcode-27 runners (Dec 2026) often hang in CoreSimulator: every simctl call times out
-        # before the app starts. Restart the service and wait until simctl answers.
-        run: |
-          for attempt in 1 2 3 4; do
-            sudo killall -9 com.apple.CoreSimulator.CoreSimulatorService 2>/dev/null || true
-            sleep 5
-            if perl -e 'alarm 120; exec @ARGV' xcrun simctl list devices available -j > /dev/null; then
-              echo "simctl answered on attempt $attempt"
-              exit 0
-            fi
-            echo "RETRY {\"what\": \"simctl list\", \"attempt\": $attempt, \"max_attempts\": 4}"
-          done
-          echo "simctl never answered"
-          exit 1
+        run: python appium/tinypy/setup_ci.py restart
+
+      - name: Build WebDriverAgent for the iOS Simulator
+        timeout-minutes: 45
+        run: python appium/tinypy/setup_ci.py build
 
       - name: Run one part of the migration fault-injection scenario
         env:
@@ -528,20 +501,11 @@ jobs:
           python -m pip install -r appium/requirements.txt
 
       - name: Restart the simulator service
-        # Free xcode-27 runners (Dec 2026) often hang in CoreSimulator: every simctl call times out
-        # before the app starts. Restart the service and wait until simctl answers.
-        run: |
-          for attempt in 1 2 3 4; do
-            sudo killall -9 com.apple.CoreSimulator.CoreSimulatorService 2>/dev/null || true
-            sleep 5
-            if perl -e 'alarm 120; exec @ARGV' xcrun simctl list devices available -j > /dev/null; then
-              echo "simctl answered on attempt $attempt"
-              exit 0
-            fi
-            echo "RETRY {\"what\": \"simctl list\", \"attempt\": $attempt, \"max_attempts\": 4}"
-          done
-          echo "simctl never answered"
-          exit 1
+        run: python appium/tinypy/setup_ci.py restart
+
+      - name: Build WebDriverAgent for the iOS Simulator
+        timeout-minutes: 45
+        run: python appium/tinypy/setup_ci.py build
 
       - name: Run the screen comparison scenario
         env:

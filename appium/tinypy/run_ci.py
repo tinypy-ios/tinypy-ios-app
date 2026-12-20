@@ -99,6 +99,16 @@ def main(download: Path) -> int:
             json.dumps({"runs": results}, indent=2) + "\n", encoding="utf-8"
         )
         if infrastructure:
+            # A new UDID cannot help if the same CoreSimulator service is wedged.
+            if os.environ.get("TINYPY_WDA_DERIVED_DATA"):
+                subprocess.run(
+                    [
+                        sys.executable,
+                        str(Path(__file__).with_name("setup_ci.py")),
+                        "restart",
+                    ],
+                    check=True,
+                )
             spare -= 1
             continue
         counted += 1

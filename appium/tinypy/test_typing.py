@@ -1416,12 +1416,20 @@ def session(
         # 60 s without a command would end the session meanwhile.
         options.set_capability("newCommandTimeout", 900)
         options.set_capability("wdaConnectionTimeout", 600000)
+        derived_data = os.environ.get("TINYPY_WDA_DERIVED_DATA")
+        if derived_data:
+            options.set_capability("usePrebuiltWDA", True)
+            options.set_capability("derivedDataPath", derived_data)
+        # A disconnected POST may still be launching WDA. In CI let run_ci
+        # restart the service and use a new simulator instead of overlapping launches.
+        attempts = 1 if derived_data else 3
         driver = None
         try:
-            # Creating the first session builds WebDriverAgent, which can take longer
-            # than the server keeps the request open; the build survives, so a
-            # second attempt is quick.
-            for attempt in range(1, 4):
+            for attempt in range(1, attempts + 1):
+                started = time.monotonic()
+                retries.announce(
+                    f"Starting Appium session (prebuilt WDA={bool(derived_data)})"
+                )
                 try:
                     driver = webdriver.Remote(server, options=options)
                     break
@@ -1429,9 +1437,12 @@ def session(
                     (artifacts / f"session-attempt-{attempt}.txt").write_text(
                         f"{type(error).__name__}: {error}"[:2000], encoding="utf-8"
                     )
-                    if attempt == 3:
+                    if attempt == attempts:
                         raise
                     time.sleep(20)
+            retries.announce(
+                f"Appium session ready in {time.monotonic() - started:.1f}s"
+            )
             ACTIVE_DRIVER[:] = [driver]
             ACTIVE_SIMULATOR[:] = [simulator]
             _ELEMENT_FREEZE_CAPTURES[0] = 0

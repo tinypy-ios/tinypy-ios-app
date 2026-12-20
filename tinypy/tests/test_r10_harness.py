@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from test_r9_checked_typing import Editor, type_checked_for
 
-from appium.tinypy import retries, simulator
+from appium.tinypy import retries, run_ci, setup_ci, simulator
 
 ROOT = Path(__file__).resolve().parents[2]
 E2E = ROOT / "appium" / "tinypy"
@@ -512,3 +512,110 @@ def test_every_job_that_installs_appium_retries_the_install() -> None:
         assert lines[-1] == "python -m pip install -r appium/requirements.txt", name
         steps.add(step)
     assert len(steps) == 1
+
+
+def test_every_simulator_job_prebuilds_wda_once_before_appium() -> None:
+    for name, job in jobs().items():
+        build = "python appium/tinypy/setup_ci.py build"
+        if name == "screens-overview":
+            assert build not in job
+            continue
+        assert job.count(build) == 1
+        assert (
+            job.index("appium driver install xcuitest")
+            < job.index("python appium/tinypy/setup_ci.py restart")
+            < job.index("Build WebDriverAgent for the iOS Simulator")
+            < job.index(build)
+            < job.index("python appium/tinypy/", job.index(build) + len(build))
+        )
+    boot = (E2E / "simulator.py").read_text(encoding="utf-8")
+    assert boot.index("wait_for_boot(udid)") < boot.index("yield Simulator(")
+    typing = (E2E / "test_typing.py").read_text(encoding="utf-8")
+    assert (
+        typing.index("boot_simulator(Path(app)")
+        < typing.index("appium_server(artifacts)")
+        < typing.index('derived_data = os.environ.get("TINYPY_WDA_DERIVED_DATA")')
+        < typing.index('set_capability("usePrebuiltWDA", True)')
+        < typing.index('set_capability("derivedDataPath", derived_data)')
+        < typing.index("webdriver.Remote(")
+    )
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_wda_build_exports_only_verified_products(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nested: bool
+) -> None:
+    home = tmp_path / "Appium Home"
+    modules = home / "node_modules"
+    if nested:
+        modules /= "appium-xcuitest-driver/node_modules"
+    project = modules / "appium-webdriveragent/WebDriverAgent.xcodeproj"
+    project.mkdir(parents=True)
+    env = tmp_path / "github-env"
+    monkeypatch.setenv("APPIUM_HOME", str(home))
+    monkeypatch.setenv("GITHUB_ENV", str(env))
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    data = tmp_path / "TinyPY-WDA"
+
+    def build(args, *, check):
+        assert check and args[:2] == ["xcodebuild", "build-for-testing"]
+        assert args[args.index("-project") + 1] == str(project)
+        assert args[args.index("-derivedDataPath") + 1] == str(data)
+        assert args[args.index("-destination") + 1] == "generic/platform=iOS Simulator"
+
+    monkeypatch.setattr(subprocess, "run", build)
+    with pytest.raises(FileNotFoundError, match="Missing WDA test bundle"):
+        setup_ci.build()
+    assert not env.exists()
+    products = data / "Build/Products/Debug-iphonesimulator"
+    (
+        products / "WebDriverAgentRunner-Runner.app/PlugIns/WebDriverAgentRunner.xctest"
+    ).mkdir(parents=True)
+    setup_ci.build()
+    assert env.read_text(encoding="utf-8") == f"TINYPY_WDA_DERIVED_DATA={data}\n"
+
+
+@pytest.mark.parametrize("kind", ["error", "failure"])
+def test_wda_recovery_only_after_setup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TINYPY_E2E_RUNS", "1")
+    monkeypatch.setenv("TINYPY_WDA_DERIVED_DATA", str(tmp_path))
+    monkeypatch.setattr(run_ci, "unpack", lambda _: tmp_path)
+    calls = []
+
+    def run(args, *, check, **kwargs):
+        if args[-1] == "restart":
+            assert check and Path(args[1]).name == "setup_ci.py"
+            calls.append("restart")
+            return
+        assert "pytest" in args
+        issue = "" if calls else f"<{kind}/>"
+        calls.append("pytest")
+        report = Path(args[-1].removeprefix("--junitxml="))
+        report.write_text(f"<testcase>{issue}</testcase>", encoding="utf-8")
+        return subprocess.CompletedProcess(args, int(bool(issue)))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert run_ci.main(tmp_path) == int(kind == "failure")
+    assert calls == (["pytest", "restart", "pytest"] if kind == "error" else ["pytest"])
+
+
+def test_simulator_restart_repeats_stalled_probe(
+    monkeypatch: pytest.MonkeyPatch, sleeps
+) -> None:
+    calls = []
+
+    def probe(args, **kwargs):
+        calls.append(args[0])
+        if args[0] == "xcrun":
+            assert args[1:] == ["simctl", "list", "devices", "available", "-j"]
+            assert kwargs["timeout"] == 120
+            if len(calls) == 2:
+                raise subprocess.TimeoutExpired(args, 120)
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    setup_ci.restart()
+    assert calls == ["sudo", "xcrun"] * 2
+    assert sleeps == [5, 5]

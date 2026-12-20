@@ -13,10 +13,10 @@ from pathlib import Path
 from uuid import uuid4
 
 try:
-    from .retries import describe, record_retry, retry_call
+    from .retries import announce, describe, record_retry, retry_call
 except ImportError:
     # screen_device.py runs as a script and imports this file as a top-level module.
-    from retries import describe, record_retry, retry_call
+    from retries import announce, describe, record_retry, retry_call
 
 DEVICE_NAME = os.environ.get("TINYPY_E2E_DEVICE", "iPhone 17")
 APPIUM_URL = "http://127.0.0.1:4723"
@@ -332,7 +332,10 @@ def boot_simulator(app: Path, artifacts: Path) -> Generator[Simulator, None, Non
     udid = simctl("create", f"TinyPY E2E {uuid4().hex[:8]}", device_type, runtime)
     try:
         simctl("boot", udid)
+        started = time.monotonic()
+        announce(f"Waiting for simctl bootstatus {udid} -b")
         wait_for_boot(udid)
+        announce(f"Simulator {udid} booted in {time.monotonic() - started:.1f}s")
         simctl("install", udid, str(app), timeout=600)
         installed = Path(
             simctl("get_app_container", udid, bundle_id, "app", timeout=300)
@@ -361,7 +364,15 @@ def boot_simulator(app: Path, artifacts: Path) -> Generator[Simulator, None, Non
 def appium_server(artifacts: Path) -> Generator[str, None, None]:
     with (artifacts / "appium.log").open("w", encoding="utf-8") as log:
         server = subprocess.Popen(
-            ["appium", "--address", "127.0.0.1", "--port", "4723"],
+            [
+                "appium",
+                "--address",
+                "127.0.0.1",
+                "--port",
+                "4723",
+                "--keep-alive-timeout",
+                "1200",
+            ],
             stdout=log,
             stderr=subprocess.STDOUT,
         )
