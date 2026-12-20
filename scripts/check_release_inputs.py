@@ -41,19 +41,23 @@ MIGRATION_PARTS = {
     ),
 }
 MIGRATION_ARTIFACTS = {f"tinypy-migration-{part}": part for part in MIGRATION_PARTS}
+# The release set (docs/测试与Mac用量.md): one typing pass, the stress check, the Full Access
+# lifecycle and the standard and Duo screens. The migration parts run only when a change touches
+# migration code; when a run has them, each must pass.
 REQUIRED_E2E = {
     "lifecycle": ("tinypy-lifecycle", "test_full_access_lifecycle"),
     # A frozen keyboard must block a release.
     "simulator (stress)": ("tinypy-e2e-stress", "test_expand_collapse_stress"),
     **{
-        f"migration ({part})": (name, "test_migration_faults")
-        for name, part in MIGRATION_ARTIFACTS.items()
-    },
-    **{
         f"screens ({size})": (f"tinypy-screens-{size}", "test_screens")
-        for size in ("largest", "standard", "smallest")
+        for size in ("standard", "duo")
     },
 }
+MIGRATION_E2E = {
+    f"migration ({part})": (name, "test_migration_faults")
+    for name, part in MIGRATION_ARTIFACTS.items()
+}
+TYPING_PASSES = 1
 CI_WORKFLOW = ".github/workflows/ci.yml"
 E2E_WORKFLOW = ".github/workflows/e2e.yml"
 APP = Path("src/Fcitx5.app")
@@ -353,7 +357,10 @@ def check_release_inputs(
             )
         jobs = latest_jobs(repo, run_id)
         required = []
-        for job_name, (name, test_name) in REQUIRED_E2E.items():
+        expected = dict(REQUIRED_E2E)
+        if any(job_name.startswith("migration") for job_name in jobs):
+            expected |= MIGRATION_E2E
+        for job_name, (name, test_name) in expected.items():
             try:
                 required.append((required_job(jobs, job_name, run_id), name, test_name))
             except InputError as error:
@@ -415,7 +422,7 @@ def check_release_inputs(
                 f"artifact {artifact_id} @ {test_sha}"
             )
             (passes if test_name == "test_typing" else required_passes).append(verified)
-    need = 1 if waive_reason else 3
+    need = TYPING_PASSES
     if len(passes) < need:
         raise InputError(
             f"verified {len(passes)} typing passes for CI {ci_run_id}; need at least {need}"
@@ -439,7 +446,7 @@ def check_release_inputs(
     )
     print(
         f"Verified {len(passes)} typing passes and {len(required_passes)} "
-        f"lifecycle, stress, migration part ({'/'.join(MIGRATION_PARTS)}) and screen passes:"
+        "lifecycle, stress, screen and (when run) migration passes:"
     )
     for verified in passes + required_passes:
         print(f"  {verified}")

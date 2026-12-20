@@ -22,10 +22,15 @@ on:
           Mac runner label for this run only (e.g. xcode-27-xlarge, paid); empty = MAC_RUNNER or xcode-27
         required: false
         default: ''
-  workflow_run:
-    workflows: [ci]
-    branches: [tinypy]
-    types: [completed]
+      migration:
+        description: >-
+          Also run the three migration parts (a, b, c): 'true' when a change touches
+          migration code (see docs/测试与Mac用量.md); empty = skip them
+        required: false
+        default: ''
+# The full set runs only when dispatched for a release, never on every push: each job holds a
+# Mac for about an hour, and running it after every green CI used about 1,000 Mac hours in
+# three weeks (2026-12-20, owner). docs/测试与Mac用量.md has the rules.
 
 permissions:
   actions: read
@@ -53,7 +58,7 @@ jobs:
         # Three baseline typing scenarios, a runner for the populated 300-character
         # workload and early-key probes, and a dedicated runner for the 12-minute
         # candidate expand/collapse stress check so wave13 keeps headroom under 120 m.
-        attempt: ${{ fromJSON(github.event.inputs.typing_attempts || '[1, 2, 3, "wave13", "stress"]') }}
+        attempt: ${{ fromJSON(github.event.inputs.typing_attempts || '[1, "stress"]') }}
     steps:
       - name: Select the CI artifact and its source revision
         id: ci
@@ -308,12 +313,8 @@ jobs:
 
   migration:
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.event.inputs.screens_roles == '' &&
-       github.event.inputs.typing_attempts == '') ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository &&
-       (github.event.workflow_run.event == 'push' ||
-        github.event.workflow_run.event == 'workflow_dispatch'))
+      github.event_name == 'workflow_dispatch' && github.event.inputs.migration == 'true' &&
+      github.event.inputs.screens_roles == '' && github.event.inputs.typing_attempts == ''
     runs-on: ${{ (github.event_name == 'pull_request' && 'xcode-27') || github.event.inputs.runner || vars.MAC_RUNNER || 'xcode-27' }}
     # On a free runner the seed takes about 35 minutes and each fault point about 25
     # (run 46965059468 was cut off at 90 with two of five points done), so the scenario
@@ -455,7 +456,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        role: ${{ fromJSON(github.event.inputs.screens_roles || '["largest", "standard", "smallest", "duo", "duo-inner"]') }}
+        role: ${{ fromJSON(github.event.inputs.screens_roles || '["standard", "duo"]') }}
     steps:
       - name: Select the CI artifact and its source revision
         id: ci

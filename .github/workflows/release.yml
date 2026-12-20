@@ -24,7 +24,7 @@ on:
         description: Successful tinypy ci run ID (check-release-inputs, release, device-ipa, or testflight)
         type: string
       e2e_run_ids:
-        description: E2E run IDs for that build (three typing passes total; lifecycle, migration parts a-c and all sizes per run)
+        description: E2E run IDs for that build (one typing pass; lifecycle, stress, standard and Duo screens per run; migration parts a-c when the run has them)
         type: string
       waive_reason:
         description: Owner decision that lets required e2e scenarios that did not pass through (logged; needs one typing pass)

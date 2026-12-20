@@ -97,7 +97,9 @@ def test_lifecycle_and_migration_artifacts_match_e2e_workflow():
         assert f"          name: {upload}-attempt-${{{{ github.run_attempt }}}}\n" in jobs[job]
         source = (SCRIPTS.parent / "appium/tinypy" / test_file).read_text(encoding="utf-8")
         for job_name in job_names:
-            artifact, test_name = release_inputs.REQUIRED_E2E[job_name]
+            artifact, test_name = {**release_inputs.REQUIRED_E2E, **release_inputs.MIGRATION_E2E}[
+                job_name
+            ]
             part = job_name.removeprefix(job).strip(" ()")
             assert artifact == upload.replace("${{ matrix.part }}", part)
             assert re.findall(r"^def (test_\w+)\(", source, re.MULTILINE) == [test_name]
@@ -172,8 +174,10 @@ def preflight(monkeypatch, tmp_path, jobs, failing_scenario=None, incomplete_par
     return downloads, scenarios
 
 
-def e2e_jobs():
-    names = [*release_inputs.REQUIRED_E2E, "simulator (1)", "simulator (2)", "simulator (3)"]
+def e2e_jobs(migration=True):
+    names = [*release_inputs.REQUIRED_E2E, "simulator (1)"]
+    if migration:
+        names += release_inputs.MIGRATION_E2E
     return {name: {"name": name, "conclusion": "success", "run_attempt": 1} for name in names}
 
 
@@ -187,12 +191,28 @@ def test_preflight_downloads_and_checks_each_migration_part(monkeypatch, tmp_pat
     assert not [name for _, name, _ in downloads if name == "tinypy-migration"]
     assert scenarios.count("test_migration_faults") == 3
     output = capsys.readouterr().out
-    # 1 lifecycle + 1 stress + 3 migration parts + 3 screen sizes.
-    assert "3 typing passes and 8 lifecycle, stress, migration part (a/b/c) and screen passes:" in output
+    # 1 lifecycle + 1 stress + 2 screens (standard, Duo) + 3 migration parts.
+    assert "1 typing passes and 7 lifecycle, stress, screen and (when run) migration passes:" in output
     assert [line.split("/")[1].split(" attempt")[0] for line in output.splitlines()[2:]] == [
-        *(f"simulator ({attempt})" for attempt in (1, 2, 3)),
+        "simulator (1)",
         *release_inputs.REQUIRED_E2E,
+        *release_inputs.MIGRATION_E2E,
     ]
+
+
+def test_preflight_passes_a_run_without_migration_jobs(monkeypatch, tmp_path, capsys):
+    """The migration parts run only for changes to migration code (docs/测试与Mac用量.md)."""
+    downloads, scenarios = preflight(monkeypatch, tmp_path / "out", e2e_jobs(migration=False))
+    assert not [name for _, name, _ in downloads if name.startswith("tinypy-migration")]
+    assert "test_migration_faults" not in scenarios
+    assert "1 typing passes and 4 lifecycle, stress, screen" in capsys.readouterr().out
+
+
+def test_preflight_rejects_a_run_without_a_typing_pass(monkeypatch, tmp_path):
+    jobs = e2e_jobs()
+    del jobs["simulator (1)"]
+    with pytest.raises(release_inputs.InputError, match="no successful typing jobs"):
+        preflight(monkeypatch, tmp_path / "out", jobs)
 
 
 @pytest.mark.parametrize("part", ["a", "b", "c"])
