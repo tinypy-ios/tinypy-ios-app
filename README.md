@@ -10,7 +10,14 @@ TinyPY is a standalone Simplified Chinese Pinyin keyboard. It brings TinyPY’s 
 
 On iPhones without a Home button, iOS draws a globe key at the lower left and a microphone (Apple dictation) at the lower right below every third-party keyboard. No third-party keyboard can remove or move them. Tap the globe to switch to the next keyboard; long-press it to pick from the list.
 
-This beta is 2.1.4 (5201). **关于 TinyPY** shows commit `d147274`. Its results on iOS 27 simulators:
+This beta is 2.1.4 (5601). **关于 TinyPY** shows commit `6b05d41`. Changed since 5201:
+
+- **iPhone Duo candidate taps:** on the Duo the top ~20 pt of a keyboard takes no touches, so the upper half of a candidate (where the characters are) could not be tapped. On the Duo only, the keyboard is now 18 pt taller and the candidates sit below that band. On a real Duo every height of a candidate now takes a tap (18 of 18; before, 0 of 12 in the top 16 pt). Other iPhones are unchanged.
+- Candidates, symbols and the expanded-grid actions take their touches through the same recognizer as the keys.
+- Next-word suggestions block vulgar, sexual, illness and political words as far as we have checked, but the table is large and an unsuitable word can still appear; long-press 中／英 to turn them off.
+- Tests: on simulators only one typing run and the iPhone Duo screens ran, both passed; lifecycle, expand/collapse stress, upgrade and other screen sizes were not run (free test Macs have hung in the simulator since 17 December; waived by the owner). Real iPhone: on an iPhone Duo cover screen (iOS 27.2.1), updated over 5201, typing, tapping candidates, deleting and restoring a word and Return all worked; keyboard memory peaked at 50.4 MiB. A regular-size iPhone and the Duo's inner screen were not tried on a device.
+
+Results of the previous beta, 5201 (`d147274`), on iOS 27 simulators:
 
 - All 14 simulator jobs passed on d147274 (e2e 49053919768): typing on three iPhones, the keyboard lifecycle, migration from older builds, and the screens of iPhone 18 Pro Max, iPhone 17, iPhone 17e and both iPhone Duo screens. The keyboard did not crash once. Some typing jobs were failed by the test Mac, not by typing: while its CPU was fully busy, iOS force-quit the main app sitting in the background (the app itself used 3–5% CPU); the typing test itself passed each time. One screen job timed out once on the slow machine and passed on the rerun.
 - Keyboard memory while typing in Messages peaked at 51.1–56.3 MiB (our budget is 60; 4801: 53.3–55.6). With a 20,000-entry personal gloss table it was 48.6 MiB after 300 characters (4801: 48.8 MiB; 4301 used 46.2 MiB with 5,000 entries).

@@ -372,3 +372,11 @@ def test_m6_minor_prediction_buckets_drop_clause_locative_and_loose_ext_phrases(
     # Next-word prediction still predicts natural particles after commit
     nh = _read_bucket_value(bpb, next_out, "你好", bpb.NEXT_WORD_MAGIC)
     assert nh is not None and nh.split("\t")[:2] == ["吗", "啊"]
+
+
+def test_blocklist_covers_illness_and_body_words_gate14() -> None:
+    """Gate 14 found 割了 → 包皮, 慢 → 性病 and 得了 → 癌症 among the next-word suggestions."""
+    path = Path(__file__).resolve().parents[1] / "rime-config/tools/suggestion_blocklist.txt"
+    pieces = {line.strip() for line in path.read_text(encoding="utf-8").splitlines()}
+    for piece in ("包皮", "性病", "癌", "肿瘤", "绝症", "残疾", "大便"):
+        assert piece in pieces, piece
