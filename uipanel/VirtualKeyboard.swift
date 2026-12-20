@@ -208,7 +208,7 @@ public class ViewModel: ObservableObject {
   }
 
   public func refreshVoiceKey(fullAccess: Bool) {
-    let shown = VoiceRelayConfig.isConfigured && TinyPYVoice.enabled && fullAccess
+    let shown = TinyPYVoice.enabled && fullAccess
     if voiceKeyShown != shown {
       voiceKeyShown = shown
     }

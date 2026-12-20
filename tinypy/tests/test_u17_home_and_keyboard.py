@@ -199,11 +199,15 @@ check(
 # --- 3. iPhone Duo cover & inner safe width ---
 
 
-def test_home_view_uses_system_safe_area_without_hardcoded_width_or_override() -> None:
+def test_home_view_uses_system_safe_area_and_caps_width_only_on_ipad() -> None:
     home = read("src/TinyPYHomeView.swift")
     assert ".listStyle(.insetGrouped)" in home
     assert "ignoresSafeArea" not in home
-    assert "maxWidth:" not in home
+    widths = [line.strip() for line in home.splitlines() if "maxWidth:" in line]
+    assert widths == [
+        ".frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 720 : .infinity)",
+        ".frame(maxWidth: .infinity)",
+    ]
 
 
 # --- 4. Voice key colours per state ---

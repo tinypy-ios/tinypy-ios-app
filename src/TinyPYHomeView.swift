@@ -540,10 +540,16 @@ struct TinyPYHomeView: View {
         }
       }
       voiceSection
+      Section {
+        NavigationLink("多设备同步", destination: SyncSettingsView())
+      }
       deletedPhrasesSection
       moreSection
     }
     .listStyle(.insetGrouped)
+    .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 720 : .infinity)
+    .frame(maxWidth: .infinity)
+    .background(Color(uiColor: .systemGroupedBackground))
     .coordinateSpace(name: "TinyPYHomeList")
     .onPreferenceChange(TinyPYHeaderBottom.self) { [scrolled = $headerScrolledOut] bottom in
       scrolled.wrappedValue = bottom <= 0
@@ -822,10 +828,10 @@ struct TinyPYHomeView: View {
   }
 
   private var voiceSection: some View {
-    let voiceAvailable = appGroupAvailable && VoiceRelayConfig.isConfigured
+    let voiceAvailable = appGroupAvailable
     let voiceDisplay = TinyPYHomeSwitchState.voice(
       appGroupAvailable: appGroupAvailable,
-      relayConfigured: VoiceRelayConfig.isConfigured,
+      relayConfigured: true,
       keyboardEnabled: model.keyboardEnabled,
       fullAccess: model.fullAccess,
       voiceEnabled: model.voiceEnabled,
@@ -841,14 +847,9 @@ struct TinyPYHomeView: View {
         ),
         identifier: "TinyPYHome-VoiceToggle"
       )
-      Text(
-        voiceAvailable && model.voiceEnabled
-          ? "空格键左边是 TinyPY 的麦克风，右下角是苹果听写。"
-          : "默认关闭。打开后，空格键左边会出现 TinyPY 的麦克风；右下角是苹果听写。"
-      )
-      .font(.footnote)
-      .foregroundStyle(.secondary)
-      Text("按住语音键说话，松开后由 Google 识别。录音经 Falconshire 服务器发送。")
+      NavigationLink("语音识别") { VoiceSettingsView() }
+      NavigationLink("语音纠错与润色", destination: VoiceTextSettingsView())
+      Text("空格键左边是 TinyPY 的语音键。开启完全访问后可用。右下角是苹果听写。")
         .font(.footnote)
         .foregroundStyle(.secondary)
       HStack {
@@ -888,6 +889,7 @@ struct TinyPYHomeView: View {
         ),
         identifier: "TinyPYHome-KeyboardToolbarToggle"
       )
+      NavigationLink("键盘手感", destination: KeyboardFeelSettingsView())
       ConfigLinkView(title: "剪贴板", uri: "fcitx://config/addon/iosfrontend/Clipboard")
         .accessibilityIdentifier("TinyPYHome-More-Clipboard")
       NavigationLink("数据管理", destination: DataManagerView())

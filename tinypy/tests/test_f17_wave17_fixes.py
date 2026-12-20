@@ -162,13 +162,19 @@ def test_m4_appium_e2e_handles_next_word_and_voice_default() -> None:
     assert 'run.set_switch("TinyPYHome-VoiceToggle", True)' not in restore_v
 
 
-# --- M5: Home voice copy matches default-off state ---
+# --- M5: Home voice copy matches the Apple route and Full Access gate ---
 
 
-def test_m5_home_voice_copy_reflects_default_off_state() -> None:
+def test_m5_home_voice_copy_reflects_apple_route() -> None:
     home = _read("src/TinyPYHomeView.swift")
     voice_sec = _slice_block(home, "  private var voiceSection: some View")
-    assert "默认关闭。打开后，空格键左边会出现 TinyPY 的麦克风；右下角是苹果听写。" in voice_sec
+    assert "默认关闭" not in voice_sec
+    assert "开启完全访问后可用" in voice_sec
+    assert "VoiceRelayConfig.isConfigured" not in voice_sec
+    assert 'NavigationLink("语音识别") { VoiceSettingsView() }' in voice_sec
+    assert 'NavigationLink("语音纠错与润色", destination: VoiceTextSettingsView())' in voice_sec
+    keyboard = _read("uipanel/VirtualKeyboard.swift")
+    assert "let shown = TinyPYVoice.enabled && fullAccess" in keyboard
     assert "model.voiceEnabled" in voice_sec
 
 

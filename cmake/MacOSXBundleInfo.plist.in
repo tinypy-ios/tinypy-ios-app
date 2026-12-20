@@ -15,6 +15,13 @@
   <string>TinyPY</string>
   <key>CFBundleDisplayName</key>
   <string>TinyPY</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>TinyPY 需要连接你指定的局域网服务来同步词库或润色听写文字。</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>TinyPY 使用苹果语音识别将普通话录音转换成文字。</string>
   <key>NSMicrophoneUsageDescription</key>

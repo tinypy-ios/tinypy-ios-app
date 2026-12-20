@@ -14,6 +14,12 @@ add_executable(${BUNDLE_NAME} MACOSX_BUNDLE
     meta.swift
     AboutView.swift
     TinyPYHomeView.swift
+    KeyboardFeelSettingsView.swift
+    SyncSettingsView.swift
+    Sync/SyncProtocol.swift
+    Sync/SyncTransport.swift
+    Sync/SyncFiles.swift
+    Sync/TinyPyRimeSyncClient.swift
     UserGlossView.swift
     UserGlossImport.swift
     ContentView.swift
@@ -31,6 +37,7 @@ add_executable(${BUNDLE_NAME} MACOSX_BUNDLE
     BackupArchive.swift
     DatabaseBackup.swift
     Voice/VoiceRecorder.swift
+    Voice/VoiceSettingsView.swift
     VoiceTextSettingsView.swift
     VoiceText/PrivatePolish.swift
     VoiceText/TinyPyVoiceHotwords.swift
@@ -185,6 +192,7 @@ target_link_libraries(${BUNDLE_NAME}
     "$<COMPILE_ONLY:FcitxIpc;GRDB>"
     ZIPFoundation
     "-framework AVFoundation"
+    "-framework Speech"
     "-framework Security"
 )
 

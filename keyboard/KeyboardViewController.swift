@@ -759,6 +759,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       Self.capturedKeyboardDataRoot = dataRoot
       redirectStderr(dataRoot)
       migrateRimeDataIfNeeded()
+      if hasFullAccess && appGroupAvailable
+        && Bundle.main.bundleURL.lastPathComponent == "Rime.appex"
+      {
+        prepareTinyPYSnapshots()
+      }
       if !appGroupAvailable {
         mirrorRimeBlacklist(force: true)
       }

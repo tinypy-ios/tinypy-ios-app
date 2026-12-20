@@ -14,6 +14,7 @@ add_library(FcitxRuntime SHARED
     runtime_config.cpp
     keycode.cpp
     RimeUserDataBridge.cpp
+    "${PROJECT_SOURCE_DIR}/src/Sync/RimeSnapshots.cpp"
 )
 set_target_properties(FcitxRuntime PROPERTIES
     FRAMEWORK TRUE

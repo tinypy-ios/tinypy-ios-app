@@ -33,9 +33,17 @@ jobs:
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           # Homebrew's Python refuses global installs (PEP 668), so use a private venv.
           python3 -m venv "$RUNNER_TEMP/swift-tests-venv"
-          "$RUNNER_TEMP/swift-tests-venv/bin/python" -m pip install --quiet pytest lupa
+          "$RUNNER_TEMP/swift-tests-venv/bin/python" -m pip install --quiet pytest lupa pillow
           set +e
-          "$RUNNER_TEMP/swift-tests-venv/bin/python" -m pytest -q tinypy/tests/test_w27_paging.py tinypy/tests/test_w26_merge.py tinypy/tests/test_gloss_formatter.py tinypy/tests/test_o1_user_gloss.py tinypy/tests/test_t1_user_gloss.py tinypy/tests/test_p1_full_access_probe.py >"$RUNNER_TEMP/tinypy-swift-tests.txt" 2>&1
+          "$RUNNER_TEMP/swift-tests-venv/bin/python" -m pytest -q \
+            tinypy/tests/test_w27_paging.py tinypy/tests/test_w26_merge.py \
+            tinypy/tests/test_gloss_formatter.py tinypy/tests/test_o1_user_gloss.py \
+            tinypy/tests/test_t1_user_gloss.py tinypy/tests/test_p1_full_access_probe.py \
+            tinypy/tests/test_hw20_voice_text.py tinypy/tests/test_vd20_dictation.py \
+            tinypy/tests/test_sy20_sync.py tinypy/tests/test_sy20_http.py \
+            tinypy/tests/test_ip20_ipad.py tinypy/tests/test_kb20_keyboard_feel.py \
+            --deselect=tinypy/tests/test_sy20_sync.py::test_real_rime_snapshot_exchange \
+            >"$RUNNER_TEMP/tinypy-swift-tests.txt" 2>&1
           status=$?
           cat "$RUNNER_TEMP/tinypy-swift-tests.txt"
           if [ "$status" -ne 0 ]; then
