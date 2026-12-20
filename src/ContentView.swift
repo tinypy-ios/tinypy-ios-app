@@ -1,9 +1,11 @@
 import AlertToast
+import Combine
 import Fcitx
 import FcitxIpc
 import NotifySwift
 import SwiftUI
 import SwiftUtil
+import UIKit
 
 private class ViewModel: ObservableObject {
   @Published var url: URL?
@@ -92,8 +94,21 @@ struct ContentView: View {
         showClipboardSync = !appGroupAvailable
       }
     }
-    .sheet(isPresented: $voiceRecorder.presenting) {
-      VoiceRecordingView(recorder: voiceRecorder)
+    .sheet(item: voiceRecorder.sheet) { presentation in
+      VoiceRecordingView(recorder: voiceRecorder, presentation: presentation)
+        .onAppear { voiceRecorder.begin(presentation) }
+        .onDisappear { voiceRecorder.dismiss(presentation) }
+    }
+    .onReceive(
+      NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+    ) { _ in
+      voiceRecorder.enterBackground()
+    }
+    .onReceive(
+      NotificationCenter.default.publisher(for: TinyPYVoice.enabledSettingChangedHere)
+        .receive(on: DispatchQueue.main)
+    ) { _ in
+      voiceRecorder.checkEnabled()
     }
     .toast(isPresenting: $showToast, duration: duration) {
       AlertToast(
