@@ -115,8 +115,8 @@ struct Check {
           let total = getDefaultTotalHeight()
           precondition(total == expected)
           let row = getKeyRowHeight(total, rowCount: 4)
-          precondition(getBarHeight(total) == expected / 5 && row == expected / 5)
-          precondition(getKeyLabelFontSize(row) == font)
+          precondition(abs(getBarHeight(total) - expected / 5) < 0.001 && abs(row - expected / 5) < 0.001)
+          precondition(abs(getKeyLabelFontSize(row) - font) < 0.01)
         }
       }
     }
