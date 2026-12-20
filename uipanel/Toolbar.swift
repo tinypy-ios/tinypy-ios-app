@@ -1,4 +1,5 @@
 import SwiftUI
+import UIPanel
 
 struct UndoButton: View {
   @Environment(\.colorScheme) var colorScheme
