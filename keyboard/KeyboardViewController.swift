@@ -801,6 +801,15 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     hostingController.didMove(toParent: self)
   }
 
+  // A touch before viewDidAppear has no safe destination. Dim the keys and exclude the
+  // whole SwiftUI tree from hit testing and VoiceOver until the first document is focused.
+  private func setKeysReady(_ ready: Bool) {
+    guard let keyboard = hostingController?.view else { return }
+    keyboard.isUserInteractionEnabled = ready
+    keyboard.accessibilityElementsHidden = !ready
+    keyboard.alpha = ready ? 1 : 0.45
+  }
+
   private func uninstallHostingController() {
     guard let hostingController else { return }
 
@@ -1006,8 +1015,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
         }
       }
       if dispatchedAsync {
-        let replayID = inputQueue.beginReplay(for: replay.documentIdentifier)
-        Fcitx.finishQueuedReplay(program, replayID)
+        trackEngineWork(for: replay.documentIdentifier)
       }
       return (replay.events.count, 0)
     }
@@ -1058,6 +1066,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       || inputQueue.hasPendingEvents
     {
       let queue = replayQueuedInputEvents(for: documentIdentifier)
+      if focusedDocumentIdentifier != nil, !isAwaitingAppearance {
+        setKeysReady(true)
+      }
       if queue.replayed > 0 {
         latencyLogger.notice(
           "event=appearance_input_replayed queue_replayed=\(queue.replayed, privacy: .public)")
@@ -1086,6 +1097,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     vm.clearInputPanel()
     // Mounting in viewDidLoad instead causes a layout shift.
     installHostingController()
+    setKeysReady(false)
     noteStorageModeChange()
     Task { await vm.refreshClipboard() }
     super.viewWillAppear(animated)
@@ -1162,6 +1174,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     let isProbe = answerFullAccessProbe(hostTextBefore())
     isAwaitingAppearance = false
     let queue = replayQueuedInputEvents(for: documentIdentifier, isProbe: isProbe)
+    // Config sync replaces the keys with its own status and controls.
+    if !acceptsFcitxCommands || focusedDocumentIdentifier != nil {
+      setKeysReady(true)
+    }
     // Not in viewWillAppear: with Full Access on it waits for the engine's thread, on the main
     // thread, in the longest stretch of a cold start (viewWillAppear to the first frame, a
     // median of 0.42 s on the simulators of 2026-12-04).
@@ -1180,6 +1196,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   override func viewWillDisappear(_ animated: Bool) {
     FCITX_INFO("viewWillDisappear \(self.uuid)")
     appearanceGeneration &+= 1
+    setKeysReady(false)
     isAwaitingAppearance = false
     hasAppearedForCurrentAppearance = false
     acceptsFcitxCommands = false
@@ -1279,6 +1296,13 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     updateTextIsEmpty()
   }
 
+  // The dispatcher posts this completion to the main queue after all earlier document
+  // callbacks. Use one fence per ordinary submission or complete replay batch.
+  private func trackEngineWork(for documentIdentifier: String) {
+    let replayID = inputQueue.beginReplay(for: documentIdentifier)
+    Fcitx.finishQueuedReplay(program, replayID)
+  }
+
   public func keyPressed(_ key: String, _ code: String, _ modifiers: UInt32 = 0) {
     VoiceRuntime.shared.dismissTransientStatus()
     if enqueueInputEvent(.keyPressed(key, code, modifiers)) { return }
@@ -1294,7 +1318,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     let state = documentSnapshot ?? currentDocumentState()
     guard !state.identifier.isEmpty else { return }
     // The host can switch fields between the last check and this read.
-    if let expectedDocumentIdentifier, state.identifier != expectedDocumentIdentifier {
+    if state.identifier != (expectedDocumentIdentifier ?? lastCheckedDocumentIdentifier) {
       logQueuedInputDrop(QueuedInputDrop(count: 1, reason: .documentChanged))
       return
     }
@@ -1309,6 +1333,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       surroundingText.anchor, shouldReset)
     inputQueue.noteDispatchedEvent(
       documentIdentifier: documentIdentifier, event: .keyPressed(key, code, modifiers))
+    if expectedDocumentIdentifier == nil {
+      trackEngineWork(for: documentIdentifier)
+    }
   }
 
   public func forwardKey(_ key: String, _ code: String) {
@@ -1363,11 +1390,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   public func commitCandidatesThenInsert(_ inputContext: String, _ text: String) {
     VoiceRuntime.shared.dismissTransientStatus()
     guard !inputContext.isEmpty, !text.isEmpty else { return }
-    if isAwaitingAppearance || inputQueue.hasPendingEvents || inputQueue.hasInFlightReplay {
-      if enqueueInputEvent(.commitCandidatesThenInsert(inputContext, text)) { return }
-    }
+    if enqueueInputEvent(.commitCandidatesThenInsert(inputContext, text)) { return }
     guard acceptsFcitxCommands, hasAppearedForCurrentAppearance else { return }
     commitPanelCandidatesThenInsert(inputContext, text)
+    trackEngineWork(for: lastCheckedDocumentIdentifier)
   }
 
   private func performForwardedKey(_ key: String, _ code: String) {
