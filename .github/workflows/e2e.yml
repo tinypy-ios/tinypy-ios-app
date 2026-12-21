@@ -138,6 +138,8 @@ jobs:
         run: python appium/tinypy/setup_ci.py build
 
       - name: Run the typing scenario on a fresh simulator
+        # A stuck step ends here so the evidence and JUnit uploads below still run.
+        timeout-minutes: 150
         env:
           TINYPY_E2E_RUNS: '1'
           TINYPY_E2E_TEST: ${{ (matrix.attempt == 'wave13' && 'test_wave13_typing.py') || (matrix.attempt == 'stress' && 'test_expand_stress.py') || 'test_typing.py' }}
@@ -263,6 +265,8 @@ jobs:
         run: python appium/tinypy/setup_ci.py build
 
       - name: Run the Full Access lifecycle scenario
+        # A stuck step ends here so the evidence and JUnit uploads below still run.
+        timeout-minutes: 120
         env:
           TINYPY_E2E_DEVICE: iPhone 18 Pro Max
           TINYPY_E2E_RUNS: '1'
@@ -508,6 +512,8 @@ jobs:
         run: python appium/tinypy/setup_ci.py build
 
       - name: Run the screen comparison scenario
+        # A stuck step ends here so the evidence and JUnit uploads below still run.
+        timeout-minutes: 150
         env:
           ROLE: ${{ matrix.role }}
           TINYPY_E2E_RUNS: '1'

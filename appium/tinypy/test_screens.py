@@ -241,8 +241,8 @@ class ScreenRun:
             )
             return
         self.open_tiny()
-        assert not typing.by_id(self.driver, "TinyPYKey-Voice"), (
-            "Voice key should be hidden by default"
+        assert typing.by_id(self.driver, "TinyPYKey-Voice"), (
+            "Voice key should show by default once Full Access is on"
         )
         self.home()
         self.set_switch("TinyPYHome-VoiceToggle", True)
