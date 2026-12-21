@@ -32,6 +32,7 @@ from tinypy import (
     fast_typing,
     first_input,
     freeze_diagnostics,
+    keyboard_preseed,
     retries,
     timing_guards,
     wda_recovery,
@@ -54,7 +55,9 @@ from tinypy.simulator import (
     boot_simulator,
     expect_one_process,
     expect_within_budget,
+    mark_simctl_wedged,
     memory_sample,
+    recover_simulator_device,
     simctl,
 )
 
@@ -78,6 +81,14 @@ TINY_GLOBE = "TinyPYNextKeyboard"
 # Seconds the globe key is held to list the keyboards: first, second, third try.
 GLOBE_HOLD_SECONDS = (1.2, 1.6, 2.0)
 KEYBOARD_NAME = "TinyPY"
+HOME_KEYBOARD_ENABLED_ID = "TinyPYHome-KeyboardEnabled"
+HOME_KEYBOARD_STEP_ID = "TinyPYHome-KeyboardStep"
+HOME_FULL_ACCESS_ID = "TinyPYHome-FullAccessStep"
+HOME_CHECK_ACCESS_ID = "TinyPYHome-CheckFullAccess"
+HOME_CANCEL_CHECK_ID = "TinyPYHome-CancelAccessCheck"
+FULL_ACCESS_ON_TITLE = "\u5b8c\u5168\u8bbf\u95ee\u5df2\u5f00\u542f"
+FULL_ACCESS_ON_VALUE = "\u5df2\u5b8c\u6210"
+FULL_ACCESS_OFF_TITLE = "\u5b8c\u5168\u8bbf\u95ee\u672a\u5f00\u542f"
 APPLE = "苹果"
 APPLE_PINYIN = "pingguo"
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
@@ -597,6 +608,197 @@ def select_tinypy(driver: WebDriver, done=lambda: False) -> bool:
         if done() or by_id(driver, f"{KEY_PREFIX}p"):
             return True
     return False
+
+
+def enable_full_access_for_registered_keyboard(driver: WebDriver) -> None:
+    """Turn on Allow Full Access when TinyPY is already listed in Keyboards."""
+    open_general_settings(driver)
+    press(lambda: settings_row(driver, "Keyboard"))
+    dump_step(driver, "1-keyboard")
+    press(lambda: settings_cell(driver, "KEYBOARDS", "Keyboards"))
+    dump_step(driver, "2-keyboards")
+    existing = visible(
+        driver,
+        AppiumBy.IOS_PREDICATE,
+        f'type == "XCUIElementTypeCell" AND label BEGINSWITH "{KEYBOARD_NAME}"',
+    )
+    if not existing:
+        press(lambda: settings_cell(driver, "Add New Keyboard", "AddNewKeyboard"))
+        dump_step(driver, "3-add")
+        add_tinypy(driver)
+        dump_step(driver, "4-added")
+    press(lambda: keyboard_setting(driver))
+    dump_step(driver, "5-tinypy")
+    switch = wait(driver).until(
+        lambda _: next(
+            iter(
+                visible(
+                    driver,
+                    AppiumBy.IOS_PREDICATE,
+                    'type == "XCUIElementTypeSwitch" AND label == "Allow Full Access"',
+                )
+            ),
+            False,
+        ),
+        message="Missing Allow Full Access switch for TinyPY",
+    )
+
+    def full_access_switch(on: bool = False):
+        predicate = 'type == "XCUIElementTypeSwitch" AND label == "Allow Full Access"'
+        if on:
+            predicate += ' AND value == "1"'
+        return next(iter(visible(driver, AppiumBy.IOS_PREDICATE, predicate)), False)
+
+    def accept_confirmation() -> bool:
+        try:
+            element(driver, "Allow", seconds=8).click()
+            return True
+        except (TimeoutException, StaleElementReferenceException):
+            pass
+        try:
+            driver.execute_script(
+                "mobile: alert", {"action": "accept", "buttonLabel": "Allow"}
+            )
+            return True
+        except WebDriverException:
+            return False
+
+    if switch.get_attribute("value") != "1":
+        for attempt in range(4):
+            current = full_access_switch() or switch
+            rect = current.rect
+            tap_points(
+                driver,
+                [
+                    (
+                        round(rect["x"] + rect["width"] - 30),
+                        round(rect["y"] + rect["height"] / 2),
+                    )
+                ],
+            )
+            dump_step(driver, f"6-switch-tapped-{attempt + 1}")
+            accepted = accept_confirmation()
+            dump_step(driver, f"7-allowed-{attempt + 1}")
+            try:
+                wait(driver, 30 if accepted else 5).until(
+                    lambda _: full_access_switch(on=True),
+                    message="Allow Full Access did not turn on",
+                )
+                break
+            except TimeoutException:
+                if attempt == 3:
+                    raise
+                time.sleep(2)
+
+
+def verify_preseeded_keyboard(
+    driver: WebDriver, simulator: Simulator
+) -> tuple[bool, str]:
+    """Confirm cheaply on TinyPY's home screen that the keyboard is active with Full Access."""
+    bring_to_front(driver, simulator.bundle_id)
+    try:
+        wait(driver, 15).until(
+            lambda _: (
+                by_id(driver, HOME_KEYBOARD_ENABLED_ID)
+                or by_id(driver, HOME_KEYBOARD_STEP_ID)
+            )
+        )
+    except TimeoutException as error:
+        if wda_recovery.is_wda_death_error(
+            error
+        ) or wda_recovery.is_coresimulator_wedge_error(error):
+            raise
+        return False, "TinyPY home screen keyboard status did not appear"
+    if not by_id(driver, HOME_KEYBOARD_ENABLED_ID):
+        return False, "TinyPY home screen reports keyboard is not enabled"
+
+    def read_full_access() -> bool | None:
+        matches = by_id(driver, HOME_FULL_ACCESS_ID)
+        if not matches:
+            return None
+        item = matches[0]
+        label = item.get_attribute("label") or ""
+        value = item.get_attribute("value") or ""
+        if FULL_ACCESS_ON_TITLE in label and value == FULL_ACCESS_ON_VALUE:
+            return True
+        if FULL_ACCESS_OFF_TITLE in label:
+            return False
+        return None
+
+    initial = read_full_access()
+    if initial is True:
+        return True, "keyboard active and Full Access already confirmed"
+    if initial is False:
+        return False, "TinyPY home screen reports Full Access off"
+
+    element(driver, HOME_CHECK_ACCESS_ID, seconds=15).click()
+    try:
+        opened = wait(driver, 15).until(
+            lambda _: (
+                "sheet"
+                if by_id(driver, HOME_CANCEL_CHECK_ID)
+                else ("answered" if read_full_access() is not None else False)
+            )
+        )
+    except TimeoutException as error:
+        if wda_recovery.is_wda_death_error(
+            error
+        ) or wda_recovery.is_coresimulator_wedge_error(error):
+            raise
+        return False, "Full Access check sheet did not open and state stayed unknown"
+
+    if opened == "sheet":
+        sheet_closed = lambda: not by_id(driver, HOME_CANCEL_CHECK_ID)
+        select_tinypy(driver, done=sheet_closed)
+        try:
+            wait(driver, 20).until(lambda _: sheet_closed())
+        except TimeoutException as error:
+            if wda_recovery.is_wda_death_error(
+                error
+            ) or wda_recovery.is_coresimulator_wedge_error(error):
+                raise
+            with wda_recovery.suppress_non_wda(Exception):
+                element(driver, HOME_CANCEL_CHECK_ID, seconds=5).click()
+            return False, "Full Access check sheet did not close"
+
+    try:
+        state = wait(driver, 15).until(lambda _: read_full_access() is not None)
+    except TimeoutException as error:
+        if wda_recovery.is_wda_death_error(
+            error
+        ) or wda_recovery.is_coresimulator_wedge_error(error):
+            raise
+        return False, "Full Access state stayed unknown after check sheet"
+
+    if state and read_full_access() is True:
+        return True, "keyboard active and Full Access confirmed via check sheet"
+    return False, "keyboard active but Full Access reported off"
+
+
+def ensure_keyboard_enabled(
+    driver: WebDriver, simulator: Simulator, artifacts: Path
+) -> dict[str, object]:
+    """Use verified preseeded keyboard when opted in, else fall back to Settings UI."""
+    keyboard_registered = [False]
+
+    def _verify() -> tuple[bool, str]:
+        ok, detail = verify_preseeded_keyboard(driver, simulator)
+        if not ok and ("keyboard active" in detail or "Full Access off" in detail):
+            keyboard_registered[0] = True
+        return ok, detail
+
+    def _fallback() -> None:
+        if keyboard_registered[0]:
+            enable_full_access_for_registered_keyboard(driver)
+        else:
+            enable_keyboard(driver)
+
+    return keyboard_preseed.ensure_keyboard_with_fallback(
+        preseed_enabled=simulator.preseed_keyboard,
+        verify_preseed=_verify,
+        fallback_enable=_fallback,
+        artifacts=artifacts,
+    )
 
 
 def open_editor(driver: WebDriver, simulator: Simulator) -> None:
@@ -1508,6 +1710,7 @@ def session(
         driver: wda_recovery.ManagedDriver | None = None
 
         def open_remote() -> WebDriver:
+            options.set_capability("udid", simulator.udid)
             return webdriver.Remote(server, options=options)
 
         def on_restart(restarted: wda_recovery.ManagedDriver) -> None:
@@ -1538,6 +1741,8 @@ def session(
                     (artifacts / f"session-attempt-{attempt}.txt").write_text(
                         f"{type(error).__name__}: {error}"[:2000], encoding="utf-8"
                     )
+                    if wda_recovery.is_coresimulator_wedge_error(error):
+                        mark_simctl_wedged(retries.describe(error))
                     if attempt == attempts:
                         raise
                     time.sleep(20)
@@ -1548,17 +1753,22 @@ def session(
                 raw_driver,
                 create_driver=open_remote,
                 on_restart=on_restart,
+                recover_simulator=lambda budget: recover_simulator_device(
+                    simulator, artifacts, max_seconds=budget
+                ),
+                on_wedge=mark_simctl_wedged,
             )
             ACTIVE_DRIVER[:] = [driver]
             ACTIVE_SIMULATOR[:] = [simulator]
             _ELEMENT_FREEZE_CAPTURES[0] = 0
             if DEVICE_NAME.startswith("iPhone Duo"):
-                simulator = select_duo_display(
+                selected = select_duo_display(
                     simulator,
                     driver,
                     artifacts,
                     os.environ.get("TINYPY_E2E_DUO_SCREEN", "cover"),
                 )
+                simulator.display_id = selected.display_id
                 ACTIVE_SIMULATOR[:] = [simulator]
             yield simulator, driver
         finally:
@@ -1949,7 +2159,11 @@ def measure_first_input(
 
 def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     simulator, driver = session
-    run_step(driver, "enable keyboard", lambda: enable_keyboard(driver))
+    run_step(
+        driver,
+        "enable keyboard",
+        lambda: ensure_keyboard_enabled(driver, simulator, artifacts),
+    )
     open_editor(driver, simulator)
     calibrate_keyboard(driver)
     run_step(driver, "initial empty editor", lambda: expect_commit(driver, ""))

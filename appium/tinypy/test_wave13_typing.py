@@ -163,7 +163,9 @@ def save_early_trace(simulator: Simulator, artifacts: Path, probes: list[dict]) 
 def test_early_key(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     simulator, driver = session
     wda_recovery.run_with_wda_recovery(
-        driver, "enable keyboard", lambda: typing.enable_keyboard(driver)
+        driver,
+        "enable keyboard",
+        lambda: typing.ensure_keyboard_enabled(driver, simulator, artifacts),
     )
     access.home_screen(driver, simulator)
     # The gloss editor stays read-only until the keyboard has confirmed Full Access
@@ -270,7 +272,9 @@ def test_early_key(session: tuple[Simulator, WebDriver], artifacts: Path) -> Non
 def test_populated_gloss(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     simulator, driver = session
     wda_recovery.run_with_wda_recovery(
-        driver, "enable keyboard", lambda: typing.enable_keyboard(driver)
+        driver,
+        "enable keyboard",
+        lambda: typing.ensure_keyboard_enabled(driver, simulator, artifacts),
     )
     typing.open_editor(driver, simulator)
     memory = {

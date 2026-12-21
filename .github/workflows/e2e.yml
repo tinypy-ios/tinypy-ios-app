@@ -143,6 +143,10 @@ jobs:
         env:
           TINYPY_E2E_RUNS: '1'
           TINYPY_E2E_TEST: ${{ (matrix.attempt == 'wave13' && 'test_wave13_typing.py') || (matrix.attempt == 'stress' && 'test_expand_stress.py') || 'test_typing.py' }}
+          # Register TinyPY + Full Access directly in simulator prefs/TCC before Appium
+          # starts so typing/stress/wave13 jobs skip driving Settings (falls back to UI
+          # if verification fails). lifecycle/migration/screens keep the Settings UI path.
+          TINYPY_E2E_PRESEED_KEYBOARD: '1'
           # The fast-typing record (fast-typing.json) is taken in the attempts named in the
           # repository variable TINYPY_FAST_TYPING, e.g. "3" or "123"; unset: in none. It is
           # a record, not a check, so a re-run can leave it out without a new commit.

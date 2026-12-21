@@ -65,6 +65,8 @@ def read_toggle_events(simulator: Simulator) -> list[dict]:
 def general_settings(
     session: tuple[Simulator, WebDriver],
 ) -> tuple[Simulator, WebDriver]:
+    if getattr(session[0], "preseed_keyboard", False):
+        return session
     # A WDA stall opening Apple's General page is a simulator setup error.
     # Keep registration and every keyboard interaction in the non-retried body.
     run_step = getattr(typing, "run_step", lambda _d, _w, fn: fn())
@@ -82,11 +84,18 @@ def test_expand_collapse_stress(
     """Aim for 40x light + 40x dark within 12 minutes, requiring at least 20x each."""
     simulator, driver = general_settings
     run_step = getattr(typing, "run_step", lambda _d, _w, fn: fn())
-    run_step(
-        driver,
-        "enable keyboard from General",
-        lambda: typing.enable_keyboard_from_general(driver),
-    )
+    if getattr(simulator, "preseed_keyboard", False):
+        run_step(
+            driver,
+            "enable keyboard",
+            lambda: typing.ensure_keyboard_enabled(driver, simulator, artifacts),
+        )
+    else:
+        run_step(
+            driver,
+            "enable keyboard from General",
+            lambda: typing.enable_keyboard_from_general(driver),
+        )
     expand_point: list[tuple[int, int]] = []
 
     def close_editor() -> None:
