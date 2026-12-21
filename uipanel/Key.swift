@@ -791,7 +791,8 @@ struct SymbolsKeyView: View {
             }
             : nil
         ),
-        bubbleBackground: getKeyBackground(colorScheme))
+        bubbleBackground: getKeyBackground(colorScheme)
+      )
       .accessibilityHidden(true)
       .overlay {
         KeycapAccessibility(
@@ -832,7 +833,8 @@ struct NumpadKeyView: View {
               vm.setDisplayMode(.symbol)
             }
             : nil
-        ))
+        )
+      )
       .accessibilityHidden(true)
       .overlay {
         KeycapAccessibility(
@@ -870,7 +872,8 @@ struct LanguageKeyView: View {
       shadow: getShadow(colorScheme),
       action: GestureAction(
         onTap: { activate() },
-        onLongPress: { _ in vm.showLanguageMenu(x, y, width, height) }))
+        onLongPress: { _ in vm.showLanguageMenu(x, y, width, height) })
+    )
     .accessibilityHidden(true)
     .overlay {
       KeycapAccessibility(
@@ -907,7 +910,8 @@ struct PinyinKeyView: View {
         pressedBackground: getKeyBackground(colorScheme, isFunction: true, isPressed: true),
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
-        action: GestureAction(onTap: { activate() }))
+        action: GestureAction(onTap: { activate() })
+      )
       .accessibilityHidden(true)
       .overlay {
         KeycapAccessibility(
