@@ -11,6 +11,7 @@ struct VoiceTextSettingsView: View {
   @State private var model = ""
   @State private var key = ""
   @State private var savedURL: URL?
+  @State private var polishFailure: VoicePolishStatus?
   @State private var error = ""
   @State private var showError = false
 
@@ -54,6 +55,12 @@ struct VoiceTextSettingsView: View {
           }
           TextField("模型名称（可选）", text: $model)
           SecureField("API 密钥（可选）", text: $key)
+          if let failure = polishFailure {
+            Label(failure.reason, systemImage: "exclamationmark.triangle")
+              .font(.footnote)
+              .foregroundStyle(.orange)
+              .accessibilityIdentifier("TinyPYVoicePolishFailure")
+          }
         }
       } footer: {
         if enabled {
@@ -82,6 +89,7 @@ struct VoiceTextSettingsView: View {
   }
 
   private func load() {
+    polishFailure = VoiceTextStore.readPolishFailure()
     guard original == nil else { return }
     let defaults = VoiceTextStore.defaults
     clean = defaults.object(forKey: VoiceTextStore.clean) as? Bool ?? true
@@ -131,6 +139,8 @@ struct VoiceTextSettingsView: View {
         )
       }
       defaults.set(enabled, forKey: VoiceTextStore.enabled)
+      VoiceTextStore.clearPolishFailure()
+      polishFailure = nil
       dismiss()
     } catch {
       self.error = "无法保存热词或密钥，请稍后再试。"

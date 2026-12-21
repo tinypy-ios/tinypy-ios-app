@@ -142,7 +142,13 @@ public struct PrivatePolish: Sendable {
     let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
     defer { session.invalidateAndCancel() }
     let (bytes, response) = try await session.bytes(for: request)
-    guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+    guard let http = response as? HTTPURLResponse else {
+      throw URLError(.badServerResponse)
+    }
+    if http.statusCode == 401 || http.statusCode == 403 {
+      throw URLError(.userAuthenticationRequired)
+    }
+    guard (200...299).contains(http.statusCode) else {
       throw URLError(.badServerResponse)
     }
     var data = Data()

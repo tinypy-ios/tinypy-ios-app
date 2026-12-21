@@ -20,6 +20,9 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   public static let shared = VoiceRuntime()
   // Keep keyboard-extension AI polish bounded so a slow server never stalls insertion.
   static let keyboardPolishTimeout: TimeInterval = 3.0
+  // Wait briefly for in-flight ordinary typing before deciding where a finished transcript goes.
+  static let directDeliveryWaitLimit: TimeInterval = 2.0
+  static let directDeliveryPollInterval: UInt64 = 50_000_000
   @Published private(set) var status = "idle"
   @Published private(set) var message: String?
   @Published private(set) var pendingInsertText: String?
@@ -106,6 +109,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   private var captureGeneration: UInt64 = 0
   private var activeCaptureGeneration: UInt64?
   private var pcm = Data()
+  private var pendingUploadPayload: Data?
   private var startedAt: Date?
   private var stopping = false
   private var fallbackTimer: Timer?
@@ -252,7 +256,8 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     routeA = false
     stopping = false
     startedAt = nil
-    pcm.removeAll(keepingCapacity: true)
+    pcm = Data()
+    pendingUploadPayload = nil
     if hadDirect && pendingFallbackRequest == nil {
       reset()
     }
@@ -323,7 +328,8 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
       useFallback()
       return
     }
-    pcm.removeAll(keepingCapacity: true)
+    pcm = Data()
+    pendingUploadPayload = nil
     routeA = true
     captureRunning = false
     stopping = false
@@ -531,6 +537,14 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     failPending()
   }
 
+  private func uploadPendingPayload() async throws -> String {
+    guard let body = pendingUploadPayload else {
+      throw VoiceRelayError.unavailable
+    }
+    pendingUploadPayload = nil
+    return try await VoiceRelayClient.transcribe(payload: body)
+  }
+
   private func transcribe() {
     guard let request = activeDirectRequest else {
       reset()
@@ -541,22 +555,23 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
       showError("没有录到声音")
       return
     }
-    let audio = Self.wav(pcm)
+    pendingUploadPayload = VoiceRelayClient.body(pcm16kMono: pcm)
+    pcm = Data()
     recognitionTask?.cancel()
     recognitionTask = Task {
       defer {
         if !Task.isCancelled { recognitionTask = nil }
       }
       do {
-        let hints = VoiceTextPipeline.recognitionHints()
-        let raw = try await VoiceRelayClient.transcribe(audio: audio, keywords: hints)
+        guard !Task.isCancelled else { return }
+        let raw = try await self.uploadPendingPayload()
         guard !Task.isCancelled else { return }
         let processed = await VoiceTextPipeline.process(
           raw, polishTimeout: Self.keyboardPolishTimeout
         )
         guard !Task.isCancelled else { return }
         let empty = processed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        deliverResult(empty ? raw : processed, for: request)
+        await deliverDirectResult(empty ? raw : processed, for: request)
       } catch {
         guard !Task.isCancelled, vm.voiceKeyShown,
           activeDirectRequest?.requestID == request.requestID
@@ -567,14 +582,53 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     }
   }
 
-  private func deliverResult(_ text: String, for request: VoiceRequestStamp) {
+  private func waitForDirectDestination(
+    for request: VoiceRequestStamp
+  ) async -> VoiceDestination? {
+    let deadline = ContinuousClock.now.advanced(
+      by: .milliseconds(Int(Self.directDeliveryWaitLimit * 1000))
+    )
+    while !Task.isCancelled, vm.voiceKeyShown,
+      activeDirectRequest?.requestID == request.requestID
+    {
+      if let destination = destinationProvider?() {
+        return destination
+      }
+      if ContinuousClock.now >= deadline { return nil }
+      try? await Task.sleep(nanoseconds: Self.directDeliveryPollInterval)
+    }
+    return nil
+  }
+
+  private func deliverDirectResult(_ text: String, for request: VoiceRequestStamp) async {
+    guard !Task.isCancelled, vm.voiceKeyShown,
+      activeDirectRequest?.requestID == request.requestID
+    else { return }
+    if let destination = await waitForDirectDestination(for: request) {
+      guard !Task.isCancelled, vm.voiceKeyShown,
+        activeDirectRequest?.requestID == request.requestID
+      else { return }
+      deliverResult(text, for: request, currentDestination: destination)
+      return
+    }
+    guard !Task.isCancelled, vm.voiceKeyShown,
+      activeDirectRequest?.requestID == request.requestID
+    else { return }
+    activeDirectRequest = nil
+    presentPendingInsert(text)
+  }
+
+  private func deliverResult(
+    _ text: String, for request: VoiceRequestStamp,
+    currentDestination: VoiceDestination? = nil
+  ) {
     let currentRequestID =
       request.isFallback ? pendingFallbackRequest?.requestID : activeDirectRequest?.requestID
-    let currentDestination = destinationProvider?()
+    let destination = currentDestination ?? destinationProvider?()
     let decision = VoiceDestinationPolicy.decide(
       request: request,
       currentRequestID: currentRequestID,
-      currentDestination: currentDestination,
+      currentDestination: destination,
       voiceEnabled: vm.voiceKeyShown
     )
     if request.isFallback {
@@ -589,7 +643,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
       committingVoiceText = nil
       if inserted {
         reset()
-      } else if vm.voiceKeyShown, destinationProvider?() != nil {
+      } else if vm.voiceKeyShown {
         presentPendingInsert(text)
       } else {
         reset()
@@ -627,7 +681,8 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     routeA = false
     stopping = false
     startedAt = nil
-    pcm.removeAll(keepingCapacity: true)
+    pcm = Data()
+    pendingUploadPayload = nil
     status = "fallback"
     message = "录完后从左上角返回原来的 App"
     TinyPYVoice.clearResult()
@@ -701,7 +756,8 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     routeA = false
     stopping = false
     startedAt = nil
-    pcm.removeAll(keepingCapacity: true)
+    pcm = Data()
+    pendingUploadPayload = nil
     errorGeneration &+= 1
     pendingInsertText = text
     status = "pendingInsert"
@@ -748,28 +804,12 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     captureRunning = false
     stopping = false
     startedAt = nil
-    pcm.removeAll(keepingCapacity: true)
+    pcm = Data()
+    pendingUploadPayload = nil
     pendingInsertText = nil
     status = "idle"
     message = nil
     level = 0
-  }
-
-  private static func wav(_ pcm: Data) -> Data {
-    var output = Data("RIFF".utf8)
-    output.append(contentsOf: UInt32(36 + pcm.count).littleEndianBytes)
-    output.append(contentsOf: Data("WAVEfmt ".utf8))
-    output.append(contentsOf: UInt32(16).littleEndianBytes)
-    output.append(contentsOf: UInt16(1).littleEndianBytes)
-    output.append(contentsOf: UInt16(1).littleEndianBytes)
-    output.append(contentsOf: UInt32(16_000).littleEndianBytes)
-    output.append(contentsOf: UInt32(32_000).littleEndianBytes)
-    output.append(contentsOf: UInt16(2).littleEndianBytes)
-    output.append(contentsOf: UInt16(16).littleEndianBytes)
-    output.append(contentsOf: Data("data".utf8))
-    output.append(contentsOf: UInt32(pcm.count).littleEndianBytes)
-    output.append(pcm)
-    return output
   }
 
   private static let html = """
@@ -938,10 +978,6 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     }
     </script>
     """
-}
-
-extension FixedWidthInteger {
-  fileprivate var littleEndianBytes: [UInt8] { withUnsafeBytes(of: littleEndian) { Array($0) } }
 }
 
 struct VoiceWebView: View {

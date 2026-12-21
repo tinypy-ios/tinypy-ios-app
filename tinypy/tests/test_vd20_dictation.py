@@ -116,18 +116,26 @@ def test_consume_once_from_completion_time(tmp_path, age, valid):
 
 
 def test_undo_requires_verified_suffix_and_unchanged_document():
+    commit_fn = KEYBOARD.split("private func commitVoiceString")[1].split(
+        "public func deleteSurroundingText"
+    )[0]
+    assert "(previous + text).hasSuffix(before)" not in commit_fn
     ordered(
-        KEYBOARD.split("private func commitVoiceString")[1],
+        commit_fn,
+        "let previousSelected = hostTextSelected()",
+        "let previousBefore = hostTextBefore()",
+        "let previousAfter = hostTextAfter()",
         "commitString(text)",
+        "previousSelected?.isEmpty != false",
+        "before == expectedBefore",
+        "before.count == baseBefore.count + text.count",
         "before.hasSuffix(text)",
-        "(previous + text).hasSuffix(before)",
-        "(previous + text).count == previous.count + text.count",
+        "after == previousAfter",
         "offerUndo",
         "self.currentVoiceDestination() == destination",
         "self.hostTextSelected()?.isEmpty != false",
-        "self.hostTextBefore() == before",
+        "self.hostTextBefore() == current",
         "self.hostTextAfter() == after",
-        "for _ in text",
         "self.textDocumentProxy.deleteBackward()",
     )
     assert (
@@ -191,6 +199,8 @@ final class Host {
   var documentContextBeforeInput: String? = "原文"
   var documentContextAfterInput: String? = "结尾"
   var selectedText: String?
+  var hasText = true
+  func hostHasText() -> Bool? { hasText }
   func hostTextBefore() -> String? { documentContextBeforeInput }
   func hostTextAfter() -> String? { documentContextAfterInput }
   func hostTextSelected() -> String? { selectedText }
@@ -198,21 +208,32 @@ final class Host {
   func currentVoiceDestination() -> VoiceDestination? {
     VoiceDestination(documentIdentifier: document, appearanceGeneration: appearanceGeneration)
   }
-  func commitString(_ text: String) { documentContextBeforeInput?.append(text) }
-  func deleteBackward() { _ = documentContextBeforeInput?.popLast() }
+  var onCommit: ((String) -> Void)?
+  var onDelete: (() -> Void)?
+  func commitString(_ text: String) {
+    if let onCommit { onCommit(text); return }
+    documentContextBeforeInput = (documentContextBeforeInput ?? "") + text
+    hasText = true
+  }
+  func deleteBackward() {
+    if let onDelete { onDelete(); return }
+    _ = documentContextBeforeInput?.popLast()
+  }
   func observeCurrentDocumentState() {}
   func recordOwnDocumentContext() {}
   func updateTextIsEmpty() {}
-  func insert() {
-    precondition(commitVoiceString("语音👩🏽‍💻", expectedDestination: nil, requireSameAppearance: false))
+  func insert(_ text: String = "语音👩🏽‍💻") {
+    precondition(commitVoiceString(text, expectedDestination: nil, requireSameAppearance: false))
   }
 """
         + commit
         + """
 }
 for edit in 0...5 {
+  VoiceRuntime.shared.action = nil
   let host = Host()
   host.insert()
+  precondition(VoiceRuntime.shared.action != nil)
   switch edit {
   case 1: host.document = "B"
   case 2: host.appearanceGeneration += 1
@@ -225,6 +246,90 @@ for edit in 0...5 {
   VoiceRuntime.shared.action?()
   precondition(host.documentContextBeforeInput == (edit == 0 ? "原文" : old))
 }
+
+// Refused insertion with equal suffix ("好" / "好") must never offer undo or delete original.
+VoiceRuntime.shared.action = nil
+let refused = Host()
+refused.documentContextBeforeInput = "好"
+refused.documentContextAfterInput = nil
+refused.onCommit = { _ in }
+refused.insert("好")
+precondition(VoiceRuntime.shared.action == nil)
+precondition(refused.documentContextBeforeInput == "好")
+
+// Repeated text ("好" + "好" -> "好好") offers undo and removes only the inserted "好".
+VoiceRuntime.shared.action = nil
+let repeated = Host()
+repeated.documentContextBeforeInput = "好"
+repeated.documentContextAfterInput = nil
+repeated.insert("好")
+precondition(VoiceRuntime.shared.action != nil)
+precondition(repeated.documentContextBeforeInput == "好好")
+VoiceRuntime.shared.action?()
+precondition(repeated.documentContextBeforeInput == "好")
+
+// Delayed insertion (proxy unchanged right after commit) must not offer undo.
+VoiceRuntime.shared.action = nil
+let delayed = Host()
+delayed.documentContextBeforeInput = "原文"
+delayed.onCommit = { _ in }
+delayed.insert("你好")
+precondition(VoiceRuntime.shared.action == nil)
+delayed.documentContextBeforeInput = "原文你好"
+VoiceRuntime.shared.action?()
+precondition(delayed.documentContextBeforeInput == "原文你好")
+
+// Replaced selection must not offer undo even if before grows by text.
+VoiceRuntime.shared.action = nil
+let replaced = Host()
+replaced.documentContextBeforeInput = "你好"
+replaced.selectedText = "世界"
+replaced.onCommit = { text in
+  replaced.selectedText = nil
+  replaced.documentContextBeforeInput = (replaced.documentContextBeforeInput ?? "") + text
+}
+replaced.insert("世界")
+precondition(VoiceRuntime.shared.action == nil)
+
+// Cut-off/truncated context before cursor must not offer undo.
+VoiceRuntime.shared.action = nil
+let truncated = Host()
+truncated.documentContextBeforeInput = "abcdef"
+truncated.onCommit = { text in
+  let combined = (truncated.documentContextBeforeInput ?? "") + text
+  truncated.documentContextBeforeInput = String(combined.suffix(6))
+}
+truncated.insert("gh")
+precondition(VoiceRuntime.shared.action == nil)
+
+// Mid-deletion mismatch stops immediately without deleting older text.
+VoiceRuntime.shared.action = nil
+let midChange = Host()
+midChange.documentContextBeforeInput = "原文"
+midChange.insert("你好")
+precondition(VoiceRuntime.shared.action != nil)
+var deletes = 0
+midChange.onDelete = {
+  deletes += 1
+  _ = midChange.documentContextBeforeInput?.popLast()
+  if deletes == 1 {
+    midChange.documentContextAfterInput = "改动"
+  }
+}
+VoiceRuntime.shared.action?()
+precondition(deletes == 1)
+precondition(midChange.documentContextBeforeInput == "原文你")
+
+// Empty field insertion (previousBefore == nil, hasText == false) offers safe undo.
+VoiceRuntime.shared.action = nil
+let emptyField = Host()
+emptyField.documentContextBeforeInput = nil
+emptyField.documentContextAfterInput = nil
+emptyField.hasText = false
+emptyField.insert("你好")
+precondition(VoiceRuntime.shared.action != nil)
+VoiceRuntime.shared.action?()
+precondition((emptyField.documentContextBeforeInput ?? "").isEmpty)
 """,
     )
 

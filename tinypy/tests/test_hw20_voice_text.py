@@ -49,12 +49,15 @@ def test_storage_and_transport():
     assert "writingItemAt: appGroup" in store
     assert "wordsLimit = 64 * 1024" in store
     assert "kSecAttrAccessibleWhenUnlockedThisDeviceOnly" in store
+    assert "kSecAttrAccessGroup" in store
+    assert "TinyPYAppGroupIdentifier" in store
     assert "UserDefaults(suiteName: group)" in store
     client = (VOICE / "PrivatePolish.swift").read_text()
     assert "willPerformHTTPRedirection" in client and "completionHandler(nil)" in client
     assert "delegate: NoRedirect()" in client
     assert "timeoutIntervalForResource = request.timeoutInterval + 3" in client
     assert "data.count < TinyPyVoicePolish.maxResponseBytes" in client
+    assert "URLError(.userAuthenticationRequired)" in client
     pipeline = (VOICE / "VoiceTextPipeline.swift").read_text()
     assert "static func process(_ text: String) async -> String" in pipeline
     assert "defaults.bool(forKey: VoiceTextStore.enabled)" in pipeline
@@ -209,6 +212,29 @@ import Foundation
       return "太晚了。"
     }
     precondition(slow == local)
+    // Major 7: deduplicated rules, rule cap, and bounded expansion fallback to original text.
+    let dupRules = Array(repeating: "甲=甲甲", count: 25).joined(separator: "\n")
+    let dupHW = HW(dupRules, table: table)
+    precondition(dupHW.rules.directed.count == 1)
+    precondition(try dupHW.apply("甲") == "甲甲")
+    let chain = [
+      "甲=乙乙", "乙=丙丙", "丙=丁丁", "丁=戊戊", "戊=己己",
+      "己=庚庚", "庚=辛辛", "辛=壬壬", "壬=癸癸", "癸=子子",
+    ].joined(separator: "\n")
+    precondition(try HW(chain, table: table).apply("甲") == "甲")
+    let giantRule = "甲=" + String(repeating: "乙", count: 400)
+    precondition(try HW(giantRule, table: table).apply("甲") == "甲")
+    let manyRules = (0..<600).map { "w\($0)=r\($0)" }.joined(separator: "\n")
+    precondition(HW(manyRules, table: table).rules.directed.count <= HW.maxRuleCount)
+    // Major 4: runWithOutcome reports failure reason while returning local text.
+    let authFail = await VoiceTextPipeline.runWithOutcome(
+      raw, hotwords: hw, clean: true, enabled: true
+    ) { _, _ in throw URLError(.userAuthenticationRequired) }
+    precondition(authFail.text == local && authFail.failureReason != nil)
+    let okOutcome = await VoiceTextPipeline.runWithOutcome(
+      raw, hotwords: hw, clean: true, enabled: true
+    ) { text, _ in text + "。" }
+    precondition(okOutcome.text == local + "。" && okOutcome.failureReason == nil)
   }
 }
 """

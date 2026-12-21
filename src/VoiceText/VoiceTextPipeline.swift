@@ -1,5 +1,17 @@
 import Foundation
 
+public struct VoicePolishOutcome: Equatable, Sendable {
+  public let text: String
+  public let attemptedPolish: Bool
+  public let failureReason: String?
+
+  public init(text: String, attemptedPolish: Bool = false, failureReason: String? = nil) {
+    self.text = text
+    self.attemptedPolish = attemptedPolish
+    self.failureReason = failureReason
+  }
+}
+
 public enum VoiceTextPipeline {
   #if os(iOS)
     private static func tableURL() -> URL? {
@@ -18,12 +30,6 @@ public enum VoiceTextPipeline {
       return (try? TinyPyVoiceHotwords.loadTable(url, for: characters)) ?? [:]
     }
 
-    public static func recognitionHints() -> [String] {
-      guard let raw = try? VoiceTextStore.read(), !raw.isEmpty else { return [] }
-      let table = loadTable(for: Set(raw))
-      return TinyPyVoiceHotwords(raw, table: table).rules.vocabularyTerms
-    }
-
     public static func process(_ text: String) async -> String {
       await process(text, polishTimeout: nil)
     }
@@ -38,15 +44,49 @@ public enum VoiceTextPipeline {
       let enabled = defaults.bool(forKey: VoiceTextStore.enabled)
       let address = defaults.string(forKey: VoiceTextStore.address) ?? ""
       let model = defaults.string(forKey: VoiceTextStore.model) ?? ""
-      return await run(
+      let outcome = await runWithOutcome(
         text, hotwords: hotwords, clean: clean, enabled: enabled, polishTimeout: polishTimeout
       ) { local, terms in
         guard let url = PrivatePolish.endpoint(address) else { throw URLError(.badURL) }
         let client = try PrivatePolish(url: url, model: model, key: VoiceTextStore.key(for: url))
         return try await client.send(local, vocabulary: terms, maxTimeout: polishTimeout)
       }
+      if outcome.attemptedPolish {
+        if let reason = outcome.failureReason {
+          VoiceTextStore.recordPolishFailure(reason)
+        } else {
+          VoiceTextStore.clearPolishFailure()
+        }
+      }
+      return outcome.text
     }
   #endif
+
+  public static func failureReason(for error: Error) -> String {
+    if let urlError = error as? URLError {
+      switch urlError.code {
+      case .userAuthenticationRequired:
+        return "上次 AI 润色认证失败，请检查 API 密钥，已改用本机纠错。"
+      case .badURL:
+        return "上次 AI 润色地址无效，请检查服务地址，已改用本机纠错。"
+      case .timedOut:
+        return "上次 AI 润色超时，已改用本机纠错。"
+      case .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost,
+        .networkConnectionLost, .dnsLookupFailed, .secureConnectionFailed,
+        .serverCertificateUntrusted, .serverCertificateHasBadDate,
+        .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
+        return "上次 AI 润色无法连接服务，已改用本机纠错。"
+      case .dataLengthExceedsMaximum, .cannotParseResponse, .badServerResponse:
+        return "上次 AI 润色服务返回异常，已改用本机纠错。"
+      default:
+        return "上次 AI 润色失败，已改用本机纠错。"
+      }
+    }
+    if error is CocoaError {
+      return "上次 AI 润色无法读取 API 密钥，请重新保存，已改用本机纠错。"
+    }
+    return "上次 AI 润色失败，已改用本机纠错。"
+  }
 
   private static func runWithTimeout(
     _ timeout: TimeInterval,
@@ -67,21 +107,25 @@ public enum VoiceTextPipeline {
     }
   }
 
-  public static func run(
+  public static func runWithOutcome(
     _ text: String, hotwords: TinyPyVoiceHotwords, clean: Bool, enabled: Bool,
     polishTimeout: TimeInterval? = nil,
     polish: @escaping @Sendable (String, [String]) async throws -> String
-  ) async -> String {
+  ) async -> VoicePolishOutcome {
     let local: String
     do {
       let corrected = try hotwords.apply(text)
       local = clean ? TinyPyVoicePolish.cleanSpokenFillers(corrected) : corrected
     } catch {
-      return text
+      return VoicePolishOutcome(text: text)
     }
-    guard !local.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return text }
-    guard !Task.isCancelled else { return local }
-    guard enabled, local.count >= TinyPyVoicePolish.minPolishChars else { return local }
+    guard !local.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return VoicePolishOutcome(text: text)
+    }
+    guard !Task.isCancelled else { return VoicePolishOutcome(text: local) }
+    guard enabled, local.count >= TinyPyVoicePolish.minPolishChars else {
+      return VoicePolishOutcome(text: local)
+    }
     let terms = hotwords.rules.vocabularyTerms
     do {
       let result: String
@@ -90,11 +134,30 @@ public enum VoiceTextPipeline {
       } else {
         result = try await polish(local, terms)
       }
-      guard !Task.isCancelled, TinyPyVoicePolish.isSanePolish(rawText: local, polishedText: result)
-      else { return local }
-      return result
+      guard !Task.isCancelled else { return VoicePolishOutcome(text: local) }
+      guard TinyPyVoicePolish.isSanePolish(rawText: local, polishedText: result) else {
+        return VoicePolishOutcome(
+          text: local, attemptedPolish: true,
+          failureReason: "上次 AI 润色结果未通过安全检查，已改用本机纠错。"
+        )
+      }
+      return VoicePolishOutcome(text: result, attemptedPolish: true)
     } catch {
-      return local
+      if Task.isCancelled { return VoicePolishOutcome(text: local) }
+      return VoicePolishOutcome(
+        text: local, attemptedPolish: true, failureReason: failureReason(for: error)
+      )
     }
+  }
+
+  public static func run(
+    _ text: String, hotwords: TinyPyVoiceHotwords, clean: Bool, enabled: Bool,
+    polishTimeout: TimeInterval? = nil,
+    polish: @escaping @Sendable (String, [String]) async throws -> String
+  ) async -> String {
+    await runWithOutcome(
+      text, hotwords: hotwords, clean: clean, enabled: enabled,
+      polishTimeout: polishTimeout, polish: polish
+    ).text
   }
 }
