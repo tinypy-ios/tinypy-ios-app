@@ -31,6 +31,8 @@
 3. **出故障最多重跑 2 次。** 任务跑了之后失败，最多重跑 2 次；还不行就停下查原因，不再整轮重来。排队没分到 Mac、0 步就被取消的任务不占 Mac 时间，可以重排，最多 5 次。
 4. **付费 Mac**：只有 `xcode-27-xlarge` 装了 Xcode 27，标价 $0.102/分钟。只给单个任务用（用 `runner` 输入），整轮不用。机主定的上限是 $10，所以单次最多约 85 分钟，到点自动取消。
 
+5. **先上真机，再公开**（2026-12-22）。`device-ipa` 只装到登记过的测试 iPhone，只要求 CI 通过，不等模拟器测试；在真机上打过字、查过新功能，再发 TestFlight 公开版。TestFlight 和正式包的检查不变，仍要 1 遍打字测试。
+
 ## 怎么跑
 
 发版（CI 通过后）：
@@ -44,4 +46,4 @@ gh workflow run e2e.yml -R tinypy-ios/tinypy-ios-app --ref tinypy -f ci_run_id=<
 - 只跑 Duo 截图：`-f screens_roles='["duo"]'`
 - 单个任务用付费 Mac：加 `-f runner=xcode-27-xlarge`（注意上限）
 
-发版检查（`release.yml` 的 `check-release-inputs`）认的就是上面这一套：1 遍打字、压力测试、`lifecycle`、`standard` 和 `duo` 截图；运行里有迁移任务时，三段也都要过。免费 Mac 跑不了的必需任务，只有机主同意时才能用 `waive_reason` 放行，原因写进发版日志。
+发版检查（`release.yml` 的 `check-release-inputs`）认的就是上面这一套：1 遍打字、压力测试、`lifecycle`、`standard` 和 `duo` 截图；运行里有迁移任务时，三段也都要过。免费 Mac 跑不了的必需任务要用 `waive_reason` 放行时，写明是谁决定的、为什么、用什么代替；机主对某一版的同意不沿用到下一版。

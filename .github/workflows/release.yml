@@ -24,7 +24,7 @@ on:
         description: Successful tinypy ci run ID (check-release-inputs, release, device-ipa, or testflight)
         type: string
       e2e_run_ids:
-        description: E2E run IDs for that build (one typing pass; lifecycle, stress, standard and Duo screens per run; migration parts a-c when the run has them)
+        description: E2E run IDs for that build, not used by device-ipa (one typing pass; lifecycle, stress, standard and Duo screens per run; migration parts a-c when the run has them)
         type: string
       waive_reason:
         description: Owner decision that lets required e2e scenarios that did not pass through (logged; needs one typing pass)
@@ -93,11 +93,19 @@ jobs:
           CI_RUN_ID: ${{ inputs.ci_run_id }}
           E2E_RUN_IDS: ${{ inputs.e2e_run_ids }}
           WAIVE_REASON: ${{ inputs.waive_reason }}
+          OPERATION: ${{ inputs.operation }}
         run: |
+          # device-ipa installs on the registered test iPhones only, so it needs the
+          # CI build but no simulator pass: the phone test comes before TestFlight.
+          if [[ "$OPERATION" == device-ipa ]]; then
+            evidence=(--device-test)
+          else
+            evidence=(--e2e-run-ids "$E2E_RUN_IDS" --waive-reason "$WAIVE_REASON")
+          fi
           python3 -B scripts/check_release_inputs.py --dry-run \
             --repository "$GITHUB_REPOSITORY" --ci-run-id "$CI_RUN_ID" \
-            --e2e-run-ids "$E2E_RUN_IDS" --bundle-identifier "$BUNDLE_IDENTIFIER" \
-            --output "$RUNNER_TEMP/tinypy-release-inputs" --waive-reason "$WAIVE_REASON"
+            --bundle-identifier "$BUNDLE_IDENTIFIER" \
+            --output "$RUNNER_TEMP/tinypy-release-inputs" "${evidence[@]}"
 
       - name: Install signing dependencies
         run: |

@@ -460,3 +460,37 @@ def test_run_artifacts_paginates_past_100(monkeypatch):
 
     monkeypatch.setattr(release_inputs, "api", fake_api)
     assert release_inputs.run_artifacts("owner/repo", "999") == [{"id": 1}, {"id": 2}, {"id": 3}]
+
+
+def test_device_test_checks_the_ci_build_without_any_e2e_run(monkeypatch, tmp_path, capsys):
+    downloads = []
+    info = {"head_branch": "tinypy", "conclusion": "success", "head_sha": CI_SHA, "run_attempt": 1}
+    job = {"name": "build (OS64)", "conclusion": "success"}
+    monkeypatch.setattr(release_inputs, "run_info", lambda *args: info)
+    monkeypatch.setattr(release_inputs, "latest_jobs", lambda *args: {"build (OS64)": job})
+    monkeypatch.setattr(release_inputs, "check_source", lambda *args, **kwargs: None)
+    monkeypatch.setattr(release_inputs, "unpack_device", lambda *args: None)
+
+    def download(repo, run_id, name, root, job):
+        root.mkdir()
+        (root / "source.txt").write_text("", encoding="utf-8")
+        downloads.append(name)
+
+    monkeypatch.setattr(release_inputs, "download", download)
+    release_inputs.check_release_inputs(
+        "owner/repo", RUN, [], "app.tinypy.ios", tmp_path / "phone", device_test=True
+    )
+    assert downloads == ["os64-signing-app", "Fcitx5.ipa"]
+    assert "not for TestFlight or release" in capsys.readouterr().out
+    # The same call without the flag still refuses: nothing reaches others untested.
+    with pytest.raises(release_inputs.InputError, match="need at least 1"):
+        release_inputs.check_release_inputs(
+            "owner/repo", RUN, [], "app.tinypy.ios", tmp_path / "release", waive_reason="owner"
+        )
+
+
+def test_only_the_device_ipa_operation_skips_the_e2e_runs():
+    workflow = (SCRIPTS.parent / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert workflow.count("--device-test") == 1
+    guard = workflow.split("--device-test", 1)[0].rsplit("if [[", 1)[1]
+    assert guard.startswith(' "$OPERATION" == device-ipa ]]; then')

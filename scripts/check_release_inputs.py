@@ -333,9 +333,13 @@ def unpack_device(root, ipa, bundle_id):
 
 
 def check_release_inputs(
-    repo, ci_run_id, e2e_run_ids, bundle_id, output, waive_reason=""
+    repo, ci_run_id, e2e_run_ids, bundle_id, output, waive_reason="", device_test=False
 ):
-    """With waive_reason set (an owner decision, quoted in the release log), required
+    """With device_test set, only the CI build is checked: that IPA installs on the
+    registered test iPhones alone, and typing on a real phone is the test it is for.
+    Anything given to other people (release, TestFlight) needs the e2e runs below.
+
+    With waive_reason set (who decided and why, quoted in the release log), required
     scenarios that did not pass are listed as waived instead of blocking, and one
     verified typing pass is enough. Every scenario that did pass is still verified."""
     ci_info = run_info(repo, ci_run_id, CI_WORKFLOW, {"push", "workflow_dispatch"})
@@ -427,7 +431,7 @@ def check_release_inputs(
             )
             (passes if test_name == "test_typing" else required_passes).append(verified)
     need = TYPING_PASSES
-    if len(passes) < need:
+    if len(passes) < need and not device_test:
         raise InputError(
             f"verified {len(passes)} typing passes for CI {ci_run_id}; need at least {need}"
         )
@@ -448,6 +452,11 @@ def check_release_inputs(
     print(
         f"CI {ci_run_id} @ {ci_sha}: OS64 archive and unsigned IPA checked and unpacked"
     )
+    if device_test:
+        print(
+            "Test iPhone build: simulator e2e not checked; not for TestFlight or release"
+        )
+        return
     print(
         f"Verified {len(passes)} typing passes and {len(required_passes)} "
         "lifecycle, stress, screen and (when run) migration passes:"
@@ -455,7 +464,7 @@ def check_release_inputs(
     for verified in passes + required_passes:
         print(f"  {verified}")
     if waive_reason:
-        print(f"WAIVED by owner decision: {waive_reason}")
+        print(f"WAIVED: {waive_reason}")
         for line in waived:
             print(f"  waived: {line}")
 
@@ -467,16 +476,27 @@ def main():
     )
     parser.add_argument("--repository", required=True)
     parser.add_argument("--ci-run-id", required=True)
-    parser.add_argument("--e2e-run-ids", required=True)
+    parser.add_argument("--e2e-run-ids", default="")
     parser.add_argument("--bundle-identifier", default="app.tinypy.ios")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
         "--waive-reason",
         default="",
-        help="owner decision that lets failed required scenarios through (logged)",
+        help="who decided, and why, to let failed required scenarios through (logged)",
+    )
+    parser.add_argument(
+        "--device-test",
+        action="store_true",
+        help="IPA for the registered test iPhones only: check the CI build, no e2e runs",
     )
     args = parser.parse_args()
-    runs = [value.strip() for value in args.e2e_run_ids.split(",")]
+    if args.device_test and (args.e2e_run_ids.strip() or args.waive_reason.strip()):
+        parser.error("--device-test takes no e2e run IDs and no waive reason")
+    runs = (
+        []
+        if args.device_test
+        else [value.strip() for value in args.e2e_run_ids.split(",")]
+    )
     if not all(RUN_ID.fullmatch(value) for value in [args.ci_run_id, *runs]):
         parser.error(
             "enter a numeric CI run ID and one or more comma-separated numeric e2e run IDs"
@@ -491,6 +511,7 @@ def main():
             args.bundle_identifier,
             args.output,
             args.waive_reason.strip(),
+            args.device_test,
         )
     except (
         OSError,
