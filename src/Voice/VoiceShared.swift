@@ -143,12 +143,19 @@ public enum TinyPYVoice {
   }
 
   public static var enabled: Bool {
-    guard let value = read("voice_enabled.txt") else { return appGroupAvailable }
+    guard let value = read("voice_enabled.txt") else { return false }
     return value.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
   }
 
   public static var useRelay: Bool {
-    get { VoiceRelayConfig.isConfigured && read("voice_route.txt") == "relay" }
+    get {
+      guard VoiceRelayConfig.isConfigured else { return false }
+      guard
+        let value = read("voice_route.txt")?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !value.isEmpty
+      else { return true }
+      return value != "apple"
+    }
     set { write(newValue ? "relay" : "apple", "voice_route.txt") }
   }
 
@@ -267,5 +274,95 @@ public enum TinyPYVoice {
     guard appGroupAvailable else { return }
     try? FileManager.default.removeItem(at: file("voice_result.json"))
     try? FileManager.default.removeItem(at: file("voice_result.txt"))
+  }
+}
+
+public enum AppleSpeechError: Error, Equatable, Sendable {
+  case permissionDenied
+  case serviceUnavailable
+  case nothingHeard
+  case recognitionFailed(domain: String, code: Int, description: String)
+
+  public static func category(for error: Error) -> AppleSpeechErrorCategory {
+    AppleSpeechErrorCategory.classify(error)
+  }
+
+  public static func errorMessage(for error: Error) -> String {
+    category(for: error).message
+  }
+}
+
+public enum AppleSpeechErrorCategory: String, Equatable, Sendable {
+  case permissionDenied
+  case serviceUnavailable
+  case nothingHeard
+  case other
+
+  public var message: String {
+    switch self {
+    case .permissionDenied:
+      return "请在 iPhone 设置中允许 TinyPY 使用语音识别"
+    case .serviceUnavailable:
+      return "苹果语音识别暂时不可用，请检查网络或稍后再试"
+    case .nothingHeard:
+      return "没有听到说话内容，请重试"
+    case .other:
+      return "语音识别失败，请稍后再试"
+    }
+  }
+
+  public static func classify(_ error: Error) -> AppleSpeechErrorCategory {
+    if let speechError = error as? AppleSpeechError {
+      switch speechError {
+      case .permissionDenied:
+        return .permissionDenied
+      case .serviceUnavailable:
+        return .serviceUnavailable
+      case .nothingHeard:
+        return .nothingHeard
+      case .recognitionFailed(let domain, let code, let description):
+        return classify(domain: domain, code: code, description: description)
+      }
+    }
+    let nsError = error as NSError
+    return classify(
+      domain: nsError.domain, code: nsError.code, description: nsError.localizedDescription
+    )
+  }
+
+  public static func classify(
+    domain: String, code: Int, description: String
+  ) -> AppleSpeechErrorCategory {
+    let lower = description.lowercased()
+    if domain == NSURLErrorDomain {
+      return .serviceUnavailable
+    }
+    if domain == "kAFAssistantErrorDomain" {
+      switch code {
+      case 201, 1700:
+        return .permissionDenied
+      case 1110:
+        return .nothingHeard
+      case 4, 7, 209, 1100, 1101, 1107:
+        return .serviceUnavailable
+      default:
+        break
+      }
+    }
+    if lower.contains("no speech") {
+      return .nothingHeard
+    }
+    if lower.contains("denied") || lower.contains("not authorized")
+      || lower.contains("restricted") || lower.contains("dictation is disabled")
+    {
+      return .permissionDenied
+    }
+    if lower.contains("network") || lower.contains("internet") || lower.contains("offline")
+      || lower.contains("unavailable") || lower.contains("connection")
+      || lower.contains("service") || lower.contains("timed out")
+    {
+      return .serviceUnavailable
+    }
+    return .other
   }
 }

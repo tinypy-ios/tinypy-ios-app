@@ -16,6 +16,11 @@
   <string>@BUNDLE_IDENTIFIER@.@keyboard@</string>
   <key>TinyPYAppGroupIdentifier</key>
   <string>@APP_GROUP_IDENTIFIER@</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
   <key>CFBundleName</key>
   <string>@keyboard_display_name@</string>
   <key>CFBundleDisplayName</key>

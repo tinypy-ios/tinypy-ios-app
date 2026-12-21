@@ -1,24 +1,23 @@
 import Foundation
 import Security
-import SwiftUtil
 
-enum VoiceTextStore {
-  static let clean = "tinypy.voice.fillerCleanEnabled"
-  static let enabled = "tinypy.voice.privatePolishEnabled"
-  static let address = "tinypy.voice.privatePolishUrl"
-  static let model = "tinypy.voice.privatePolishModel"
+public enum VoiceTextStore {
+  public static let clean = "tinypy.voice.fillerCleanEnabled"
+  public static let enabled = "tinypy.voice.privatePolishEnabled"
+  public static let address = "tinypy.voice.privatePolishUrl"
+  public static let model = "tinypy.voice.privatePolishModel"
 
-  static var defaults: UserDefaults {
+  public static var defaults: UserDefaults {
     guard appGroupAvailable,
       let group = Bundle.main.object(forInfoDictionaryKey: "TinyPYAppGroupIdentifier") as? String
     else { return .standard }
     return UserDefaults(suiteName: group) ?? .standard
   }
 
-  static let rulesFile = appGroupData.appendingPathComponent("rime", isDirectory: true)
+  public static let rulesFile = appGroupData.appendingPathComponent("rime", isDirectory: true)
     .appendingPathComponent(TinyPyVoiceHotwords.fileName)
 
-  static func read() throws -> String {
+  public static func read() throws -> String {
     do {
       return try String(contentsOf: rulesFile, encoding: .utf8)
     } catch CocoaError.fileReadNoSuchFile {
@@ -26,10 +25,10 @@ enum VoiceTextStore {
     }
   }
 
-  static let wordsLimit = 64 * 1024
+  public static let wordsLimit = 64 * 1024
 
   // Sync coordinates its updates on the group root as well.
-  static func save(_ normalized: String, replacing original: String) throws -> Bool {
+  public static func save(_ normalized: String, replacing original: String) throws -> Bool {
     var coordinationError: NSError?
     var result: Result<Bool, Error>?
     let write: (URL) -> Void = { _ in
@@ -59,7 +58,7 @@ enum VoiceTextStore {
     ]
   }
 
-  static func key(for url: URL) throws -> String {
+  public static func key(for url: URL) throws -> String {
     var lookup = query(url)
     lookup[kSecReturnData as String] = true
     var item: CFTypeRef?
@@ -71,7 +70,7 @@ enum VoiceTextStore {
     return value
   }
 
-  static func saveKey(_ value: String, for url: URL) throws {
+  public static func saveKey(_ value: String, for url: URL) throws {
     var lookup = query(url)
     if value.isEmpty {
       let status = SecItemDelete(lookup as CFDictionary)

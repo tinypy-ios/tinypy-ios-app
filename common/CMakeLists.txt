@@ -1,4 +1,4 @@
-add_library(SwiftUtil util.swift TinyPYFullAccessProbe.swift logging.swift locale.swift ClipboardStore.swift ClipboardSync.swift ClipboardTransport.swift ClipboardSuggestion.swift ClipboardShare.swift ClipboardEdit.swift "${PROJECT_SOURCE_DIR}/src/Voice/VoiceShared.swift" "${PROJECT_SOURCE_DIR}/src/Voice/VoiceRelayClient.swift")
+add_library(SwiftUtil util.swift TinyPYFullAccessProbe.swift logging.swift locale.swift ClipboardStore.swift ClipboardSync.swift ClipboardTransport.swift ClipboardSuggestion.swift ClipboardShare.swift ClipboardEdit.swift "${PROJECT_SOURCE_DIR}/src/Voice/VoiceShared.swift" "${PROJECT_SOURCE_DIR}/src/Voice/VoiceRelayClient.swift" "${PROJECT_SOURCE_DIR}/src/VoiceText/PrivatePolish.swift" "${PROJECT_SOURCE_DIR}/src/VoiceText/TinyPyVoiceHotwords.swift" "${PROJECT_SOURCE_DIR}/src/VoiceText/TinyPyVoicePolish.swift" "${PROJECT_SOURCE_DIR}/src/VoiceText/VoiceTextPipeline.swift" "${PROJECT_SOURCE_DIR}/src/VoiceText/VoiceTextStore.swift")
 if (TINYPY_VOICE_RELAY_ENABLED)
     target_sources(SwiftUtil PRIVATE "${TINYPY_VOICE_RELAY_SOURCE}")
     target_compile_options(SwiftUtil PUBLIC "$<$<COMPILE_LANGUAGE:Swift>:-DTINYPY_VOICE_RELAY>")
@@ -40,6 +40,7 @@ target_link_libraries(FcitxRuntime
     SwiftUtil
     FcitxProtocol
     "-framework AVFoundation"
+    "-framework Security"
     "-framework WebKit"
 )
 # Export the complete shared API, including backup methods used only by the app.

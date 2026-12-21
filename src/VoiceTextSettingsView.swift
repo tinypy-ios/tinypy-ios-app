@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftUtil
 
 struct VoiceTextSettingsView: View {
   @Environment(\.dismiss) private var dismiss
@@ -44,8 +45,12 @@ struct VoiceTextSettingsView: View {
               key = ""
             }
           if !address.isEmpty && endpoint == nil {
-            Text("请输入内网 IP、.local 或 .ts.net 地址。")
-              .foregroundStyle(.red)
+            Text(
+              PrivatePolish.needsHTTPS(address)
+                ? ".ts.net 地址需使用 https://；若服务为 HTTP，请改填 Tailscale IP。"
+                : "请输入内网 IP、.local 或 https://…ts.net 地址。"
+            )
+            .foregroundStyle(.red)
           }
           TextField("模型名称（可选）", text: $model)
           SecureField("API 密钥（可选）", text: $key)

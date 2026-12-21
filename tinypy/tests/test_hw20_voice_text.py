@@ -24,8 +24,11 @@ def test_voice_bundle():
     assert rows["了"].split() == ["le", "liao"]
     assert rows["极"] == rows["集"] and rows["卖"] == rows["迈"]
     cmake = (SRC / "CMakeLists.txt").read_text()
-    for path in [SRC / "VoiceTextSettingsView.swift", *VOICE.glob("*.swift")]:
-        assert path.relative_to(SRC).as_posix() in cmake
+    common_cmake = (SRC.parent / "common" / "CMakeLists.txt").read_text()
+    combined_cmake = cmake + "\n" + common_cmake
+    assert "VoiceTextSettingsView.swift" in cmake
+    for path in VOICE.glob("*.swift"):
+        assert path.relative_to(SRC).as_posix() in combined_cmake
     assert (
         'copy_to(app copy "${CMAKE_CURRENT_SOURCE_DIR}/VoiceText/char_pinyin.tsv"'
         in cmake
@@ -140,17 +143,23 @@ import Foundation
       precondition(P.cleanSpokenFillers(text) == text)
     }
     for host in ["10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.8", "100.64.0.0",
-                 "100.127.255.255", "mac.local", "one.two.ts.net", "MAC.LOCAL:8080"] {
+                 "100.127.255.255", "mac.local", "https://one.two.ts.net", "MAC.LOCAL:8080"] {
       precondition(PrivatePolish.endpoint(host)?.path == "/v1/chat/completions", host)
     }
     for host in ["10.0.0.1.evil.com", "10.0.0.1@evil.com", "evil.com@10.1.2.3", "127.0.0.1",
                  "10.1.1.256", "10.1", "010.0.0.1", "100.63.255.255", "100.128.0.0",
                  "172.15.0.1", "172.32.0.1", "192.169.0.1", "evil.com", "x.local.evil.com",
                  "x.ts.net.evil.org", "ts.net", ".local", "a..local", "bad-.local", "[::1]",
+                 "one.two.ts.net", "http://one.two.ts.net", "http://one.two.ts.net:8080",
                  "https://10.0.0.1:65536", "ftp://a.local", "10.0.0.1#@bad", "10.0.0.1%2eevil.com",
                  "10.0.0.1\\@evil.org", "a.local:0", "10.0.0.1?url=http://evil.org"] {
       precondition(PrivatePolish.endpoint(host) == nil, host)
     }
+    precondition(PrivatePolish.needsHTTPS("one.two.ts.net"))
+    precondition(PrivatePolish.needsHTTPS("http://one.two.ts.net:8080"))
+    precondition(!PrivatePolish.needsHTTPS("https://one.two.ts.net"))
+    precondition(!PrivatePolish.needsHTTPS("evil.com"))
+    precondition(!PrivatePolish.needsHTTPS("ftp://one.two.ts.net"))
     let url = PrivatePolish.endpoint("https://host.ts.net/v1/")!
     precondition(url.absoluteString == "https://host.ts.net/v1/chat/completions")
     let request = try PrivatePolish(url: url, model: "test", key: "secret")
@@ -187,12 +196,19 @@ import Foundation
       let failed = await VoiceTextPipeline.run(raw, hotwords: hw, clean: true, enabled: true) {
         _, _ in throw URLError(code)
       }
-      precondition(failed == raw)
+      precondition(failed == local)
     }
     let refused = await VoiceTextPipeline.run(raw, hotwords: hw, clean: true, enabled: true) {
       _, _ in "抱歉，无法回答。"
     }
-    precondition(refused == raw)
+    precondition(refused == local)
+    let slow = await VoiceTextPipeline.run(
+      raw, hotwords: hw, clean: true, enabled: true, polishTimeout: 0.05
+    ) { _, _ in
+      try await Task.sleep(nanoseconds: 2_000_000_000)
+      return "太晚了。"
+    }
+    precondition(slow == local)
   }
 }
 """
