@@ -188,7 +188,6 @@ struct KeyView: View {
     Text(label)
       .font(.system(size: fontSize, weight: .regular))
       .offset(y: modernPhoneKeycaps ? -2 : 0)
-      .accessibilityIdentifier("TinyPYKey-\(key)")
       .keyProperties(
         x: x, y: y, width: width, height: height,
         background: getKeyBackground(colorScheme),
@@ -198,16 +197,7 @@ struct KeyView: View {
         action: GestureAction(
           onOrderedKeyPress: {
             return {
-              logKeyTouch()
-              if forward && vm.isNumberOrSymbolLayer && !vm.inputContext.isEmpty {
-                client.commitCandidatesThenInsert(vm.inputContext, key)
-              } else if forward {
-                client.resetInput()
-                client.forwardKey(key, code)
-              } else {
-                client.keyPressed(key, code)
-              }
-              vm.resetLayerIfNotLocked()
+              activate()
             }
           },
           // No cells (most keys of the number and symbol layers): nil, so a held key still
@@ -233,12 +223,33 @@ struct KeyView: View {
         longPressItems: longPressCells.map { $0.bubbleItem },
         longPressIndex: longPress?["index"] as? Int
       )
+      .accessibilityHidden(true)
+      .overlay {
+        KeycapAccessibility(
+          x: x, y: y, width: width, height: height,
+          identifier: "TinyPYKey-\(key)", label: label, activate: activate
+        )
+      }
+  }
+
+  private func activate() {
+    logKeyTouch()
+    if forward && vm.isNumberOrSymbolLayer && !vm.inputContext.isEmpty {
+      client.commitCandidatesThenInsert(vm.inputContext, key)
+    } else if forward {
+      client.resetInput()
+      client.forwardKey(key, code)
+    } else {
+      client.keyPressed(key, code)
+    }
+    vm.resetLayerIfNotLocked()
   }
 }
 
 // Lay out the accessibility element over the keycap using the same margins as KeyModifier.
 private struct KeycapAccessibility: View {
   @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
+  @Environment(\.keysReady) private var keysReady
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -248,6 +259,7 @@ private struct KeycapAccessibility: View {
   let identifier: String
   let label: String
   var value = ""
+  var alwaysReady = false
   let activate: @MainActor () -> Void
 
   var body: some View {
@@ -263,6 +275,7 @@ private struct KeycapAccessibility: View {
       .accessibilityAddTraits(.isKeyboardKey)
       .accessibilityRespondsToUserInteraction(true)
       .accessibilityAction { activate() }
+      .accessibilityHidden(!(alwaysReady || keysReady))
       .allowsHitTesting(false)
       .position(x: x + width / 2, y: y + height / 2)
   }
@@ -454,6 +467,7 @@ private struct InputModeSwitchButton: UIViewRepresentable {
   final class SwitchControl: UIButton {
     var horizontalGap: CGFloat = 0
     var verticalGap: CGFloat = 0
+    private weak var wiredController: UIInputViewController?
 
     override var accessibilityFrame: CGRect {
       get {
@@ -461,6 +475,21 @@ private struct InputModeSwitchButton: UIViewRepresentable {
         return UIAccessibility.convertToScreenCoordinates(keycap, in: self)
       }
       set { super.accessibilityFrame = newValue }
+    }
+
+    func syncTarget(_ controller: UIInputViewController?) {
+      guard wiredController !== controller else { return }
+      if let previous = wiredController {
+        removeTarget(
+          previous, action: #selector(UIInputViewController.handleInputModeList(from:with:)),
+          for: .allTouchEvents)
+      }
+      wiredController = controller
+      if let controller {
+        addTarget(
+          controller, action: #selector(UIInputViewController.handleInputModeList(from:with:)),
+          for: .allTouchEvents)
+      }
     }
 
     override func accessibilityActivate() -> Bool {
@@ -476,17 +505,14 @@ private struct InputModeSwitchButton: UIViewRepresentable {
     button.accessibilityLabel = "下一个输入法"
     button.accessibilityIdentifier = "TinyPYNextKeyboard"
     button.accessibilityTraits.insert(.keyboardKey)
-    if let controller = inputModeSwitchController {
-      button.addTarget(
-        controller, action: #selector(UIInputViewController.handleInputModeList(from:with:)),
-        for: .allTouchEvents)
-    }
+    button.syncTarget(inputModeSwitchController)
     return button
   }
 
   func updateUIView(_ button: SwitchControl, context: Context) {
     button.horizontalGap = horizontalGap
     button.verticalGap = verticalGap
+    button.syncTarget(inputModeSwitchController)
   }
 }
 
@@ -513,7 +539,8 @@ struct NextKeyboardView: View {
           pressedBackground: getKeyBackground(colorScheme, isPressed: true),
           foreground: getNormalForeground(colorScheme),
           shadow: getShadow(colorScheme),
-          action: GestureAction()
+          action: GestureAction(),
+          alwaysReady: true
         )
         .accessibilityHidden(true)
       InputModeSwitchButton(
@@ -563,18 +590,21 @@ struct GlobeView: View {
               vm.showContextMenu(frame, items)
             }
           }
-        )
+        ),
+        alwaysReady: true
       )
       .accessibilityHidden(true)
       .overlay {
         KeycapAccessibility(
           x: x, y: y, width: width, height: height,
-          identifier: "TinyPYKey-Globe", label: "下一个输入法", activate: activate
+          identifier: "TinyPYKey-Globe", label: "下一个输入法", alwaysReady: true,
+          activate: activate
         )
       }
   }
 
   private func activate() {
+    vm.showMenu = false
     logKeyTouch()
     vm.resetLayerIfNotLocked()
     client.globe()
@@ -667,6 +697,7 @@ struct ShiftView: View {
   @Environment(\.colorScheme) var colorScheme
   @Environment(\.functionKeyIconScale) private var iconScale
   @State private var shiftPressId: Int?
+  @State private var lockedByThisTouch = false
 
   let x: CGFloat
   let y: CGFloat
@@ -690,12 +721,25 @@ struct ShiftView: View {
       shadow: getShadow(colorScheme),
       action: GestureAction(
         onPress: {
+          lockedByThisTouch = false
           shiftPressId = vm.beginShiftPress(state: state)
         },
         onDoubleTap: {
+          lockedByThisTouch = true
           vm.setLayer("shift", lock: true)
         },
+        onCancel: {
+          if lockedByThisTouch {
+            lockedByThisTouch = false
+            vm.setLayer("default", lock: false)
+          }
+          if let shiftPressId {
+            vm.endShiftPress(shiftPressId, cancelled: true)
+            self.shiftPressId = nil
+          }
+        },
         onRelease: {
+          lockedByThisTouch = false
           if let shiftPressId {
             vm.endShiftPress(shiftPressId)
             self.shiftPressId = nil
@@ -703,6 +747,21 @@ struct ShiftView: View {
         }
       )
     )
+    .accessibilityHidden(true)
+    .overlay {
+      KeycapAccessibility(
+        x: x, y: y, width: width, height: height,
+        identifier: "TinyPYKey-Shift", label: "大写",
+        value: state == .capslock ? "锁定" : (state == .shift ? "开启" : ""),
+        activate: activate
+      )
+    }
+  }
+
+  private func activate() {
+    logKeyTouch()
+    let id = vm.beginShiftPress(state: state)
+    vm.endShiftPress(id)
   }
 }
 
@@ -717,7 +776,6 @@ struct SymbolsKeyView: View {
   var body: some View {
     Text("#+=")
       .font(.system(size: 16, weight: .regular))
-      .accessibilityIdentifier("TinyPYKey-Symbols")
       .keyProperties(
         x: x, y: y, width: width, height: height,
         background: getKeyBackground(colorScheme, isFunction: true),
@@ -725,10 +783,7 @@ struct SymbolsKeyView: View {
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
-          onTap: {
-            logKeyTouch()
-            vm.setDisplayMode(.symbols)
-          },
+          onTap: { activate() },
           // Without the browser a held key is still a tap.
           onLongPress: longPressShowsBrowser
             ? { _ in
@@ -737,6 +792,18 @@ struct SymbolsKeyView: View {
             : nil
         ),
         bubbleBackground: getKeyBackground(colorScheme))
+      .accessibilityHidden(true)
+      .overlay {
+        KeycapAccessibility(
+          x: x, y: y, width: width, height: height,
+          identifier: "TinyPYKey-Symbols", label: "#+=", activate: activate
+        )
+      }
+  }
+
+  private func activate() {
+    logKeyTouch()
+    vm.setDisplayMode(.symbols)
   }
 }
 
@@ -751,7 +818,6 @@ struct NumpadKeyView: View {
   var body: some View {
     Text("123")
       .font(.system(size: 16, weight: .regular))
-      .accessibilityIdentifier("TinyPYKey-123")
       .keyProperties(
         x: x, y: y, width: width, height: height,
         background: getKeyBackground(colorScheme, isFunction: true),
@@ -759,10 +825,7 @@ struct NumpadKeyView: View {
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
         action: GestureAction(
-          onTap: {
-            logKeyTouch()
-            vm.setDisplayMode(.numbers)
-          },
+          onTap: { activate() },
           // Without the browser a held key is still a tap.
           onLongPress: longPressShowsBrowser
             ? { _ in
@@ -770,6 +833,18 @@ struct NumpadKeyView: View {
             }
             : nil
         ))
+      .accessibilityHidden(true)
+      .overlay {
+        KeycapAccessibility(
+          x: x, y: y, width: width, height: height,
+          identifier: "TinyPYKey-123", label: "123", activate: activate
+        )
+      }
+  }
+
+  private func activate() {
+    logKeyTouch()
+    vm.setDisplayMode(.numbers)
   }
 }
 
@@ -787,9 +862,6 @@ struct LanguageKeyView: View {
       Text(viewModel.asciiMode ? "/中" : "/英").font(.system(size: 11, weight: .regular))
         .foregroundStyle(getNormalForeground(colorScheme).opacity(0.6))
     }
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(viewModel.asciiMode ? Text("英文，切换到中文") : Text("中文，切换到英文"))
-    .accessibilityIdentifier("TinyPYKey-Lang")
     .keyProperties(
       x: x, y: y, width: width, height: height,
       background: getKeyBackground(colorScheme, isFunction: true),
@@ -797,11 +869,23 @@ struct LanguageKeyView: View {
       foreground: getNormalForeground(colorScheme),
       shadow: getShadow(colorScheme),
       action: GestureAction(
-        onTap: {
-          logKeyTouch()
-          vm.toggleAsciiMode()
-        },
+        onTap: { activate() },
         onLongPress: { _ in vm.showLanguageMenu(x, y, width, height) }))
+    .accessibilityHidden(true)
+    .overlay {
+      KeycapAccessibility(
+        x: x, y: y, width: width, height: height,
+        identifier: "TinyPYKey-Lang",
+        label: viewModel.asciiMode ? "英文，切换到中文" : "中文，切换到英文",
+        activate: activate
+      )
+    }
+  }
+
+  private func activate() {
+    vm.showMenu = false
+    logKeyTouch()
+    vm.toggleAsciiMode()
   }
 }
 
@@ -817,16 +901,24 @@ struct PinyinKeyView: View {
     let english = viewModel.asciiMode
     Text(english ? "ABC" : "拼音")
       .font(english ? .system(size: 16, weight: .regular) : .custom("PingFangSC-Regular", size: 16))
-      .accessibilityIdentifier("TinyPYKey-Pinyin")
       .keyProperties(
         x: x, y: y, width: width, height: height,
         background: getKeyBackground(colorScheme, isFunction: true),
         pressedBackground: getKeyBackground(colorScheme, isFunction: true, isPressed: true),
         foreground: getNormalForeground(colorScheme),
         shadow: getShadow(colorScheme),
-        action: GestureAction(onTap: {
-          logKeyTouch()
-          vm.returnToPinyin()
-        }))
+        action: GestureAction(onTap: { activate() }))
+      .accessibilityHidden(true)
+      .overlay {
+        KeycapAccessibility(
+          x: x, y: y, width: width, height: height,
+          identifier: "TinyPYKey-Pinyin", label: english ? "ABC" : "拼音", activate: activate
+        )
+      }
+  }
+
+  private func activate() {
+    logKeyTouch()
+    vm.returnToPinyin()
   }
 }

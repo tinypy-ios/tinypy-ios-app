@@ -11,6 +11,7 @@ struct GestureAction {
   var onSwipe: ((SwipeDirection) -> Void)? = nil
   var onSlideStart: (() -> Void)? = nil
   var onSlide: ((Int) -> Void)? = nil
+  var onCancel: (() -> Void)? = nil
   var onRelease: (() -> Void)? = nil
 }
 
@@ -46,6 +47,8 @@ struct KeyModifier: ViewModifier {
   @Environment(\.colorScheme) var colorScheme
   @Environment(\.modernPhoneKeycaps) private var modernPhoneKeycaps
   @Environment(\.modernPhoneKeycapStyle) private var modernPhoneKeycapStyle
+  @Environment(\.keysReady) private var keysReady
+  @Environment(\.keysDimmed) private var keysDimmed
 
   let threshold: CGFloat = 30
   let stepSize: CGFloat = 15
@@ -87,6 +90,7 @@ struct KeyModifier: ViewModifier {
   let shadow: Color
   let action: GestureAction
   let disable: Bool
+  let alwaysReady: Bool
   let pressedView: (any View)?
   let topRight: String?
   let bubbleLabel: String?
@@ -104,6 +108,8 @@ struct KeyModifier: ViewModifier {
   }
   var bubbleWidth: CGFloat { max(0, width - horizontalGap) }
   var bubbleHeight: CGFloat { max(0, height - verticalGap) }
+  private var isReady: Bool { alwaysReady || keysReady }
+  private var isDimmed: Bool { !alwaysReady && keysDimmed }
 
   private func cancelOrderedKeyPress() {
     if let id = orderedKeyPressId {
@@ -163,6 +169,10 @@ struct KeyModifier: ViewModifier {
     touchStartUptime = DispatchTime.now().uptimeNanoseconds
     timerFiredDuringTouch = false
     if disable {
+      isTouchAccepted = false
+      return
+    }
+    if !isReady {
       isTouchAccepted = false
       return
     }
@@ -261,20 +271,13 @@ struct KeyModifier: ViewModifier {
     }
   }
 
-  // A short tap can reach this code late: the main thread was busy, the long-press timer ran
-  // before the release was handled, cancelled the letter and showed the cells, and the release
-  // then typed the default cell instead (a tap on o typed 9, which leaves the pinyin without
-  // its o). The events' own times tell a late tap from a real hold.
-  private func isLateTap(_ dx: CGFloat, _ dy: CGFloat, _ releaseEventTime: Date) -> Bool {
+  // The touch events' own times tell a late quick tap from a real hold when the main thread
+  // stalled past longPressDelay.
+  private func isShortTouch(_ dx: CGFloat, _ dy: CGFloat, _ releaseEventTime: Date) -> Bool {
     guard let downEventTime = touchDownEventTime, let lastEventTime = lastTouchEventTime else {
       return false
     }
-    // Only keys that show cells and act on release. A long-press action that ran inside the
-    // timer (backspace repeat, a menu) has already happened.
-    if longPressIndex < 0 || longPressIndex >= longPressItems.count {
-      return false
-    }
-    if didMoveFarEnough || slideActivated || bubbleHighlight != longPressIndex {
+    if didMoveFarEnough || slideActivated {
       return false
     }
     if abs(dx) > threshold || abs(dy) > threshold {
@@ -287,6 +290,20 @@ struct KeyModifier: ViewModifier {
     }
     let eventSeconds = releaseEventTime.timeIntervalSince(downEventTime)
     return eventSeconds >= 0 && eventSeconds < longPressDelay
+  }
+
+  // A short tap can reach this code late: the main thread was busy, the long-press timer ran
+  // before the release was handled, cancelled the letter and showed the cells, and the release
+  // then typed the default cell instead (a tap on o typed 9, which leaves the pinyin without
+  // its o). The events' own times tell a late tap from a real hold.
+  private func isLateTap(_ dx: CGFloat, _ dy: CGFloat, _ releaseEventTime: Date) -> Bool {
+    if longPressIndex < 0 || longPressIndex >= longPressItems.count {
+      return false
+    }
+    if bubbleHighlight != longPressIndex {
+      return false
+    }
+    return isShortTouch(dx, dy, releaseEventTime)
   }
 
   private func onTouchEnd(_ location: CGPoint, _ eventTime: Date) {
@@ -365,6 +382,16 @@ struct KeyModifier: ViewModifier {
         return action.onTap != nil || action.onPress != nil ? "tap" : "none"
       }
     }
+    // Space and long-press menu/layer keys have no bubble cells, so onTimer fired when the
+    // main thread stalled past longPressDelay. If the real touch was a quick tap without a
+    // slide, keep its tap; a genuine hold still falls through to onHoldEnd or types nothing.
+    if didTriggerLongPress && !didMoveFarEnough && !slideActivated
+      && action.onHoldEnd == nil && action.onTap != nil
+      && isShortTouch(dx, dy, eventTime)
+    {
+      action.onTap?()
+      return "late-tap"
+    }
     // Only a completed hold reaches here. Cancellation and slides still run onRelease.
     action.onHoldEnd?()
     return action.onLongPress != nil ? "hold" : "none"
@@ -391,10 +418,13 @@ struct KeyModifier: ViewModifier {
   }
 
   // The system took the touch away (a system gesture, the keyboard going away). The key goes
-  // back to rest and types nothing. onRelease still runs for an accepted touch: it stops a
-  // repeating backspace and ends Shift's press.
+  // back to rest and types nothing. onCancel runs first (e.g. Shift drops the pending capital),
+  // and onRelease still runs for an accepted touch (e.g. stops a repeating backspace).
   private func onTouchCancel() {
     clearBubble()
+    if isTouchAccepted {
+      action.onCancel?()
+    }
     resetTouch()
   }
 
@@ -471,6 +501,9 @@ struct KeyModifier: ViewModifier {
       }
       .frame(width: width, height: height)
     return touchGesture(on: key).position(x: x + width / 2, y: y + height / 2)
+      .opacity(isDimmed ? 0.45 : 1)
+      .allowsHitTesting(isReady)
+      .accessibilityHidden(!isReady)
   }
 }
 
@@ -495,7 +528,8 @@ extension View {
     pressedView: (any View)? = nil, topRight: String? = nil, bubbleLabel: String? = nil,
     swipeUpLabel: String? = nil, swipeUpItem: BubbleItem? = nil,
     longPressItems: [BubbleItem]? = nil, longPressIndex: Int? = nil,
-    bubbleBackground: Color? = nil, bubbleFontSize: CGFloat? = nil, disable: Bool = false
+    bubbleBackground: Color? = nil, bubbleFontSize: CGFloat? = nil, disable: Bool = false,
+    alwaysReady: Bool = false
   ) -> some View {
     self.modifier(
       KeyModifier(
@@ -504,7 +538,8 @@ extension View {
         background: background, bubbleBackground: bubbleBackground,
         bubbleFontSize: bubbleFontSize, pressedBackground: pressedBackground,
         foreground: foreground, pressedForeground: pressedForeground ?? foreground,
-        shadow: shadow, action: action, disable: disable, pressedView: pressedView,
+        shadow: shadow, action: action, disable: disable, alwaysReady: alwaysReady,
+        pressedView: pressedView,
         topRight: topRight,
         bubbleLabel: bubbleLabel, swipeUpLabel: swipeUpLabel,
         swipeUpItem: swipeUpItem,

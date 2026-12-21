@@ -182,9 +182,12 @@ def test_controller_uses_dispatcher_completion_and_gates_touch_feedback():
         "private func applyQueuedResolution"
     )
     gate = body("private func setKeysReady")
-    assert "keyboard.isUserInteractionEnabled = ready" in gate
-    assert "keyboard.accessibilityElementsHidden = !ready" in gate
-    assert "keyboard.alpha = ready ?" in gate
+    assert "keysReady = ready" in gate
+    assert "cancelKeysReadyTimers()" in gate
+    assert "vm.setKeysReady(true, dimmed: false)" in gate
+    assert "vm.setKeysReady(false, dimmed: false)" in gate
+    assert "vm.setKeysReady(false, dimmed: true)" in gate
+    assert "Self.keysDimDelay" in gate
     will = body("override func viewWillAppear")
     assert will.index("installHostingController()") < will.index("setKeysReady(false)")
     assert "setKeysReady(false)" in body("override func viewWillDisappear")

@@ -129,23 +129,29 @@ def test_the_gesture_hands_over_the_times_of_its_events() -> None:
 
 
 def test_a_late_tap_is_decided_by_event_times_and_only_for_keys_with_cells() -> None:
-    late = swift_function(
-        MODIFIER.read_text(encoding="utf-8"), "  private func isLateTap("
-    )
+    modifier = MODIFIER.read_text(encoding="utf-8")
+    short = swift_function(modifier, "  private func isShortTouch(")
+    late = swift_function(modifier, "  private func isLateTap(")
 
     for condition in (
-        # Keys whose long-press action already ran inside the timer are left alone.
-        "if longPressIndex < 0 || longPressIndex >= longPressItems.count {",
-        "if didMoveFarEnough || slideActivated || bubbleHighlight != longPressIndex {",
+        "if didMoveFarEnough || slideActivated {",
         "if abs(dx) > threshold || abs(dy) > threshold {",
         # A release without a time of its own proves nothing.
         "if releaseEventTime <= lastEventTime {",
         "let eventSeconds = releaseEventTime.timeIntervalSince(downEventTime)",
         "return eventSeconds >= 0 && eventSeconds < longPressDelay",
     ):
-        assert condition in late, condition
-    assert late.count("return false") == 5
+        assert condition in short, condition
+    assert short.count("return false") == 4
     # Wall-clock time is what was late; it must not decide.
+    assert "DispatchTime" not in short and "Date()" not in short
+    for condition in (
+        "if longPressIndex < 0 || longPressIndex >= longPressItems.count {",
+        "if bubbleHighlight != longPressIndex {",
+        "return isShortTouch(dx, dy, releaseEventTime)",
+    ):
+        assert condition in late, condition
+    assert late.count("return false") == 2
     assert "DispatchTime" not in late and "Date()" not in late
 
 
