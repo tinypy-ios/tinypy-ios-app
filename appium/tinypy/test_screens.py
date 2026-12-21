@@ -360,8 +360,23 @@ class ScreenRun:
                 "简体拼音",
             )
 
+    def close_voice_handoff(self) -> None:
+        """Close what a voice hold leaves over the app: the microphone prompt and the
+        app's recorder sheet (the keyboard hands recording to the app after 3 s)."""
+        driver = self.driver
+        with wda_recovery.suppress_non_wda(WebDriverException):
+            driver.switch_to.alert.accept()
+        if typing.by_id(driver, "完成并插入"):
+            typing.element(driver, "取消").click()
+            self.until(
+                lambda d: not typing.by_id(d, "完成并插入"),
+                "Voice recorder sheet did not close",
+                seconds=8,
+            )
+
     def home(self) -> None:
         driver = self.driver
+        self.close_voice_handoff()
         if typing.by_id(driver, typing.HOST_FIELD):
             typing.element(driver, "Cancel").click()
         typing.bring_to_front(driver, self.simulator.bundle_id)
