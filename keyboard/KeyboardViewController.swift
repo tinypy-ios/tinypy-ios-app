@@ -1814,11 +1814,14 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     }
     guard let destination = currentVoiceDestination() else { return false }
     let hadMarkedText = hasMarkedText
+    let readFailuresBefore = TinyPYProxyReadFailures()
     let previousSelected = hostTextSelected()
     let previousBefore = hostTextBefore()
     let previousAfter = hostTextAfter()
+    let previousHasText = hostHasText()
+    let preReadsSucceeded = TinyPYProxyReadFailures() == readFailuresBefore
     let previousBeforeKnown =
-      previousBefore != nil || previousAfter?.isEmpty == false || hostHasText() == false
+      preReadsSucceeded && (previousBefore != nil || previousHasText == false)
     commitString(text)
     let baseBefore = previousBefore ?? ""
     let expectedBefore = baseBefore + text
@@ -1832,23 +1835,29 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       before.hasSuffix(text)
     else { return true }
     let after = hostTextAfter()
-    guard after == previousAfter else { return true }
+    guard TinyPYProxyReadFailures() == readFailuresBefore, after == previousAfter else {
+      return true
+    }
     VoiceRuntime.shared.offerUndo { [weak self] in
       guard let self else { return }
       var current = before
       var deleted = false
       for _ in text {
+        let stepReadFailures = TinyPYProxyReadFailures()
         guard self.canRunDirectProxyEdit, !self.hasMarkedText,
           self.currentVoiceDestination() == destination,
           self.hostTextSelected()?.isEmpty != false,
           self.hostTextBefore() == current,
           self.hostTextAfter() == after,
+          TinyPYProxyReadFailures() == stepReadFailures,
           current != baseBefore,
           current.hasPrefix(baseBefore)
         else { break }
         self.textDocumentProxy.deleteBackward()
         deleted = true
+        let postDeleteFailures = TinyPYProxyReadFailures()
         let updated = self.hostTextBefore() ?? ""
+        guard TinyPYProxyReadFailures() == postDeleteFailures else { break }
         if updated == baseBefore { break }
         guard updated.hasPrefix(baseBefore),
           updated.count < current.count,

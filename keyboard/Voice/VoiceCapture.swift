@@ -178,7 +178,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
 
   public func dismissTransientStatus() {
     forceClearUndo()
-    if status == "error" || status == "pendingInsert" {
+    if status == "error" {
       reset()
     } else if status == "fallback", TinyPYVoice.state().status == "fallback" {
       clearFallbackRequest()

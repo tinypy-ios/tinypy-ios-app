@@ -608,11 +608,7 @@ def simulate_undo_decision(
     """Reference mirror of commitVoiceString's offer-undo guard."""
     if not inserted or had_marked:
         return False
-    previous_known = (
-        previous_before is not None
-        or (previous_after is not None and previous_after != "")
-        or not has_text
-    )
+    previous_known = previous_before is not None or not has_text
     if not previous_known:
         return False
     if previous_selected:
