@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -179,20 +180,29 @@ def bring_to_front(
     *,
     errors: Errors,
     attempts: int = 3,
+    fatal: Callable[[BaseException], bool] | None = None,
+    max_seconds: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """Activate an app and confirm it runs in the foreground; return the tries used.
 
     The first try calls `activate`. If that raises one of `errors`, or `state()` is
     then not RUNNING_FOREGROUND, the next tries call `relaunch` (terminate, launch).
+    When `fatal(error)` is true (e.g. WebDriverAgent died), `error` is re-raised
+    immediately instead of burning attempts against a dead server. When `max_seconds`
+    is set and elapsed before the next retry, raises `TimeoutError`.
     After the last try the activation error is raised, or an AssertionError naming
     the state when no call failed.
     """
+    started = clock()
     for attempt in range(1, attempts + 1):
         failure = None
         try:
             (activate if attempt == 1 else relaunch)()
             current = state()
         except errors as error:
+            if fatal is not None and fatal(error):
+                raise
             failure = error
             reason = describe(error)
         else:
@@ -204,5 +214,15 @@ def bring_to_front(
                 failure.add_note(f"{what}: failed {attempts} times")
                 raise failure
             raise AssertionError(f"{what}: {reason} after {attempts} attempts")
+        if max_seconds is not None:
+            elapsed = max(0.0, clock() - started)
+            if elapsed >= max_seconds:
+                message = (
+                    f"{what}: exceeded {max_seconds:.0f}s time limit after "
+                    f"{elapsed:.1f}s ({attempt} attempt(s)): {reason}"
+                )
+                if failure is not None:
+                    raise TimeoutError(message) from failure
+                raise TimeoutError(message)
         record_retry(what, attempt, attempts, reason)
     raise ValueError(f"attempts must be positive, got {attempts}")

@@ -471,7 +471,13 @@ def test_migration_faults(session, artifacts: Path) -> None:
         }
     ]
     save(artifacts, records)
-    typing.enable_keyboard(driver)
+    wda_recovery = getattr(typing, "wda_recovery", None)
+    run_step = (
+        wda_recovery.run_with_wda_recovery
+        if wda_recovery is not None
+        else (lambda _d, _w, fn: fn())
+    )
+    run_step(driver, "enable keyboard", lambda: typing.enable_keyboard(driver))
     set_full_access(driver, False)
     start_keyboard(driver, simulator)
     # Only the phrases this part types: every part seeds a fresh simulator itself.

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import os
 import platform
@@ -10,13 +12,12 @@ from collections.abc import Generator
 from datetime import datetime
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
-from appium.options.ios import XCUITestOptions
-from appium.webdriver.webdriver import WebDriver
 
-from appium import webdriver
+if TYPE_CHECKING:
+    from appium.webdriver.webdriver import WebDriver
 
 APPIUM_SERVER = "http://127.0.0.1:4723"
 DEVICE_NAME = os.environ.get("FCITX5_IOS_DEVICE", "iPhone 17")
@@ -100,6 +101,10 @@ def session_base_dir() -> Generator[str, None, None]:
 @pytest.fixture(scope="session")
 def driver(appium_server: str, simulator_udid: str) -> Generator[WebDriver, None, None]:
     """Create and teardown the Appium driver session."""
+    from appium.options.ios import XCUITestOptions
+
+    from appium import webdriver
+
     options = XCUITestOptions()
     options.platform_name = "iOS"
     options.automation_name = "XCUITest"

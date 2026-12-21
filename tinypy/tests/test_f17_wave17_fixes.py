@@ -154,7 +154,7 @@ def test_m4_appium_e2e_handles_next_word_and_voice_default() -> None:
 
     screens_py = _read("appium/tinypy/test_screens.py")
     voice_sw = _slice_py_def(screens_py, "voice_switch")
-    assert voice_sw.index("Voice key should be hidden by default") < voice_sw.index(
+    assert voice_sw.index("Voice key should show by default once Full Access is on") < voice_sw.index(
         'self.set_switch("TinyPYHome-VoiceToggle", True)'
     )
     restore_v = _slice_py_def(screens_py, "restore_voice")

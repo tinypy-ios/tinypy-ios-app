@@ -34,6 +34,7 @@ from tinypy import (
     freeze_diagnostics,
     retries,
     timing_guards,
+    wda_recovery,
 )
 from tinypy.duo_screen import select_duo_display
 from tinypy.latency import (
@@ -210,17 +211,30 @@ def _is_keyboard_accessibility_id(identifier: str) -> bool:
     )
 
 
+def run_step(
+    driver: WebDriver,
+    what: str,
+    action: Callable[[], object],
+    *,
+    on_before_retry: Callable[[], None] | None = None,
+):
+    return wda_recovery.run_with_wda_recovery(
+        driver, what, action, on_before_retry=on_before_retry
+    )
+
+
 def element(driver: WebDriver, identifier: str, seconds: float = 15) -> WebElement:
-    with suppress(WebDriverException):
+    with wda_recovery.suppress_non_wda(WebDriverException):
         reveal(driver, identifier)
     try:
         return wait(driver, seconds).until(
             lambda _: next(iter(by_id(driver, identifier)), False),
             message=f"Missing visible accessibility element {identifier!r}",
         )
-    except TimeoutException:
+    except TimeoutException as error:
         if (
-            ACTIVE_SIMULATOR
+            not wda_recovery.is_wda_death_error(error)
+            and ACTIVE_SIMULATOR
             and _is_keyboard_accessibility_id(identifier)
             and _ELEMENT_FREEZE_CAPTURES[0] < _MAX_ELEMENT_FREEZE_CAPTURES
         ):
@@ -328,7 +342,7 @@ def add_tinypy(driver: WebDriver) -> None:
         # only, not third-party keyboards, so the list is scrolled instead.
         fields = []
     if fields:
-        with suppress(Exception):
+        with wda_recovery.suppress_non_wda(Exception):
             fields[0].click()
             fields[0].send_keys(KEYBOARD_NAME)
             dump_step(driver, "3-add-searched")
@@ -365,7 +379,7 @@ def add_tinypy(driver: WebDriver) -> None:
             dump_step(driver, f"3-add-scrolled-{attempt}")
             continue
         row.click()
-        with suppress(TimeoutException):
+        with wda_recovery.suppress_non_wda(TimeoutException):
             wait(driver, 10).until(lambda _: not by_id(driver, "Add New Keyboard"))
             return
         dump_step(driver, f"3-add-still-open-{attempt}")
@@ -402,24 +416,29 @@ def bring_to_front(driver: WebDriver, bundle_id: str) -> None:
             seen.append(driver.execute_script("mobile: queryAppState", query))
             return seen[-1] == retries.RUNNING_FOREGROUND
 
-        with suppress(TimeoutException):
+        with wda_recovery.suppress_non_wda(TimeoutException):
             wait(driver, 5).until(foreground)
         return seen[-1]
 
     def relaunch() -> None:
-        with suppress(WebDriverException):
+        with wda_recovery.suppress_non_wda(WebDriverException):
             driver.execute_script("mobile: terminateApp", query)
         time.sleep(2)
         driver.execute_script("mobile: launchApp", query)
 
-    retries.bring_to_front(
-        lambda: driver.activate_app(bundle_id),
-        relaunch,
-        state,
-        f"activate {bundle_id}",
-        errors=(WebDriverException,),
-    )
-    driver.update_settings({"defaultActiveApplication": bundle_id})
+    def _activate() -> None:
+        retries.bring_to_front(
+            lambda: driver.activate_app(bundle_id),
+            relaunch,
+            state,
+            f"activate {bundle_id}",
+            errors=(WebDriverException,),
+            fatal=wda_recovery.is_wda_death_error,
+            max_seconds=wda_recovery.SETTINGS_RECOVERY_BUDGET_SECONDS,
+        )
+        driver.update_settings({"defaultActiveApplication": bundle_id})
+
+    wda_recovery.run_with_wda_recovery(driver, f"activate {bundle_id}", _activate)
 
 
 def long_press(
@@ -560,7 +579,9 @@ def select_tinypy(driver: WebDriver, done=lambda: False) -> bool:
                     or by_id(driver, NEXT_KEYBOARD)
                 ),
             )
-        except TimeoutException:
+        except TimeoutException as error:
+            if wda_recovery.is_wda_death_error(error):
+                raise
             return False
         if match is True:
             return True
@@ -583,28 +604,36 @@ def open_editor(driver: WebDriver, simulator: Simulator) -> None:
     # XCUITest's accessibility snapshot still lacks them (TinyPY is checked in the
     # globe menu, yet no TinyPY key is listed). A fresh editor makes iOS load a new
     # keyboard view, so the scenario reopens it before giving up.
-    for opening in range(3):
-        bring_to_front(driver, simulator.bundle_id)
-        query = urlencode({"id": str(uuid4()), "text": ""})
-        driver.execute_script(
-            "mobile: deepLink",
-            {"url": f"fcitx://clipboard/edit?{query}", "bundleId": simulator.bundle_id},
-        )
-        dump_step(driver, "8-editor" if opening == 0 else f"8-editor-reopen-{opening}")
-        element(driver, HOST_FIELD, seconds=60).click()
-        dump_step(driver, "9-field-tapped")
-        if select_tinypy(driver):
-            return
-        folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
-        freeze_diagnostics.capture_freeze_diagnostics(
-            simulator,
-            folder,
-            f"open-editor-no-tinypy-{opening + 1}",
-            reason="select_tinypy returned False before Cancel recovery",
-        )
-        with suppress(WebDriverException):
-            element(driver, "Cancel", seconds=5).click()
-    pytest.fail("The system keyboard switcher never selected the TinyPY keyboard")
+    def _open() -> None:
+        for opening in range(3):
+            bring_to_front(driver, simulator.bundle_id)
+            query = urlencode({"id": str(uuid4()), "text": ""})
+            driver.execute_script(
+                "mobile: deepLink",
+                {
+                    "url": f"fcitx://clipboard/edit?{query}",
+                    "bundleId": simulator.bundle_id,
+                },
+            )
+            dump_step(
+                driver, "8-editor" if opening == 0 else f"8-editor-reopen-{opening}"
+            )
+            element(driver, HOST_FIELD, seconds=60).click()
+            dump_step(driver, "9-field-tapped")
+            if select_tinypy(driver):
+                return
+            folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
+            freeze_diagnostics.capture_freeze_diagnostics(
+                simulator,
+                folder,
+                f"open-editor-no-tinypy-{opening + 1}",
+                reason="select_tinypy returned False before Cancel recovery",
+            )
+            with wda_recovery.suppress_non_wda(WebDriverException):
+                element(driver, "Cancel", seconds=5).click()
+        pytest.fail("The system keyboard switcher never selected the TinyPY keyboard")
+
+    wda_recovery.run_with_wda_recovery(driver, "open editor", _open)
 
 
 def pick_tinypy_from_globe_menu(driver: WebDriver, globe: WebElement) -> bool:
@@ -770,12 +799,18 @@ def collect_latency(
 def cold_presentation_samples(
     driver: WebDriver, simulator: Simulator, samples: int = 5
 ) -> None:
-    for _ in range(samples):
-        kill_keyboard(simulator)
-        open_editor(driver, simulator)
-        wait(driver, 30).until(
-            lambda _: by_id(driver, f"{KEY_PREFIX}p"),
-            message="TinyPY keyboard did not relaunch after process kill",
+    for sample in range(1, samples + 1):
+
+        def _sample() -> None:
+            kill_keyboard(simulator)
+            open_editor(driver, simulator)
+            wait(driver, 30).until(
+                lambda _: by_id(driver, f"{KEY_PREFIX}p"),
+                message="TinyPY keyboard did not relaunch after process kill",
+            )
+
+        wda_recovery.run_with_wda_recovery(
+            driver, f"cold presentation sample {sample}/{samples}", _sample
         )
 
 
@@ -823,36 +858,48 @@ def open_text_host(driver: WebDriver, name: str, bundle_id: str) -> WebElement:
 
 
 def ordinary_text_host(driver: WebDriver) -> tuple[str, WebElement, str]:
-    attempts = []
-    for name, bundle_id in (
-        ("Messages", "com.apple.MobileSMS"),
-        ("Notes", "com.apple.mobilenotes"),
-    ):
-        # A stock app that fails to open usually opens once it has been ended, so
-        # each host gets a second try from a fresh process before the next one.
-        for opening in (1, 2):
-            try:
-                field = open_text_host(driver, name, bundle_id)
-            except (AssertionError, TimeoutError, WebDriverException) as error:
-                attempts.append(f"{name}: {type(error).__name__}: {error}")
-                if opening == 1:
-                    retries.record_retry(
-                        f"open {name} as the text host", 1, 2, retries.describe(error)
-                    )
-                    with suppress(WebDriverException):
-                        driver.execute_script(
-                            "mobile: terminateApp", {"bundleId": bundle_id}
+    def _select() -> tuple[str, WebElement, str]:
+        attempts = []
+        for name, bundle_id in (
+            ("Messages", "com.apple.MobileSMS"),
+            ("Notes", "com.apple.mobilenotes"),
+        ):
+            # A stock app that fails to open usually opens once it has been ended, so
+            # each host gets a second try from a fresh process before the next one.
+            for opening in (1, 2):
+                try:
+                    field = open_text_host(driver, name, bundle_id)
+                except (AssertionError, TimeoutError, WebDriverException) as error:
+                    if isinstance(
+                        error, wda_recovery.WDASessionLostError
+                    ) or wda_recovery.is_wda_death_error(error):
+                        raise
+                    attempts.append(f"{name}: {type(error).__name__}: {error}")
+                    if opening == 1:
+                        retries.record_retry(
+                            f"open {name} as the text host",
+                            1,
+                            2,
+                            retries.describe(error),
                         )
-                    time.sleep(5)
-                continue
-            reason = (
-                "Messages exposed a text view."
-                if not attempts
-                else f"{name} exposed a text view after failed attempts: "
-                + " | ".join(attempts)
-            )
-            return name, field, reason
-    raise AssertionError("No ordinary stock text host: " + " | ".join(attempts))
+                        with wda_recovery.suppress_non_wda(WebDriverException):
+                            driver.execute_script(
+                                "mobile: terminateApp", {"bundleId": bundle_id}
+                            )
+                        time.sleep(5)
+                    continue
+                reason = (
+                    "Messages exposed a text view."
+                    if not attempts
+                    else f"{name} exposed a text view after failed attempts: "
+                    + " | ".join(attempts)
+                )
+                return name, field, reason
+        raise AssertionError("No ordinary stock text host: " + " | ".join(attempts))
+
+    return wda_recovery.run_with_wda_recovery(
+        driver, "open ordinary text host", _select
+    )
 
 
 # (name, seconds held, seconds between taps, one request per tap)
@@ -935,28 +982,32 @@ KEYBOARD_ORIGIN = [0, 0]
 
 
 def calibrate_keyboard(driver: WebDriver, *, save_origin: bool = True) -> None:
-    root = ElementTree.fromstring(driver.page_source.encode("utf-8"))
-    parents = {child: parent for parent in root.iter() for child in parent}
-    node = next(
-        (item for item in root.iter() if item.get("name") == f"{KEY_PREFIX}q"), None
-    )
-    assert node is not None, "TinyPY keyboard is not in the page source"
-    relative_root = False
-    node = parents.get(node)
-    while node is not None and not node.tag.endswith("Window"):
-        position = (int(node.get("x", "0")), int(node.get("y", "0")))
-        if position == (0, 0):
-            relative_root = True
-        else:
-            KEYBOARD_ORIGIN[:] = position if relative_root else (0, 0)
-            break
+    def _calibrate() -> None:
+        root = ElementTree.fromstring(driver.page_source.encode("utf-8"))
+        parents = {child: parent for parent in root.iter() for child in parent}
+        node = next(
+            (item for item in root.iter() if item.get("name") == f"{KEY_PREFIX}q"),
+            None,
+        )
+        assert node is not None, "TinyPY keyboard is not in the page source"
+        relative_root = False
         node = parents.get(node)
-    if save_origin:
-        folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
-        with suppress(OSError):
-            (folder / "keyboard-origin.txt").write_text(
-                f"{KEYBOARD_ORIGIN[0]},{KEYBOARD_ORIGIN[1]}\n", encoding="utf-8"
-            )
+        while node is not None and not node.tag.endswith("Window"):
+            position = (int(node.get("x", "0")), int(node.get("y", "0")))
+            if position == (0, 0):
+                relative_root = True
+            else:
+                KEYBOARD_ORIGIN[:] = position if relative_root else (0, 0)
+                break
+            node = parents.get(node)
+        if save_origin:
+            folder = Path(os.environ.get("TINYPY_E2E_ARTIFACTS", "artifacts/tinypy"))
+            with suppress(OSError):
+                (folder / "keyboard-origin.txt").write_text(
+                    f"{KEYBOARD_ORIGIN[0]},{KEYBOARD_ORIGIN[1]}\n", encoding="utf-8"
+                )
+
+    wda_recovery.run_with_wda_recovery(driver, "calibrate keyboard", _calibrate)
 
 
 def center(item: WebElement) -> tuple[int, int]:
@@ -1376,7 +1427,7 @@ ACTIVE_DRIVER: list[WebDriver] = []
 
 def screenshot(simulator: Simulator, artifacts: Path, name: str) -> None:
     target = artifacts / f"{name}.png"
-    if ACTIVE_DRIVER:
+    if ACTIVE_DRIVER and not getattr(ACTIVE_DRIVER[0], "wda_dead", False):
         with suppress(Exception):
             if ACTIVE_DRIVER[0].get_screenshot_as_file(str(target)):
                 return
@@ -1436,11 +1487,17 @@ def session(
         options.set_capability("showXcodeLog", True)
         if os.environ.get("TINYPY_E2E_SCREEN_ROLE"):
             options.set_capability("screenshotQuality", 0)  # Lossless keycap pixels.
-        options.set_capability("wdaLaunchTimeout", 600000)
+        options.set_capability("wdaLaunchTimeout", wda_recovery.WDA_LAUNCH_TIMEOUT_MS)
         # Memory measurements and screenshots run outside the driver; the default
         # 60 s without a command would end the session meanwhile.
         options.set_capability("newCommandTimeout", 900)
-        options.set_capability("wdaConnectionTimeout", 600000)
+        # Detect a dead or hung WDA within ~2 minutes on any proxied command
+        # (direct proxyReqRes via wdaConnectionTimeout; proxyCommand via commandTimeouts)
+        # while keeping the 10-minute wdaLaunchTimeout for initial WDA startup.
+        options.set_capability(
+            "wdaConnectionTimeout", wda_recovery.WDA_CONNECTION_TIMEOUT_MS
+        )
+        options.set_capability("commandTimeouts", wda_recovery.WDA_COMMAND_TIMEOUTS_CAP)
         derived_data = os.environ.get("TINYPY_WDA_DERIVED_DATA")
         if derived_data:
             options.set_capability("usePrebuiltWDA", True)
@@ -1448,15 +1505,34 @@ def session(
         # A disconnected POST may still be launching WDA. In CI let run_ci
         # restart the service and use a new simulator instead of overlapping launches.
         attempts = 1 if derived_data else 3
-        driver = None
+        driver: wda_recovery.ManagedDriver | None = None
+
+        def open_remote() -> WebDriver:
+            return webdriver.Remote(server, options=options)
+
+        def on_restart(restarted: wda_recovery.ManagedDriver) -> None:
+            ACTIVE_DRIVER[:] = [restarted]
+            if (
+                DEVICE_NAME.startswith("iPhone Duo")
+                and ACTIVE_SIMULATOR
+                and ACTIVE_SIMULATOR[0].display_id is not None
+            ):
+                restarted.update_settings(
+                    {"currentDisplayId": ACTIVE_SIMULATOR[0].display_id}
+                )
+            retries.announce(
+                f"Appium session restarted (restart #{restarted.restart_count})"
+            )
+
         try:
+            raw_driver = None
             for attempt in range(1, attempts + 1):
                 started = time.monotonic()
                 retries.announce(
                     f"Starting Appium session (prebuilt WDA={bool(derived_data)})"
                 )
                 try:
-                    driver = webdriver.Remote(server, options=options)
+                    raw_driver = open_remote()
                     break
                 except Exception as error:
                     (artifacts / f"session-attempt-{attempt}.txt").write_text(
@@ -1467,6 +1543,11 @@ def session(
                     time.sleep(20)
             retries.announce(
                 f"Appium session ready in {time.monotonic() - started:.1f}s"
+            )
+            driver = wda_recovery.ManagedDriver(
+                raw_driver,
+                create_driver=open_remote,
+                on_restart=on_restart,
             )
             ACTIVE_DRIVER[:] = [driver]
             ACTIVE_SIMULATOR[:] = [simulator]
@@ -1486,10 +1567,11 @@ def session(
             with suppress(Exception):
                 save_trace_if_missing(simulator, artifacts)
             if driver is not None:
-                with suppress(Exception):
-                    (artifacts / "last-source.xml").write_text(
-                        driver.page_source, encoding="utf-8"
-                    )
+                if not driver.wda_dead:
+                    with suppress(Exception):
+                        (artifacts / "last-source.xml").write_text(
+                            driver.page_source, encoding="utf-8"
+                        )
                 driver.quit()
             ACTIVE_DRIVER.clear()
             ACTIVE_SIMULATOR.clear()
@@ -1867,19 +1949,23 @@ def measure_first_input(
 
 def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     simulator, driver = session
-    enable_keyboard(driver)
+    run_step(driver, "enable keyboard", lambda: enable_keyboard(driver))
     open_editor(driver, simulator)
     calibrate_keyboard(driver)
-    expect_commit(driver, "")
+    run_step(driver, "initial empty editor", lambda: expect_commit(driver, ""))
     letters = set(
         "".join(
             (APPLE_PINYIN, *WORKLOAD, *TYPING_FEATURE_EXPECTED.keys(), *RANKING_INPUTS)
         )
     )
-    key_centers = {
-        letter: center(element(driver, f"{KEY_PREFIX}{letter}"))
-        for letter in sorted(letters)
-    }
+    key_centers = run_step(
+        driver,
+        "locate keyboard keys",
+        lambda: {
+            letter: center(element(driver, f"{KEY_PREFIX}{letter}"))
+            for letter in sorted(letters)
+        },
+    )
     screenshot(simulator, artifacts, "00-tinypy-active")
     memory = {
         "simulator_udid": simulator.udid,
@@ -1963,32 +2049,37 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     def calibrate_typing() -> None:
         # Finds a tap timing under which each tap types its letter exactly once,
         # and records what every timing produced.
-        backspace = center(element(driver, BACKSPACE))
-        results = []
-        chosen = None
-        for name, hold, gap, single in TAP_PROFILES:
-            typing.update(hold=hold, gap=gap, single=single)
-            type_pinyin(APPLE_PINYIN)
-            with suppress(TimeoutException):
-                wait(driver, 10).until(lambda _: len(raw_input()) >= len(APPLE_PINYIN))
-            time.sleep(1)
-            typed = raw_input()
-            results.append({"profile": name, "typed": typed})
-            (artifacts / "typing-profiles.json").write_text(
-                json.dumps(results, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
-            )
-            if typed == APPLE_PINYIN:
-                chosen = name
-            screenshot(simulator, artifacts, f"00-typing-{name}")
-            for _ in range(len(typed) + 2):
-                tap_points(driver, [backspace], hold=0.1, gap=0.3, single=True)
-                if not editor_value(driver):
+        def _run() -> None:
+            backspace = center(element(driver, BACKSPACE))
+            results = []
+            chosen = None
+            for name, hold, gap, single in TAP_PROFILES:
+                typing.update(hold=hold, gap=gap, single=single)
+                type_pinyin(APPLE_PINYIN)
+                with wda_recovery.suppress_non_wda(TimeoutException):
+                    wait(driver, 10).until(
+                        lambda _: len(raw_input()) >= len(APPLE_PINYIN)
+                    )
+                time.sleep(1)
+                typed = raw_input()
+                results.append({"profile": name, "typed": typed})
+                (artifacts / "typing-profiles.json").write_text(
+                    json.dumps(results, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+                if typed == APPLE_PINYIN:
+                    chosen = name
+                screenshot(simulator, artifacts, f"00-typing-{name}")
+                for _ in range(len(typed) + 2):
+                    tap_points(driver, [backspace], hold=0.1, gap=0.3, single=True)
+                    if not editor_value(driver):
+                        break
+                expect_commit(driver, "")
+                if chosen:
                     break
-            expect_commit(driver, "")
-            if chosen:
-                break
-        assert chosen, f"No tap timing typed {APPLE_PINYIN!r} cleanly: {results}"
+            assert chosen, f"No tap timing typed {APPLE_PINYIN!r} cleanly: {results}"
+
+        run_step(driver, "calibrate typing", _run)
 
     def measure(phase: str) -> None:
         memory[phase] = memory_sample(
@@ -1999,66 +2090,87 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     measure("cold")
     calibrate_typing()
 
-    type_in_editor(APPLE_PINYIN, "")
-    apple = wait(driver, 60).until(
-        lambda _: candidate(driver, APPLE), message="Missing 苹果 for pingguo"
-    )
-    first = first_candidate(driver)
-    assert first.get_attribute("label") == APPLE, (
-        f"Expected {APPLE!r} at candidate index 0, got {first.get_attribute('label')!r}"
-    )
-    apple = first
-    gloss = apple.get_attribute("value") or ""
-    assert gloss == "n. apple", f"Expected {APPLE!r} gloss 'n. apple', got {gloss!r}"
-    screenshot(simulator, artifacts, "01-gloss")
-    tap(apple)
-    expect_commit(driver, APPLE)
-    screenshot(simulator, artifacts, "02-commit")
+    def _gloss_and_commit() -> None:
+        type_in_editor(APPLE_PINYIN, "")
+        apple = wait(driver, 60).until(
+            lambda _: candidate(driver, APPLE), message="Missing 苹果 for pingguo"
+        )
+        first = first_candidate(driver)
+        assert first.get_attribute("label") == APPLE, (
+            f"Expected {APPLE!r} at candidate index 0, got {first.get_attribute('label')!r}"
+        )
+        apple = first
+        gloss = apple.get_attribute("value") or ""
+        assert gloss == "n. apple", (
+            f"Expected {APPLE!r} gloss 'n. apple', got {gloss!r}"
+        )
+        screenshot(simulator, artifacts, "01-gloss")
+        tap(apple)
+        expect_commit(driver, APPLE)
+        screenshot(simulator, artifacts, "02-commit")
 
-    record_ranking(
+    run_step(driver, "pingguo gloss and commit", _gloss_and_commit)
+
+    run_step(
         driver,
-        simulator,
-        artifacts,
-        type_pinyin,
-        lambda committed_text, pinyin: clear_composition(
-            driver, committed_text, pinyin
+        "record ranking",
+        lambda: record_ranking(
+            driver,
+            simulator,
+            artifacts,
+            type_pinyin,
+            lambda committed_text, pinyin: clear_composition(
+                driver, committed_text, pinyin
+            ),
+            lambda: first_candidate(driver),
+            lambda: candidates(driver),
+            APPLE,
         ),
-        lambda: first_candidate(driver),
-        lambda: candidates(driver),
-        APPLE,
     )
 
-    type_in_editor("sheshipin", APPLE)
-    expect_214_feature("sheshipin", "sheshipin")
-    clear_composition(driver, APPLE, "sheshipin")
+    def _feature_sheshipin() -> None:
+        type_in_editor("sheshipin", APPLE)
+        expect_214_feature("sheshipin", "sheshipin")
+        clear_composition(driver, APPLE, "sheshipin")
 
-    type_in_editor("hello", APPLE)
-    expect_214_feature("hello", "hello")
-    clear_composition(driver, APPLE, "hello")
+    run_step(driver, "214 feature sheshipin", _feature_sheshipin)
 
-    type_in_editor(APPLE_PINYIN, APPLE)
-    expect_214_feature("pingguo", APPLE_PINYIN)
-    clear_composition(driver, APPLE)
+    def _feature_hello() -> None:
+        type_in_editor("hello", APPLE)
+        expect_214_feature("hello", "hello")
+        clear_composition(driver, APPLE, "hello")
 
-    type_in_editor(APPLE_PINYIN, APPLE)
-    # The field holds the 苹果 committed above; a press read as a tap adds a second.
-    delete_word = open_delete_menu(
-        driver,
-        lambda: wait(driver).until(lambda _: candidate(driver, APPLE)),
-        lambda: retype_after_missed_hold(
-            driver, APPLE, lambda: type_in_editor(APPLE_PINYIN, APPLE)
-        ),
-        APPLE,
-    )
-    screenshot(simulator, artifacts, "03a-delete-menu")
-    tap(delete_word)
-    expect_hidden_apple(driver)
-    screenshot(simulator, artifacts, "03b-deleted")
-    clear_composition(driver, APPLE)
-    type_in_editor(APPLE_PINYIN, APPLE)
-    expect_hidden_apple(driver, all_pages=True)
-    screenshot(simulator, artifacts, "03c-retyped-still-hidden")
-    clear_composition(driver, APPLE)
+    run_step(driver, "214 feature hello", _feature_hello)
+
+    def _feature_pingguo() -> None:
+        type_in_editor(APPLE_PINYIN, APPLE)
+        expect_214_feature("pingguo", APPLE_PINYIN)
+        clear_composition(driver, APPLE)
+
+    run_step(driver, "214 feature pingguo", _feature_pingguo)
+
+    def _delete_apple() -> None:
+        type_in_editor(APPLE_PINYIN, APPLE)
+        # The field holds the 苹果 committed above; a press read as a tap adds a second.
+        delete_word = open_delete_menu(
+            driver,
+            lambda: wait(driver).until(lambda _: candidate(driver, APPLE)),
+            lambda: retype_after_missed_hold(
+                driver, APPLE, lambda: type_in_editor(APPLE_PINYIN, APPLE)
+            ),
+            APPLE,
+        )
+        screenshot(simulator, artifacts, "03a-delete-menu")
+        tap(delete_word)
+        expect_hidden_apple(driver)
+        screenshot(simulator, artifacts, "03b-deleted")
+        clear_composition(driver, APPLE)
+        type_in_editor(APPLE_PINYIN, APPLE)
+        expect_hidden_apple(driver, all_pages=True)
+        screenshot(simulator, artifacts, "03c-retyped-still-hidden")
+        clear_composition(driver, APPLE)
+
+    run_step(driver, "delete apple and verify hidden", _delete_apple)
 
     # RECENT_WINDOW_SEC starts a new single-character buffer when the previous
     # commit is too old. Warm both syllables up and note whether each character is
@@ -2146,12 +2258,16 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
                 product_wait_sec=product_wait_sec,
             )
 
-        measured = timing_guards.retry_recovery_pair(
-            run_pair_attempt,
-            pair=pair,
-            window_sec=RECOVERY_WINDOW_SEC,
-            on_retry=(reset_pair_1_counter if pair == 1 else None),
-        )
+        def _run_pair(pair: int = pair) -> dict[str, object]:
+            measured = timing_guards.retry_recovery_pair(
+                run_pair_attempt,
+                pair=pair,
+                window_sec=RECOVERY_WINDOW_SEC,
+                on_retry=(reset_pair_1_counter if pair == 1 else None),
+            )
+            return measured
+
+        measured = run_step(driver, f"recovery pair {pair}", _run_pair)
         pairs.append(
             {
                 "pair": pair,
@@ -2191,18 +2307,35 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     han_count = pinyin_count = commits = 0
     while han_count < MIN_HAN:
         pinyin = WORKLOAD[commits % len(WORKLOAD)]
-        type_in_editor(pinyin, committed + workload)
-        top = first_candidate(driver)
-        text = top.get_attribute("label") or ""
-        added = len(HAN.findall(text))
-        assert added, f"Expected a Chinese first candidate for {pinyin!r}; got {text!r}"
-        tap(top)
+
+        def _commit_editor_word(
+            word_pinyin: str = pinyin, current_workload: str = workload
+        ) -> str:
+            type_in_editor(word_pinyin, committed + current_workload)
+            top = first_candidate(driver)
+            text = top.get_attribute("label") or ""
+            added = len(HAN.findall(text))
+            assert added, (
+                f"Expected a Chinese first candidate for {word_pinyin!r}; got {text!r}"
+            )
+            tap(top)
+            expect_commit(driver, committed + current_workload + text)
+            return text
+
+        text = run_step(
+            driver,
+            f"editor workload word {commits + 1} ({pinyin})",
+            _commit_editor_word,
+        )
         workload += text
         commits += 1
-        han_count += added
+        han_count += len(HAN.findall(text))
         pinyin_count += len(pinyin)
-        expect_commit(driver, committed + workload)
-    element(driver, f"{KEY_PREFIX}p")
+    run_step(
+        driver,
+        "verify TinyPY visible after 300 hanzi",
+        lambda: element(driver, f"{KEY_PREFIX}p"),
+    )
     screenshot(simulator, artifacts, "05-after-300-hanzi")
     memory.update(committed_han=han_count, pinyin_keys=pinyin_count, commits=commits)
     measure("end")
@@ -2248,12 +2381,21 @@ def test_typing(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
         ordinary_150_saved = False
         while ordinary_han_count < MIN_HAN:
             pinyin = WORKLOAD[ordinary_commits % len(WORKLOAD)]
-            type_pinyin(pinyin)
-            top = first_candidate(driver)
-            text = top.get_attribute("label") or ""
-            added = len(HAN.findall(text))
-            assert added, f"Expected Chinese text in {ordinary_host}: {text!r}"
-            tap(top)
+
+            def _commit_ordinary_word(pinyin: str = pinyin) -> int:
+                type_pinyin(pinyin)
+                top = first_candidate(driver)
+                text = top.get_attribute("label") or ""
+                added = len(HAN.findall(text))
+                assert added, f"Expected Chinese text in {ordinary_host}: {text!r}"
+                tap(top)
+                return added
+
+            added = run_step(
+                driver,
+                f"{ordinary_host} workload word {ordinary_commits + 1} ({pinyin})",
+                _commit_ordinary_word,
+            )
             ordinary_commits += 1
             ordinary_han_count += added
             if not ordinary_150_saved and ordinary_han_count >= 150:

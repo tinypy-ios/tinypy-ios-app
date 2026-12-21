@@ -13,7 +13,7 @@ import pytest
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import TimeoutException, WebDriverException
 
-from tinypy import freeze_diagnostics, retries, timing_guards
+from tinypy import freeze_diagnostics, retries, timing_guards, wda_recovery
 from tinypy import test_typing as typing
 from tinypy.duo_screen import DUO_DISPLAYS
 from tinypy.screen_checks import (
@@ -91,22 +91,26 @@ class ScreenRun:
         self.profile = typing.TAP_PROFILES[0][1:]
         self.first_overflow = None
 
-    def save(self, relative: str) -> None:
+    def save(self, relative: str, *, skip_source: bool = False) -> None:
         target = self.destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         errors = []
-        try:
-            target.with_suffix(".xml").write_text(
-                self.driver.page_source, encoding="utf-8"
-            )
-        except (OSError, WebDriverException) as error:
-            errors.append(f"page source: {error}")
+        if not skip_source:
+            try:
+                target.with_suffix(".xml").write_text(
+                    self.driver.page_source, encoding="utf-8"
+                )
+            except (OSError, WebDriverException) as error:
+                errors.append(f"page source: {error}")
         try:
             typing.screenshot(self.simulator, target.parent, target.name)
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             errors.append(f"screenshot: {error}")
         if errors:
             raise AssertionError(f"{target}: {'; '.join(errors)}")
+
+    def run_recovered(self, name: str, action: Callable[[], object]) -> object:
+        return wda_recovery.run_with_wda_recovery(self.driver, name, action)
 
     @contextmanager
     def step(self, name: str) -> Iterator[None]:
@@ -122,8 +126,11 @@ class ScreenRun:
                 failed_slug,
                 reason=f"{type(error).__name__}: {error}",
             )
+            wda_dead = isinstance(
+                error, wda_recovery.WDASessionLostError
+            ) or wda_recovery.is_wda_death_error(error)
             try:
-                self.save(f"steps/{failed_slug}")
+                self.save(f"steps/{failed_slug}", skip_source=wda_dead)
             except (AssertionError, OSError) as evidence_error:
                 error.add_note(str(evidence_error))
             if name == "tinypy-english":
@@ -369,6 +376,7 @@ class ScreenRun:
         springboard = "com.apple.springboard"
         driver.execute_script("mobile: pressButton", {"name": "home"})
         driver.update_settings({"defaultActiveApplication": springboard})
+        wda_died = False
         try:
             self.until(
                 lambda _: (
@@ -392,8 +400,14 @@ class ScreenRun:
                 if page < 5:
                     driver.execute_script("mobile: swipe", {"direction": "left"})
             raise AssertionError("TinyPY icon was not visible on a Home Screen page")
+        except BaseException as error:
+            wda_died = isinstance(
+                error, wda_recovery.WDASessionLostError
+            ) or wda_recovery.is_wda_death_error(error)
+            raise
         finally:
-            driver.update_settings({"defaultActiveApplication": "auto"})
+            if not wda_died:
+                driver.update_settings({"defaultActiveApplication": "auto"})
 
     def capture_settings_icon(self) -> None:
         try:
@@ -406,6 +420,16 @@ class ScreenRun:
 
     def capture_settings_icon_once(self) -> None:
         driver = self.driver
+        settings_started = time.monotonic()
+
+        def remaining_settings_budget(phase: str) -> float:
+            return wda_recovery.check_time_budget(
+                settings_started,
+                wda_recovery.SETTINGS_RECOVERY_BUDGET_SECONDS,
+                "Settings icon lookup",
+                detail=phase,
+            )
+
         typing.bring_to_front(driver, typing.SETTINGS)
         row_types = '(type == "XCUIElementTypeButton" OR type == "XCUIElementTypeCell")'
         apps_predicate = (
@@ -464,7 +488,7 @@ class ScreenRun:
                 )
                 if not buttons:
                     break
-                with suppress(WebDriverException):
+                with wda_recovery.suppress_non_wda(WebDriverException):
                     buttons[0].click()
                 time.sleep(0.4)
 
@@ -477,7 +501,7 @@ class ScreenRun:
                     break
                 # The button is replaced while the previous page slides away (e2e
                 # 48952001724, standard: stale BackButton); look it up again next pass.
-                with suppress(WebDriverException):
+                with wda_recovery.suppress_non_wda(WebDriverException):
                     back[0].click()
                 time.sleep(0.3)
 
@@ -492,7 +516,7 @@ class ScreenRun:
                     driver, AppiumBy.IOS_PREDICATE, search_button_predicate
                 )
                 if buttons:
-                    with suppress(WebDriverException):
+                    with wda_recovery.suppress_non_wda(WebDriverException):
                         buttons[0].click()
                     time.sleep(0.4)
                     fields = typing.visible(
@@ -522,7 +546,7 @@ class ScreenRun:
                         driver, AppiumBy.IOS_PREDICATE, keyboard_search_predicate
                     )
                     if keys:
-                        with suppress(WebDriverException):
+                        with wda_recovery.suppress_non_wda(WebDriverException):
                             keys[0].click()
                         time.sleep(0.4)
                         scrolled += 1
@@ -562,22 +586,25 @@ class ScreenRun:
         # wait and retype up to three times before falling back to the Apps list.
         try:
             has_search = open_search_field() is not None
-        except WebDriverException:
+        except WebDriverException as error:
+            if wda_recovery.is_wda_death_error(error):
+                raise
             has_search = False
         if has_search:
             for attempt in range(1, SETTINGS_SEARCH_ATTEMPTS + 1):
+                remaining_settings_budget(f"search attempt {attempt}")
                 search_attempts = attempt
                 try:
                     field = open_search_field()
                     if field is None:
                         break
-                    with suppress(WebDriverException):
+                    with wda_recovery.suppress_non_wda(WebDriverException):
                         field.click()
                     clear_buttons = typing.visible(
                         driver, AppiumBy.IOS_PREDICATE, clear_text_predicate
                     )
                     if clear_buttons:
-                        with suppress(WebDriverException):
+                        with wda_recovery.suppress_non_wda(WebDriverException):
                             clear_buttons[0].click()
                         time.sleep(0.25)
                     elif attempt > 1:
@@ -585,7 +612,7 @@ class ScreenRun:
                         field = open_search_field()
                         if field is None:
                             break
-                        with suppress(WebDriverException):
+                        with wda_recovery.suppress_non_wda(WebDriverException):
                             field.click()
                     fields = typing.visible(
                         driver, AppiumBy.IOS_PREDICATE, search_field_predicate
@@ -618,10 +645,13 @@ class ScreenRun:
                         time.sleep(0.5)
                     reason = "Settings search returned no TinyPY row"
                 except WebDriverException as error:
+                    if wda_recovery.is_wda_death_error(error):
+                        raise
                     reason = retries.describe(error)
                 if route is not None:
                     break
                 if attempt < SETTINGS_SEARCH_ATTEMPTS:
+                    remaining_settings_budget(f"before search retry {attempt + 1}")
                     retries.record_retry(
                         "settings search",
                         attempt,
@@ -714,7 +744,9 @@ class ScreenRun:
                         "Settings did not populate the Apps list",
                         seconds=15,
                     )
-                except TimeoutException:
+                except TimeoutException as error:
+                    if wda_recovery.is_wda_death_error(error):
+                        raise
                     current = self.source()
                     if on_apps_screen(
                         current
@@ -729,6 +761,9 @@ class ScreenRun:
                     ("down", 10),
                 ):
                     for step in range(limit + 1):
+                        remaining_settings_budget(
+                            f"Apps list scroll {direction} {step}"
+                        )
                         if (
                             settings_tinypy_row(
                                 self.source(), frame_visibility=typing.FRAME_VISIBILITY
@@ -741,13 +776,15 @@ class ScreenRun:
                 return False, True
 
             def relaunch_settings() -> None:
-                with suppress(WebDriverException):
+                with wda_recovery.suppress_non_wda(WebDriverException):
                     driver.terminate_app(typing.SETTINGS)
                 time.sleep(1.0)
                 typing.bring_to_front(driver, typing.SETTINGS)
 
             found = timing_guards.retry_settings_apps_list(
-                open_and_scan_apps, relaunch_settings
+                open_and_scan_apps,
+                relaunch_settings,
+                max_seconds=remaining_settings_budget("Settings Apps list"),
             )
             assert found, "TinyPY row not found in Settings search or Apps list"
             scrolled_clear, _ = scroll_row_clear()
@@ -1469,8 +1506,13 @@ class ScreenRun:
             if apple:
                 # As in portrait, Apple's captures are evidence; their failures are kept
                 # as *-failed images and do not fail the scenario.
-                with suppress(*STEP_ERRORS):
+                try:
                     self.capture_apple_landscape()
+                except wda_recovery.WDASessionLostError:
+                    raise
+                except STEP_ERRORS as error:
+                    if wda_recovery.is_wda_death_error(error):
+                        raise
             self.capture_tiny_landscape()
         finally:
             self.destination = portrait
@@ -1544,15 +1586,30 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
     set_appearance(simulator.udid, "light")
     run.destination = artifacts / SCREEN_NAME / "light"
     if SCREEN_ROLE == "duo-inner":
-        typing.bring_to_front(driver, simulator.bundle_id)
-        run.rotate("PORTRAIT")
-    with run.step("steps/tinypy-enabled"):
-        typing.enable_keyboard(driver)
+        run.run_recovered(
+            "duo-inner portrait",
+            lambda: (
+                typing.bring_to_front(run.driver, simulator.bundle_id),
+                run.rotate("PORTRAIT"),
+            ),
+        )
+
+    def _enable_keyboard_step() -> None:
+        with run.step("steps/tinypy-enabled"):
+            typing.enable_keyboard(run.driver)
+
+    run.run_recovered("steps/tinypy-enabled", _enable_keyboard_step)
     failures = []
+
+    def step_label(action) -> str:
+        target = action.func if isinstance(action, partial) else action
+        return getattr(target, "__name__", "screen step")
 
     def attempt(action) -> bool:
         try:
-            action()
+            run.run_recovered(step_label(action), action)
+        except wda_recovery.WDASessionLostError:
+            raise
         except STEP_ERRORS as error:
             failures.append("; ".join([str(error), *getattr(error, "__notes__", [])]))
             return False
@@ -1560,10 +1617,13 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
 
     def capture_icon(name: str, capture: Callable[[], None]) -> None:
         try:
-            capture()
-        except STEP_ERRORS:
+            run.run_recovered(f"icon {name}", capture)
+        except wda_recovery.WDASessionLostError:
+            raise
+        except STEP_ERRORS as error:
+            wda_dead = wda_recovery.is_wda_death_error(error)
             with suppress(*STEP_ERRORS):
-                run.save(f"{name}-failed")
+                run.save(f"{name}-failed", skip_source=wda_dead)
             raise
 
     def voice_switch() -> None:
@@ -1573,15 +1633,21 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
     def restore_voice() -> None:
         run.home()
         if (
-            typing.element(driver, "TinyPYHome-VoiceToggle").get_attribute("enabled")
+            typing.element(run.driver, "TinyPYHome-VoiceToggle").get_attribute(
+                "enabled"
+            )
             == "true"
         ):
             run.set_switch("TinyPYHome-VoiceToggle", False)
 
     apple_enabled = False
-    with suppress(*STEP_ERRORS):
-        run.add_apple()
+    try:
+        run.run_recovered("add apple keyboard", run.add_apple)
         apple_enabled = True
+    except wda_recovery.WDASessionLostError:
+        raise
+    except STEP_ERRORS:
+        pass
 
     run.destination = artifacts / SCREEN_NAME / "icon"
     icons = [
@@ -1595,6 +1661,8 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
         for name, capture in icons:
             try:
                 capture_icon(name, capture)
+            except wda_recovery.WDASessionLostError:
+                raise
             except STEP_ERRORS as error:
                 run.destination.mkdir(parents=True, exist_ok=True)
                 (run.destination / f"{name}-skipped.txt").write_text(
@@ -1607,16 +1675,30 @@ def test_screens(session: tuple[Simulator, typing.WebDriver], artifacts: Path) -
     ready = False
     for appearance in ("light", "dark"):
         run.destination = artifacts / SCREEN_NAME / appearance
-        with run.step("tinypy-app"):
-            set_appearance(simulator.udid, appearance)
-            run.home()
+
+        def _tinypy_app(appearance: str = appearance) -> None:
+            with run.step("tinypy-app"):
+                set_appearance(simulator.udid, appearance)
+                run.home()
+
+        run.run_recovered(f"tinypy-app ({appearance})", _tinypy_app)
         if not ready:
-            with run.step("steps/typing-calibration-editor"):
-                run.open_tiny()
+
+            def _open_calibration_editor() -> None:
+                with run.step("steps/typing-calibration-editor"):
+                    run.open_tiny()
+
+            run.run_recovered(
+                "steps/typing-calibration-editor", _open_calibration_editor
+            )
             ready = attempt(run.calibrate_typing)
         if apple_enabled:
-            with suppress(*STEP_ERRORS):
-                run.capture_apple()
+            try:
+                run.run_recovered(f"capture apple ({appearance})", run.capture_apple)
+            except wda_recovery.WDASessionLostError:
+                raise
+            except STEP_ERRORS:
+                pass
         attempt(partial(run.capture_tiny, delete=appearance == "dark"))
         for state in ("idle", "composing"):
             attempt(

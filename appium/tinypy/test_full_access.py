@@ -16,7 +16,7 @@ from selenium.common.exceptions import (
 from selenium.webdriver.remote.webelement import WebElement
 
 from tinypy import test_typing as typing
-from tinypy import timing_guards
+from tinypy import timing_guards, wda_recovery
 from tinypy.lifecycle_helpers import (
     candidate_gloss,
     candidate_index,
@@ -82,8 +82,12 @@ def save_lifecycle(folder: Path, records: list[dict]) -> None:
 
 
 def assertion(folder: Path, records: list[dict], name: str, action) -> object:
+    active_driver = typing.ACTIVE_DRIVER[0] if typing.ACTIVE_DRIVER else None
     try:
-        detail = action()
+        if active_driver is not None:
+            detail = wda_recovery.run_with_wda_recovery(active_driver, name, action)
+        else:
+            detail = action()
     except Exception as error:
         records.append(
             {
@@ -115,14 +119,17 @@ def accept_access_confirmation(driver: WebDriver) -> bool:
     try:
         typing.element(driver, "Allow", seconds=8).click()
         return True
-    except (TimeoutException, StaleElementReferenceException):
-        pass
+    except (TimeoutException, StaleElementReferenceException) as error:
+        if wda_recovery.is_wda_death_error(error):
+            raise
     try:
         driver.execute_script(
             "mobile: alert", {"action": "accept", "buttonLabel": "Allow"}
         )
         return True
-    except WebDriverException:
+    except WebDriverException as error:
+        if wda_recovery.is_wda_death_error(error):
+            raise
         return False
 
 
@@ -131,7 +138,7 @@ def open_tinypy_settings(driver: WebDriver):
     switch = active_switch(driver)
     if switch is not None:
         return switch
-    with suppress(WebDriverException):
+    with wda_recovery.suppress_non_wda(WebDriverException):
         driver.back()
         time.sleep(1)
     switch = active_switch(driver)
@@ -148,35 +155,55 @@ def open_tinypy_settings(driver: WebDriver):
 
 
 def set_full_access(driver: WebDriver, on: bool) -> dict:
-    switch = open_tinypy_settings(driver)
-    was_on = switch.get_attribute("value") == "1"
-    if was_on == on:
-        return {"changed": False, "on": was_on}
-    for attempt in range(4):
-        current = active_switch(driver) or switch
-        rect = current.rect
-        typing.tap_points(
-            driver,
-            [
-                (
-                    round(rect["x"] + rect["width"] - 30),
-                    round(rect["y"] + rect["height"] / 2),
-                )
-            ],
+    started = time.monotonic()
+
+    def _toggle() -> dict:
+        wda_recovery.check_time_budget(
+            started,
+            wda_recovery.SETTINGS_RECOVERY_BUDGET_SECONDS,
+            f"set Allow Full Access {on}",
         )
-        typing.dump_step(driver, f"lifecycle-switch-{on}-{attempt + 1}")
-        accepted = accept_access_confirmation(driver) if on else False
-        try:
-            typing.wait(driver, 30 if accepted else 10).until(
-                lambda _: active_switch(driver, on),
-                message=f"Allow Full Access did not turn {'on' if on else 'off'}",
+        switch = open_tinypy_settings(driver)
+        was_on = switch.get_attribute("value") == "1"
+        if was_on == on:
+            return {"changed": False, "on": was_on}
+        for attempt in range(4):
+            wda_recovery.check_time_budget(
+                started,
+                wda_recovery.SETTINGS_RECOVERY_BUDGET_SECONDS,
+                f"set Allow Full Access {on}",
+                detail=f"attempt {attempt + 1}/4",
             )
-            return {"changed": True, "on": on, "confirmation": accepted}
-        except TimeoutException:
-            if attempt == 3:
-                raise
-            time.sleep(2)
-    raise AssertionError(f"Could not switch Allow Full Access to {on}")
+            current = active_switch(driver) or switch
+            rect = current.rect
+            typing.tap_points(
+                driver,
+                [
+                    (
+                        round(rect["x"] + rect["width"] - 30),
+                        round(rect["y"] + rect["height"] / 2),
+                    )
+                ],
+            )
+            typing.dump_step(driver, f"lifecycle-switch-{on}-{attempt + 1}")
+            accepted = accept_access_confirmation(driver) if on else False
+            try:
+                typing.wait(driver, 30 if accepted else 10).until(
+                    lambda _: active_switch(driver, on),
+                    message=f"Allow Full Access did not turn {'on' if on else 'off'}",
+                )
+                return {"changed": True, "on": on, "confirmation": accepted}
+            except TimeoutException as error:
+                if wda_recovery.is_wda_death_error(error):
+                    raise
+                if attempt == 3:
+                    raise
+                time.sleep(2)
+        raise AssertionError(f"Could not switch Allow Full Access to {on}")
+
+    return wda_recovery.run_with_wda_recovery(
+        driver, f"set Allow Full Access {on}", _toggle
+    )
 
 
 def home_access_state(
@@ -689,19 +716,23 @@ def field_value(driver: WebDriver, identifier: str) -> str:
 
 def home_screen(driver: WebDriver, simulator: Simulator) -> None:
     """Bring back the home screen from the text editor or the gloss list."""
-    typing.bring_to_front(driver, simulator.bundle_id)
-    if typing.by_id(driver, typing.HOST_FIELD):
-        typing.element(driver, "Cancel").click()
-    for _ in range(4):
-        if typing.by_id(driver, FULL_ACCESS_ID):
-            return
-        if typing.by_id(driver, GLOSS_ADD_ID):
-            with suppress(WebDriverException):
-                driver.back()
-        else:
-            driver.execute_script("mobile: swipe", {"direction": "down"})
-        time.sleep(1)
-    typing.element(driver, FULL_ACCESS_ID)
+
+    def _go() -> None:
+        typing.bring_to_front(driver, simulator.bundle_id)
+        if typing.by_id(driver, typing.HOST_FIELD):
+            typing.element(driver, "Cancel").click()
+        for _ in range(4):
+            if typing.by_id(driver, FULL_ACCESS_ID):
+                return
+            if typing.by_id(driver, GLOSS_ADD_ID):
+                with wda_recovery.suppress_non_wda(WebDriverException):
+                    driver.back()
+            else:
+                driver.execute_script("mobile: swipe", {"direction": "down"})
+            time.sleep(1)
+        typing.element(driver, FULL_ACCESS_ID)
+
+    wda_recovery.run_with_wda_recovery(driver, "open home screen", _go)
 
 
 def open_user_gloss(driver: WebDriver) -> None:
@@ -929,7 +960,9 @@ def test_full_access_lifecycle(
     ]
     save_lifecycle(folder, records)
 
-    typing.enable_keyboard(driver)
+    wda_recovery.run_with_wda_recovery(
+        driver, "enable keyboard", lambda: typing.enable_keyboard(driver)
+    )
     state = assertion(
         folder,
         records,

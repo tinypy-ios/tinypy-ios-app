@@ -24,7 +24,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from tinypy import freeze_diagnostics, timing_guards
+from tinypy import freeze_diagnostics, timing_guards, wda_recovery
 
 EXPAND_STRESS_CYCLES = 40
 EXPAND_STRESS_MIN_CYCLES = 20
@@ -96,7 +96,11 @@ def _wait_for_target(
         polls += 1
         try:
             matched = bool(probe())
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
+            if isinstance(
+                error, wda_recovery.WDASessionLostError
+            ) or wda_recovery.is_wda_death_error(error):
+                raise
             if _is_stale_element_error(error, ignored_exceptions):
                 stale_retries += 1
                 last_error = f"{type(error).__name__}: {error}"
@@ -445,155 +449,189 @@ def run_expand_collapse_stress(
                 else appearance_start + (remaining_at_start / remaining_appearances)
             )
 
-            prepare_appearance(appearance)
-            with guard_factory(driver):
-                for cycle in range(1, cycles + 1):
-                    now = clock()
-                    if now >= total_deadline or (
-                        phase_record["completed_cycles"] >= effective_min
-                        and now >= fair_deadline
-                    ):
-                        phase_record["stopped_reason"] = "time_budget"
-                        record["budget_exhausted"] = True
-                        break
-                    for phase, probe, bucket in (
-                        ("expand", is_expanded, expand_ms),
-                        ("collapse", is_collapsed, collapse_ms),
-                    ):
-                        toggle_started = clock()
-                        toggle_wall_started = wall()
-                        try:
-                            tap_expand()
-                        except Exception as error:
-                            elapsed = max(0.0, clock() - toggle_started)
-                            host_detail = ""
-                            if probe_host is not None:
-                                host_ok, host_sec, _ = _probe_once(
-                                    probe_host,
-                                    clock=clock,
-                                    ignored_exceptions=ignored_exceptions,
-                                )
-                                record["freeze_evidence"] = {
-                                    "appearance": appearance,
-                                    "cycle": cycle,
-                                    "phase": phase,
-                                    "host_responsive": host_ok,
-                                    "host_probe_ms": round(host_sec * 1000.0, 1),
-                                }
-                                if host_ok and host_sec <= bound_seconds:
-                                    host_detail = " (host app answered accessibility while tap failed)"
-                            reason = (
-                                f"{appearance} cycle {cycle}/{cycles} {phase} tap failed "
-                                f"after {elapsed:.2f}s: {type(error).__name__}: {error}"
-                                f"{host_detail}"
-                            )
-                            phase_record["stopped_reason"] = "frozen"
-                            phase_record["elapsed_seconds"] = round(
-                                max(0.0, clock() - appearance_start), 2
-                            )
-                            record["frozen"] = True
-                            record["failure"] = reason
-                            record["freeze_diagnostics"] = capture_freeze(
-                                simulator,
-                                artifacts,
-                                f"stress-{appearance}-cycle-{cycle:02d}-{phase}",
-                                reason=reason,
-                            )
-                            phase_record["expand"] = _summarize_ms(expand_ms)
-                            phase_record["collapse"] = _summarize_ms(collapse_ms)
-                            save_record()
-                            raise AssertionError(reason) from error
-
-                        tap_elapsed = max(0.0, clock() - toggle_started)
-                        wait_result = _wait_for_target(
-                            probe,
-                            started=toggle_started,
-                            bound_seconds=bound_seconds,
-                            poll_interval=poll_interval,
-                            clock=clock,
-                            sleep=sleep,
-                            ignored_exceptions=ignored_exceptions,
-                        )
-                        toggle_wall_ended = wall()
-                        elapsed = float(wait_result["elapsed"])
-                        elapsed_ms = round(elapsed * 1000.0, 1)
-                        phase_record["stale_retries"] += int(
-                            wait_result["stale_retries"]
-                        )
-
-                        within_bound = (
-                            bool(wait_result["matched"]) and elapsed <= bound_seconds
-                        )
-                        if not within_bound:
-                            is_live_slow_call, evidence, last_seen_toggle = (
-                                _diagnose_overrun(
-                                    phase=phase,
-                                    tap_elapsed=tap_elapsed,
-                                    wait_result=wait_result,
-                                    bound_seconds=bound_seconds,
-                                    wall_started=toggle_wall_started,
-                                    wall_ended=toggle_wall_ended,
-                                    probe=probe,
-                                    probe_host=probe_host,
-                                    read_toggle_events=read_toggle_events,
-                                    last_seen_toggle=last_seen_toggle,
-                                    clock=clock,
-                                    ignored_exceptions=ignored_exceptions,
-                                )
-                            )
-                            if is_live_slow_call:
-                                slow_entry = {
-                                    "appearance": appearance,
-                                    "cycle": cycle,
-                                    "phase": phase,
-                                    **evidence,
-                                }
-                                record["slow_calls"].append(slow_entry)
-                                phase_record["slow_calls"] += 1
-                            else:
-                                error_text = wait_result.get("error")
-                                detail_parts = []
-                                if error_text:
-                                    detail_parts.append(str(error_text))
-                                if evidence.get("reason"):
-                                    detail_parts.append(str(evidence["reason"]))
-                                detail = (
-                                    f" ({'; '.join(detail_parts)})"
-                                    if detail_parts
-                                    else ""
-                                )
+            def _run_appearance(
+                current_appearance: str = appearance,
+                current_fair_deadline: float = fair_deadline,
+                current_start: float = appearance_start,
+                current_expand_ms: list[float] = expand_ms,
+                current_collapse_ms: list[float] = collapse_ms,
+                current_phase_record: dict[str, Any] = phase_record,
+            ) -> None:
+                nonlocal last_seen_toggle
+                current_expand_ms.clear()
+                current_collapse_ms.clear()
+                current_phase_record["completed_cycles"] = 0
+                current_phase_record["stopped_reason"] = "completed"
+                current_phase_record["stale_retries"] = 0
+                current_phase_record["slow_calls"] = 0
+                prepare_appearance(current_appearance)
+                with guard_factory(driver):
+                    for cycle in range(1, cycles + 1):
+                        now = clock()
+                        if now >= total_deadline or (
+                            current_phase_record["completed_cycles"] >= effective_min
+                            and now >= current_fair_deadline
+                        ):
+                            current_phase_record["stopped_reason"] = "time_budget"
+                            record["budget_exhausted"] = True
+                            break
+                        for phase, probe, bucket in (
+                            ("expand", is_expanded, current_expand_ms),
+                            ("collapse", is_collapsed, current_collapse_ms),
+                        ):
+                            toggle_started = clock()
+                            toggle_wall_started = wall()
+                            try:
+                                tap_expand()
+                            except Exception as error:
+                                if isinstance(
+                                    error, wda_recovery.WDASessionLostError
+                                ) or wda_recovery.is_wda_death_error(error):
+                                    raise
+                                elapsed = max(0.0, clock() - toggle_started)
+                                host_detail = ""
+                                if probe_host is not None:
+                                    host_ok, host_sec, _ = _probe_once(
+                                        probe_host,
+                                        clock=clock,
+                                        ignored_exceptions=ignored_exceptions,
+                                    )
+                                    record["freeze_evidence"] = {
+                                        "appearance": current_appearance,
+                                        "cycle": cycle,
+                                        "phase": phase,
+                                        "host_responsive": host_ok,
+                                        "host_probe_ms": round(host_sec * 1000.0, 1),
+                                    }
+                                    if host_ok and host_sec <= bound_seconds:
+                                        host_detail = " (host app answered accessibility while tap failed)"
                                 reason = (
-                                    f"Keyboard unresponsive during {appearance} cycle "
-                                    f"{cycle}/{cycles} {phase}: took {elapsed:.2f}s "
-                                    f"(tap {tap_elapsed:.2f}s, bound {bound_seconds:.1f}s)"
-                                    f"{detail}"
+                                    f"{current_appearance} cycle {cycle}/{cycles} {phase} tap failed "
+                                    f"after {elapsed:.2f}s: {type(error).__name__}: {error}"
+                                    f"{host_detail}"
                                 )
-                                phase_record["stopped_reason"] = "frozen"
-                                phase_record["elapsed_seconds"] = round(
-                                    max(0.0, clock() - appearance_start), 2
+                                current_phase_record["stopped_reason"] = "frozen"
+                                current_phase_record["elapsed_seconds"] = round(
+                                    max(0.0, clock() - current_start), 2
                                 )
                                 record["frozen"] = True
                                 record["failure"] = reason
-                                record["freeze_evidence"] = {
-                                    "appearance": appearance,
-                                    "cycle": cycle,
-                                    "phase": phase,
-                                    **evidence,
-                                }
                                 record["freeze_diagnostics"] = capture_freeze(
                                     simulator,
                                     artifacts,
-                                    f"stress-{appearance}-cycle-{cycle:02d}-{phase}",
+                                    f"stress-{current_appearance}-cycle-{cycle:02d}-{phase}",
                                     reason=reason,
                                 )
-                                phase_record["expand"] = _summarize_ms(expand_ms)
-                                phase_record["collapse"] = _summarize_ms(collapse_ms)
+                                current_phase_record["expand"] = _summarize_ms(
+                                    current_expand_ms
+                                )
+                                current_phase_record["collapse"] = _summarize_ms(
+                                    current_collapse_ms
+                                )
                                 save_record()
-                                raise AssertionError(reason)
-                        bucket.append(elapsed_ms)
-                        if pause_seconds > 0:
-                            sleep(pause_seconds)
-                    phase_record["completed_cycles"] = cycle
+                                raise AssertionError(reason) from error
+
+                            tap_elapsed = max(0.0, clock() - toggle_started)
+                            wait_result = _wait_for_target(
+                                probe,
+                                started=toggle_started,
+                                bound_seconds=bound_seconds,
+                                poll_interval=poll_interval,
+                                clock=clock,
+                                sleep=sleep,
+                                ignored_exceptions=ignored_exceptions,
+                            )
+                            toggle_wall_ended = wall()
+                            elapsed = float(wait_result["elapsed"])
+                            elapsed_ms = round(elapsed * 1000.0, 1)
+                            current_phase_record["stale_retries"] += int(
+                                wait_result["stale_retries"]
+                            )
+
+                            within_bound = (
+                                bool(wait_result["matched"])
+                                and elapsed <= bound_seconds
+                            )
+                            if not within_bound:
+                                is_live_slow_call, evidence, last_seen_toggle = (
+                                    _diagnose_overrun(
+                                        phase=phase,
+                                        tap_elapsed=tap_elapsed,
+                                        wait_result=wait_result,
+                                        bound_seconds=bound_seconds,
+                                        wall_started=toggle_wall_started,
+                                        wall_ended=toggle_wall_ended,
+                                        probe=probe,
+                                        probe_host=probe_host,
+                                        read_toggle_events=read_toggle_events,
+                                        last_seen_toggle=last_seen_toggle,
+                                        clock=clock,
+                                        ignored_exceptions=ignored_exceptions,
+                                    )
+                                )
+                                if is_live_slow_call:
+                                    slow_entry = {
+                                        "appearance": current_appearance,
+                                        "cycle": cycle,
+                                        "phase": phase,
+                                        **evidence,
+                                    }
+                                    record["slow_calls"].append(slow_entry)
+                                    current_phase_record["slow_calls"] += 1
+                                else:
+                                    error_text = wait_result.get("error")
+                                    detail_parts = []
+                                    if error_text:
+                                        detail_parts.append(str(error_text))
+                                    if evidence.get("reason"):
+                                        detail_parts.append(str(evidence["reason"]))
+                                    detail = (
+                                        f" ({'; '.join(detail_parts)})"
+                                        if detail_parts
+                                        else ""
+                                    )
+                                    reason = (
+                                        f"Keyboard unresponsive during {current_appearance} cycle "
+                                        f"{cycle}/{cycles} {phase}: took {elapsed:.2f}s "
+                                        f"(tap {tap_elapsed:.2f}s, bound {bound_seconds:.1f}s)"
+                                        f"{detail}"
+                                    )
+                                    current_phase_record["stopped_reason"] = "frozen"
+                                    current_phase_record["elapsed_seconds"] = round(
+                                        max(0.0, clock() - current_start), 2
+                                    )
+                                    record["frozen"] = True
+                                    record["failure"] = reason
+                                    record["freeze_evidence"] = {
+                                        "appearance": current_appearance,
+                                        "cycle": cycle,
+                                        "phase": phase,
+                                        **evidence,
+                                    }
+                                    record["freeze_diagnostics"] = capture_freeze(
+                                        simulator,
+                                        artifacts,
+                                        f"stress-{current_appearance}-cycle-{cycle:02d}-{phase}",
+                                        reason=reason,
+                                    )
+                                    current_phase_record["expand"] = _summarize_ms(
+                                        current_expand_ms
+                                    )
+                                    current_phase_record["collapse"] = _summarize_ms(
+                                        current_collapse_ms
+                                    )
+                                    save_record()
+                                    raise AssertionError(reason)
+                            bucket.append(elapsed_ms)
+                            if pause_seconds > 0:
+                                sleep(pause_seconds)
+                        current_phase_record["completed_cycles"] = cycle
+
+            wda_recovery.run_with_wda_recovery(
+                driver,
+                f"expand-collapse stress ({appearance})",
+                _run_appearance,
+            )
             phase_record["elapsed_seconds"] = round(
                 max(0.0, clock() - appearance_start), 2
             )

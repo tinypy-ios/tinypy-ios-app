@@ -19,9 +19,10 @@ from contextlib import contextmanager
 from xml.etree import ElementTree
 
 try:
-    from . import retries
+    from . import retries, wda_recovery
 except ImportError:
     import retries
+    import wda_recovery
 
 MAX_SLOW_CALL_ATTEMPTS = 3
 DEFAULT_WAIT_FOR_IDLE_TIMEOUT = 1
@@ -63,17 +64,22 @@ def wait_for_idle_zero(
     restore_value = default if previous is None else previous
     update_settings({"waitForIdleTimeout": 0})
     body_raised = False
+    wda_died = False
     try:
         yield
-    except BaseException:
+    except BaseException as error:
         body_raised = True
+        wda_died = isinstance(
+            error, wda_recovery.WDASessionLostError
+        ) or wda_recovery.is_wda_death_error(error)
         raise
     finally:
-        try:
-            update_settings({"waitForIdleTimeout": restore_value})
-        except Exception:
-            if not body_raised:
-                raise
+        if not wda_died:
+            try:
+                update_settings({"waitForIdleTimeout": restore_value})
+            except Exception:
+                if not body_raised:
+                    raise
 
 
 def poll_with_timing(
@@ -536,15 +542,28 @@ def retry_settings_apps_list(
     *,
     what: str = "Settings Apps list",
     max_attempts: int = MAX_SLOW_CALL_ATTEMPTS,
+    max_seconds: float | None = wda_recovery.SETTINGS_RECOVERY_BUDGET_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
 ) -> bool:
     """Retry opening Settings -> Apps only when Preferences showed an empty list.
 
     `open_and_scan(attempt)` returns `(found_tinypy, apps_list_loaded)`. If the list
     loaded with other apps and TinyPY was absent, return False immediately (no retry).
+    Caps total elapsed recovery time at `max_seconds` (default 15 minutes) so a hang
+    fails cleanly instead of looping for hours.
     """
     if max_attempts < 1:
         raise ValueError(f"max_attempts must be positive, got {max_attempts}")
+    started = clock()
     for attempt in range(1, max_attempts + 1):
+        if attempt > 1:
+            wda_recovery.check_time_budget(
+                started,
+                max_seconds,
+                what,
+                clock=clock,
+                detail=f"before attempt {attempt}/{max_attempts}",
+            )
         found, loaded = open_and_scan(attempt)
         if found:
             return True
@@ -552,6 +571,13 @@ def retry_settings_apps_list(
             return False
         if attempt == max_attempts:
             return False
+        wda_recovery.check_time_budget(
+            started,
+            max_seconds,
+            what,
+            clock=clock,
+            detail=f"after empty Apps list on attempt {attempt}/{max_attempts}",
+        )
         retries.record_retry(
             what,
             attempt,

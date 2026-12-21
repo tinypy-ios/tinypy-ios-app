@@ -9,7 +9,7 @@ from appium.webdriver.common.appiumby import AppiumBy
 from appium.webdriver.webdriver import WebDriver
 from selenium.common.exceptions import WebDriverException
 
-from tinypy import freeze_diagnostics, personal_gloss
+from tinypy import freeze_diagnostics, personal_gloss, wda_recovery
 from tinypy import test_full_access as access
 from tinypy import test_typing as typing
 from tinypy.latency import (
@@ -162,12 +162,20 @@ def save_early_trace(simulator: Simulator, artifacts: Path, probes: list[dict]) 
 
 def test_early_key(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     simulator, driver = session
-    typing.enable_keyboard(driver)
+    wda_recovery.run_with_wda_recovery(
+        driver, "enable keyboard", lambda: typing.enable_keyboard(driver)
+    )
     access.home_screen(driver, simulator)
     # The gloss editor stays read-only until the keyboard has confirmed Full Access
     # (e2e 48850148435: 添加一个词 did nothing). Run the app's own check first.
-    access.home_access_state(driver, simulator, True)
-    access.open_user_gloss(driver)
+    wda_recovery.run_with_wda_recovery(
+        driver,
+        "home Full Access state",
+        lambda: access.home_access_state(driver, simulator, True),
+    )
+    wda_recovery.run_with_wda_recovery(
+        driver, "open user gloss", lambda: access.open_user_gloss(driver)
+    )
 
     def new_modal() -> None:
         if typing.by_id(driver, CANCEL):
@@ -200,19 +208,36 @@ def test_early_key(session: tuple[Simulator, WebDriver], artifacts: Path) -> Non
                 }
                 records.append(probe)
                 try:
-                    new_modal()
-                    if previous:
-                        typing.element(driver, previous).click()
-                        assert typing.select_tinypy(driver), (
-                            "TinyPY missing before field switch"
+
+                    def _run_probe(
+                        probe: dict = probe,
+                        letter: str = letter,
+                        previous: str | None = previous,
+                    ) -> None:
+                        new_modal()
+                        if previous:
+                            typing.element(driver, previous).click()
+                            assert typing.select_tinypy(driver), (
+                                "TinyPY missing before field switch"
+                            )
+                        else:
+                            assert not typing.by_id(driver, f"{typing.KEY_PREFIX}n"), (
+                                "TinyPY keys were visible before the fresh field received focus"
+                            )
+                        focus_and_type(
+                            driver,
+                            simulator,
+                            artifacts,
+                            probe,
+                            centers[letter],
+                            previous,
                         )
-                    else:
-                        assert not typing.by_id(driver, f"{typing.KEY_PREFIX}n"), (
-                            "TinyPY keys were visible before the fresh field received focus"
-                        )
-                    focus_and_type(
-                        driver, simulator, artifacts, probe, centers[letter], previous
+
+                    wda_recovery.run_with_wda_recovery(
+                        driver, f"early-key {trial} {case}", _run_probe
                     )
+                except wda_recovery.WDASessionLostError:
+                    raise
                 except PROBE_ERRORS as error:
                     probe["error"] = f"{type(error).__name__}: {error}"
                     failures.append(f"{trial} {case}: {probe['error']}")
@@ -244,7 +269,9 @@ def test_early_key(session: tuple[Simulator, WebDriver], artifacts: Path) -> Non
 
 def test_populated_gloss(session: tuple[Simulator, WebDriver], artifacts: Path) -> None:
     simulator, driver = session
-    typing.enable_keyboard(driver)
+    wda_recovery.run_with_wda_recovery(
+        driver, "enable keyboard", lambda: typing.enable_keyboard(driver)
+    )
     typing.open_editor(driver, simulator)
     memory = {
         "simulator_udid": simulator.udid,
@@ -260,11 +287,15 @@ def test_populated_gloss(session: tuple[Simulator, WebDriver], artifacts: Path) 
 
     for rows in (5_000, personal_gloss.LARGE_TABLE_ROWS):
         record = memory["populated_gloss"][str(rows)] = {"requested_rows": rows}
-        personal_gloss.measure_trial(
+        wda_recovery.run_with_wda_recovery(
             driver,
-            simulator,
-            artifacts,
-            record,
-            save_memory,
-            {"hold": 0.08, "gap": 0.20, "single": True},
+            f"populated gloss {rows} rows",
+            lambda r=record: personal_gloss.measure_trial(
+                driver,
+                simulator,
+                artifacts,
+                r,
+                save_memory,
+                {"hold": 0.08, "gap": 0.20, "single": True},
+            ),
         )

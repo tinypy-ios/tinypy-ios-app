@@ -67,7 +67,12 @@ def general_settings(
 ) -> tuple[Simulator, WebDriver]:
     # A WDA stall opening Apple's General page is a simulator setup error.
     # Keep registration and every keyboard interaction in the non-retried body.
-    typing.open_general_settings(session[1])
+    run_step = getattr(typing, "run_step", lambda _d, _w, fn: fn())
+    run_step(
+        session[1],
+        "open General settings",
+        lambda: typing.open_general_settings(session[1]),
+    )
     return session
 
 
@@ -76,16 +81,28 @@ def test_expand_collapse_stress(
 ) -> None:
     """Aim for 40x light + 40x dark within 12 minutes, requiring at least 20x each."""
     simulator, driver = general_settings
-    typing.enable_keyboard_from_general(driver)
+    run_step = getattr(typing, "run_step", lambda _d, _w, fn: fn())
+    run_step(
+        driver,
+        "enable keyboard from General",
+        lambda: typing.enable_keyboard_from_general(driver),
+    )
     expand_point: list[tuple[int, int]] = []
 
     def close_editor() -> None:
-        with suppress(*CLEANUP_ERRORS):
+        try:
             if typing.by_id(driver, typing.HOST_FIELD):
                 typing.element(driver, "Cancel", seconds=5).click()
                 typing.wait(driver, 10).until(
                     lambda _: not typing.by_id(driver, typing.HOST_FIELD)
                 )
+        except CLEANUP_ERRORS as error:
+            wda_mod = getattr(typing, "wda_recovery", None)
+            if wda_mod is not None and (
+                isinstance(error, wda_mod.WDASessionLostError)
+                or wda_mod.is_wda_death_error(error)
+            ):
+                raise
 
     def prepare(appearance: str) -> None:
         close_editor()
