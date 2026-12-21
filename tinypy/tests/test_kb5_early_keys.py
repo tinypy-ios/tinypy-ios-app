@@ -88,13 +88,13 @@ def test_press_time_identity_binds_and_delivers_only_to_matching_field() -> None
     ctrl.view_did_appear()
     assert ctrl.focused_document_identifier is None
 
-    # Host provides doc-A at press time; the second key waits behind the first.
+    # Host provides doc-A at press time, but confirm read is transiently empty.
     ctrl.hide_uuid = False
+    ctrl.confirm_override = lambda: field_a.snapshot(hide_uuid=True)
     ctrl.press(QueuedInputEvent.key_pressed("k"))
-    ctrl.press(QueuedInputEvent.key_pressed("l"))
     assert ctrl.gate.has_pending_events
 
-    # Switching to doc-B before the engine is done drops the doc-A batch and focuses doc-B.
+    # Switching to doc-B before confirm drops the doc-A batch and focuses doc-B.
     ctrl.active_field = field_b
     assert ctrl.poll_or_update() == (0, 1)
     assert ctrl.drops == [QueuedInputDrop(1, DropReason.DOCUMENT_CHANGED)]

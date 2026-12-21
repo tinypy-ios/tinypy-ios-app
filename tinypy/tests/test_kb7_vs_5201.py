@@ -544,19 +544,14 @@ class AsyncKeyboardModel(UnidentifiedFieldFlow):
             return (after_appear or not self.accepts_fcitx_commands, False)
         if outcome.kind == "dispatchDirectly":
             return (False, False)
-        self._record_drop(
-            outcome.dropped,
-            cleared_prior=outcome.dropped is not None
-            and outcome.dropped.reason != DropReason.UNCERTAIN_SENSITIVE_KEY,
-        )
-        if self._active_suggestion_text is not None:
-            if (
-                outcome.dropped is not None
-                and outcome.dropped.reason == DropReason.UNCERTAIN_SENSITIVE_KEY
-            ) or not self.gate.has_pending_events:
+        if outcome.kind == "refused":
+            self._record_drop(outcome.dropped)
+            if self._active_suggestion_text is not None:
                 self._complete_clipboard_suggestion(inserted=False)
-            else:
-                self._queued_suggestion_text = self._active_suggestion_text
+            return (True, False)
+        self._record_drop(outcome.dropped, cleared_prior=outcome.dropped is not None)
+        if self._active_suggestion_text is not None:
+            self._queued_suggestion_text = self._active_suggestion_text
         return (True, outcome.should_resolve)
 
     def _enqueue_input_event(self, event: QueuedInputEvent) -> bool:
@@ -655,7 +650,8 @@ class AsyncKeyboardModel(UnidentifiedFieldFlow):
         if doc_id is None:
             doc_id = self._read_identifier()
         if not doc_id:
-            return (0, self._hold_keys_for_unidentified_field())
+            self._hold_keys_for_unidentified_field()
+            return (0, 0)
         result = (0, 0)
         if self.focused_document_identifier is None or self.gate.has_pending_events:
             res = self.gate.resolve(

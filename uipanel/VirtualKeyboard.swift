@@ -93,6 +93,9 @@ public class ViewModel: ObservableObject {
     var usedWithKey = false
   }
 
+  // Counts the keyboard appearances. A key touch and a keyboard view belong to the one they began
+  // in: a view that goes away late must not clear what its successor has registered.
+  public private(set) var touchSession = 0
   private var nextTouchId = 0
   private var orderedKeyPresses = [Int: OrderedKeyPress]()
   private var orderedKeyPressOrder = [Int]()
@@ -715,11 +718,22 @@ public class ViewModel: ObservableObject {
   }
 
   func endShiftPress(_ id: Int, cancelled: Bool = false) {
-    let usedWithKey = shiftPresses[id]?.usedWithKey ?? false
-    shiftPresses.removeValue(forKey: id)
+    // Already cleared: the layer now belongs to whatever came after this press.
+    guard let press = shiftPresses.removeValue(forKey: id) else { return }
+    let usedWithKey = press.usedWithKey
     if (cancelled || usedWithKey) && !lock && shiftPresses.isEmpty {
       setLayer("default")
     }
+  }
+
+  public func beginTouchSession() {
+    touchSession += 1
+    clearActiveTouches()
+  }
+
+  func endTouchSession(_ session: Int) {
+    guard session == touchSession else { return }
+    clearActiveTouches()
   }
 
   public func clearActiveTouches() {
@@ -787,8 +801,11 @@ public struct VirtualKeyboardView: View {
   @Environment(\.colorScheme) private var colorScheme
   @ObservedObject var viewModel = vm
   @State private var loggedFirstFrame = false
+  private let touchSession: Int
 
-  public init() {}
+  public init(touchSession: Int) {
+    self.touchSession = touchSession
+  }
 
   public var body: some View {
     GeometryReader { geometry in
@@ -910,12 +927,14 @@ public struct VirtualKeyboardView: View {
         }
       }.onDisappear {
         // Otherwise switch to another IM and switch back, it's still there.
-        viewModel.clearActiveTouches()
+        viewModel.endTouchSession(touchSession)
         viewModel.showMenu = false
         viewModel.showOpenURLFullAccessDialog = false
         viewModel.dismissCandidateActionNotice()
         viewModel.stopObservingVoiceSetting()
-        VoiceRuntime.shared.disappear()
+        if touchSession == viewModel.touchSession {
+          VoiceRuntime.shared.disappear()
+        }
       }.onAppear {
         if !loggedFirstFrame {
           loggedFirstFrame = true

@@ -266,15 +266,16 @@ def test_losing_the_identifier_follows_the_rule_of_a_first_appearance() -> None:
     )
     hold = swift_function(ctrl, "  private func holdKeysForUnidentifiedField(")
     assert (
-        hold.index("discardQueuedInputEvents(reason: .unprovedOrigin)")
-        < hold.index("if unidentifiedFieldReady, focusedDocumentIdentifier == nil")
+        hold.index("if unidentifiedFieldReady, focusedDocumentIdentifier == nil")
         < hold.index("guard keysFallbackTimer == nil")
         < hold.index("setKeysReady(false)")
         < hold.index("scheduleKeysReadyFallback()")
     )
+    assert "discard" not in hold  # keys pressed in the earlier field keep waiting
     fallback = swift_function(ctrl, "  private func scheduleKeysReadyFallback(")
     assert (
         fallback.index("if self.inputQueue.hasInFlightReplay")
+        < fallback.index("self.discardQueuedInputEvents(reason: .unprovedOrigin)")
         < fallback.index("self.leaveFocusedDocument()")
         < fallback.index("self.unidentifiedFieldReady = true")
     )

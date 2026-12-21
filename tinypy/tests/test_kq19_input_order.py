@@ -3,7 +3,7 @@
 import itertools
 
 import pytest
-from test_kb4_queued_input import HostChangeSignal
+from test_kb4_queued_input import DropReason, HostChangeSignal
 from test_kb7_vs_5201 import (
     CONTROLLER_SWIFT,
     AsyncFakeField,
@@ -365,6 +365,122 @@ def test_short_gap_keeps_the_composition_in_the_same_field(steps):
     m.poll()
     m.drain_all()
     assert a.visible_text() == "你"
+
+
+def test_abc_survives_one_empty_poll_before_the_callbacks():
+    """FX23 section 3."""
+    m, a, _ = ready()
+    for key in "abc":
+        m.key_pressed(key)
+    m.hide_uuid = True
+    m.poll()
+    m.hide_uuid = False
+    m.drain_all()
+    assert a.text == "abc"
+    assert m.drops == []
+
+
+def test_abc_survives_one_empty_confirm_read():
+    m, a, _ = ready()
+    for key in "abc":
+        m.key_pressed(key)
+    m.confirm_override = lambda: a.snapshot(hide_uuid=True)
+    m.drain_all()
+    assert m.confirm_override is None
+    assert a.text == "a"
+    m.poll()
+    m.drain_all()
+    assert a.text == "abc"
+    assert m.drops == []
+
+
+@pytest.mark.parametrize("end", ["A returns", "B arrives", "direct typing"])
+@pytest.mark.parametrize("signal", SIGNALS)
+@pytest.mark.parametrize("refused_presses", [0, 1, 2])
+def test_waiting_batch_across_a_gap(refused_presses, signal, end):
+    m, a, b = ready()
+    m.key_pressed("a")
+    m.drain_all()
+    m.key_pressed("b")
+    m.confirm_override = lambda: a.snapshot(hide_uuid=True)
+    m.key_pressed("c")  # waits behind 'b', then for the confirming read
+    m.key_pressed("d")
+    m.drain_all()
+    assert a.text == "ab" and m.gate.has_pending_events
+
+    m.hide_uuid = True
+    m.poll()
+    if signal is not None:
+        m.host_signal(signal)
+    for _ in range(refused_presses):
+        m.key_pressed("x")
+        m.paste("y")
+        m.key_pressed("\r", "Enter")
+    assert len(m.gate.pending_events) == 2
+    assert sum(drop.count for drop in m.drops) == 3 * refused_presses
+    m.drops.clear()
+
+    if end == "A returns":
+        m.hide_uuid = False
+        m.key_pressed("e")  # before the poll: follows the waiting ones
+        m.drain_all()
+        assert (a.text, b.text) == ("abcde", "")
+        assert m.drops == []
+        return
+    m.active_field = b
+    if end == "B arrives":
+        m.hide_uuid = False
+        m.poll()
+        assert [drop.reason for drop in m.drops] == [DropReason.DOCUMENT_CHANGED]
+    else:
+        m.fire_fallback_ready()
+        assert [drop.reason for drop in m.drops] == [DropReason.UNPROVED_ORIGIN]
+    assert m.drops[0].count == 2
+    assert not m.gate.has_pending_events
+    m.key_pressed("z")
+    m.drain_all()
+    # Even when A returns afterwards nothing is left to deliver.
+    m.active_field = a
+    m.hide_uuid = False
+    m.poll()
+    m.drain_all()
+    assert (a.text, b.text) == ("ab", "z")
+
+
+@pytest.mark.parametrize("gap_after", range(1, 7))
+@pytest.mark.parametrize("gap_length", range(1, 4))
+def test_known_presses_never_disappear_in_a_gap_between_callbacks(
+    gap_after, gap_length
+):
+    """The identifier is missing for some polls while no answer for A reaches the main queue."""
+    m, a, _ = ready()
+    for index, key in enumerate("abcdefg", 1):
+        m.key_pressed(key)
+        if index == gap_after:
+            m.hide_uuid = True
+            for _ in range(gap_length):
+                m.poll()
+                m.step_engine()
+            m.hide_uuid = False
+    m.drain_all()
+    m.poll()
+    m.drain_all()
+    assert a.text == "abcdefg"
+    assert m.drops == []
+
+
+def test_refused_suggestion_leaves_a_waiting_one_alone():
+    m, a, _ = ready()
+    m.key_pressed("a")
+    m.show_clipboard_suggestion("clip")
+    m.tap_clipboard_suggestion()
+    m.hide_uuid = True
+    m.key_pressed("x")
+    m.poll()
+    m.hide_uuid = False
+    m.drain_all()
+    assert a.text == "aclip"
+    assert m.suggestion_presented is None
 
 
 def test_long_gap_keeps_the_letters_of_an_unfinished_composition():

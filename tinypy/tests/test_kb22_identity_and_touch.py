@@ -226,6 +226,141 @@ def test_a_controller_that_disappears_late_leaves_its_successor_alone() -> None:
     )
 
 
+class TouchModel:
+    """ViewModel's shared touch collection, with KeyModifier's and the keyboard view's clean-up."""
+
+    def __init__(self) -> None:
+        self.session = 0
+        self.next_id = 0
+        self.presses: dict[int, str] = {}
+        self.shifts: set[int] = set()
+        self.layer = "default"
+        self.bubble = ""
+        self.typed = ""
+
+    def clear(self) -> None:
+        if self.shifts:
+            self.layer = "default"
+        self.presses.clear()
+        self.shifts.clear()
+        self.bubble = ""
+
+    def appear(self) -> int:
+        self.session += 1
+        self.clear()
+        return self.session
+
+    def view_gone(self, session: int) -> None:
+        if session == self.session:
+            self.clear()
+
+    def touch(self, key: str) -> tuple[int, int, str]:
+        self.next_id += 1
+        self.bubble = key
+        if key == "shift":
+            self.shifts.add(self.next_id)
+            self.layer = "shift"
+        else:
+            self.presses[self.next_id] = key
+        return (self.session, self.next_id, key)
+
+    def end_shift(self, touch_id: int, *, cancelled: bool) -> None:
+        if touch_id not in self.shifts:
+            return
+        self.shifts.remove(touch_id)
+        if cancelled and not self.shifts:
+            self.layer = "default"
+
+    def cancel(self, touch: tuple[int, int, str]) -> None:
+        session, touch_id, key = touch
+        if session == self.session:
+            self.bubble = ""
+            if key == "shift":
+                self.end_shift(touch_id, cancelled=True)
+        self.presses.pop(touch_id, None)
+        self.end_shift(touch_id, cancelled=False)
+
+    def release(self, touch: tuple[int, int, str]) -> None:
+        session, touch_id, _ = touch
+        if session == self.session:
+            self.bubble = ""
+            self.typed += self.presses.pop(touch_id, "")
+        self.end_shift(touch_id, cancelled=False)
+
+
+def test_old_view_going_away_late_keeps_the_touches_of_the_new_keyboard() -> None:
+    for old_key in ("q", "shift"):
+        m = TouchModel()
+        old = m.appear()
+        held_on_old = m.touch(old_key)
+        m.appear()
+        assert m.presses == {} and m.layer == "default"
+        shift = m.touch("shift")
+        m.release(shift)
+        letter = m.touch("A")
+
+        # The old SwiftUI view disappears now: each key still held, then the view itself.
+        m.cancel(held_on_old)
+        m.view_gone(old)
+        assert m.bubble == "A"
+        assert m.layer == "shift"
+        m.release(letter)
+        assert m.typed == "A"
+
+    # A view that is still the current one does clear what it registered.
+    m = TouchModel()
+    current = m.appear()
+    m.touch("a")
+    m.touch("shift")
+    m.view_gone(current)
+    assert m.presses == {} and m.shifts == set() and m.layer == "default"
+
+
+def test_touch_cleanup_is_tied_to_the_appearance_that_registered_the_touch() -> None:
+    vk = read_ui("VirtualKeyboard.swift")
+    begin = swift_function(vk, "  public func beginTouchSession(")
+    assert begin.index("touchSession += 1") < begin.index("clearActiveTouches()")
+    assert len(re.findall(r"touchSession \+= 1", vk)) == 1
+    end = swift_function(vk, "  func endTouchSession(")
+    assert end.index("guard session == touchSession else { return }") < end.index(
+        "clearActiveTouches()"
+    )
+    # The view knows its session from the start and never clears without naming it.
+    view = vk[vk.index("public struct VirtualKeyboardView: View") :]
+    assert "public init(touchSession: Int) {" in view
+    assert "clearActiveTouches()" not in view
+    assert "viewModel.endTouchSession(touchSession)" in block(
+        view, view.index(".onDisappear {")
+    )
+    shift = swift_function(vk, "  func endShiftPress(")
+    assert shift.index(
+        "guard let press = shiftPresses.removeValue(forKey: id) else { return }"
+    ) < shift.index('setLayer("default")')
+
+    ctrl = without_comments(controller())
+    appear = swift_function(ctrl, "  override func viewWillAppear(")
+    assert appear.index("vm.beginTouchSession()") < appear.index(
+        "installHostingController()"
+    )
+    install = members(ctrl)["installHostingController"]
+    assert "VirtualKeyboardView(touchSession: vm.touchSession)" in install
+
+    mod = read_ui("KeyModifier.swift")
+    assert "private var ownsTouch: Bool { touchSession == vm.touchSession }" in mod
+    start = swift_function(mod, "  private func onTouchStart(")
+    assert start.index("touchSession = vm.touchSession") < start.index("if disable {")
+    cancel = swift_function(mod, "  private func onTouchCancel(")
+    owned = block(cancel, cancel.index("if ownsTouch {"))
+    assert "clearBubble()" in owned and "action.onCancel?()" in owned
+    assert cancel.count("clearBubble()") == cancel.count("action.onCancel?()") == 1
+    # A repeating Backspace still stops, whoever owns the shared state.
+    assert "resetTouch()" in cancel.replace(owned, "")
+    finish = swift_function(mod, "  private func finishTouch(")
+    assert finish.index("if !ownsTouch {") < finish.index(
+        "vm.releaseOrderedKeyPress(id)"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Item 4: One touch, one action on long-press menu/browser keys
 # ---------------------------------------------------------------------------
@@ -344,7 +479,8 @@ def test_drag_gesture_and_disappearance_cancel_outstanding_shift_presses() -> No
     assert "orderedKeyPresses.removeAll()" in clear_touches
     assert "orderedKeyPressOrder.removeAll()" in clear_touches
     assert 'layer = "default"' in clear_touches
-    assert "viewModel.clearActiveTouches()" in vk
+    assert "clearActiveTouches()" in swift_function(vk, "  func endTouchSession(")
+    assert "viewModel.endTouchSession(touchSession)" in vk
 
     ctrl = without_comments(controller())
     disappear = swift_function(ctrl, "  override func viewWillDisappear(")

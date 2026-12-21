@@ -61,6 +61,7 @@ struct KeyModifier: ViewModifier {
   @State private var isPressed = false
   @State private var isTouchAccepted = false
   @State private var isTouchStarted = false
+  @State private var touchSession = 0
   @State private var startLocation: CGPoint?
   @State private var lastLocation: CGFloat?
   @State private var didTriggerLongPress = false
@@ -111,6 +112,9 @@ struct KeyModifier: ViewModifier {
   var bubbleHeight: CGFloat { max(0, height - verticalGap) }
   private var isReady: Bool { alwaysReady || keysReady }
   private var isDimmed: Bool { !alwaysReady && keysDimmed }
+  // False once another keyboard appearance has begun: the bubble, the layer and the field then
+  // belong to it.
+  private var ownsTouch: Bool { touchSession == vm.touchSession }
 
   private func cancelOrderedKeyPress() {
     if let id = orderedKeyPressId {
@@ -165,6 +169,7 @@ struct KeyModifier: ViewModifier {
       return
     }
     isTouchStarted = true
+    touchSession = vm.touchSession
     touchDownEventTime = eventTime
     lastTouchEventTime = eventTime
     touchStartUptime = DispatchTime.now().uptimeNanoseconds
@@ -325,12 +330,17 @@ struct KeyModifier: ViewModifier {
   // Performs the release and returns how the touch was read: tap, hold, slide, swipe, late-tap
   // or none.
   private func finishTouch(_ location: CGPoint, _ eventTime: Date) -> String {
-    clearBubble()
+    if ownsTouch {
+      clearBubble()
+    }
     defer {
       resetTouch()
     }
 
     if !isTouchAccepted {
+      return "none"
+    }
+    if !ownsTouch {
       return "none"
     }
 
@@ -423,9 +433,11 @@ struct KeyModifier: ViewModifier {
   // back to rest and types nothing. onCancel runs first (e.g. Shift drops the pending capital),
   // and onRelease still runs for an accepted touch (e.g. stops a repeating backspace).
   private func onTouchCancel() {
-    clearBubble()
-    if isTouchAccepted {
-      action.onCancel?()
+    if ownsTouch {
+      clearBubble()
+      if isTouchAccepted {
+        action.onCancel?()
+      }
     }
     resetTouch()
   }

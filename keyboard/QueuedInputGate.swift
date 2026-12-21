@@ -5,9 +5,11 @@
 // - Direct inserts queue only to stay behind earlier queued or in-flight replayed keys.
 // - Every queued press is bound to the identifier read when it was pressed (.owned): a batch
 //   pressed in B is delivered only while the host still reports B, even if B's text changed.
-// - Without an identifier nothing is queued: a press cannot be told from one meant for the next
-//   field, so it acts at once on the field on screen or is refused. Whatever still waits for the
-//   field before it is dropped.
+// - A press made without an identifier is never queued: it cannot be told from one meant for the
+//   next field, so it acts at once on the field on screen or is refused.
+// - A batch bound to B waits while the identifier is missing, also when only the confirming read
+//   misses it. B's return delivers it, another identifier drops it, and the controller discards it
+//   before direct typing without an identifier begins.
 // - Keys before viewDidAppear drop.
 //
 // confirm runs while the gate is being modified. It may read the host and nothing else: touching
@@ -99,6 +101,8 @@ enum QueuedInputEnqueueOutcome: Equatable, Sendable {
   case ignored
   case dispatchDirectly
   case queued(QueuedInputDrop?, Bool)
+  // Only this press is dropped. A batch that waits is untouched.
+  case refused(QueuedInputDrop)
 }
 
 enum QueuedInputResolution: Equatable, Sendable {
@@ -225,8 +229,7 @@ struct QueuedInputGate: Equatable, Sendable {
     case .unprovedBeforeAppear:
       return clearQueue(reason: .from(signal))
     case .owned(let boundIdentifier):
-      guard let snapshot else { return nil }
-      if snapshot.identifier.isEmpty { return clearQueue(reason: .unprovedOrigin) }
+      guard let snapshot, !snapshot.identifier.isEmpty else { return nil }
       return snapshot.identifier == boundIdentifier ? nil : clearQueue(reason: .documentChanged)
     }
   }
@@ -316,12 +319,9 @@ struct QueuedInputGate: Equatable, Sendable {
       guard !snapshot.identifier.isEmpty, focusedDocumentIdentifier == nil else { return .noAction }
       return .focusOnly(snapshot.identifier)
     }
-    let focused = focusedDocumentIdentifier
-    if snapshot.identifier.isEmpty {
-      return drop(.unprovedOrigin, focus: "", focused: focused)
-    }
     if blocksNewInput(for: snapshot.identifier) { return .waiting }
 
+    let focused = focusedDocumentIdentifier
     switch ownership {
     case .none, .unprovedBeforeAppear:
       return drop(.unprovedOrigin, focus: snapshot.identifier, focused: focused)
@@ -338,20 +338,14 @@ struct QueuedInputGate: Equatable, Sendable {
     bound: String,
     focused: String?
   ) -> QueuedInputResolution? {
-    if snapshot.identifier.isEmpty {
-      return drop(.unprovedOrigin, focus: "", focused: focused)
-    }
+    if snapshot.identifier.isEmpty { return .waiting }
     return snapshot.identifier == bound
       ? nil : drop(.documentChanged, focus: snapshot.identifier, focused: focused)
   }
 
-  // The press itself is dropped. A press after viewDidAppear without an identifier also ends the
-  // wait of the batch before it, which belongs to another field or to no known one.
   private mutating func refuse(_ reason: QueuedInputDropReason) -> QueuedInputEnqueueOutcome {
-    var count = 1
-    if phase == .appeared, let waiting = clearQueue(reason: reason) { count += waiting.count }
     lastDropReason = reason
-    return .queued(QueuedInputDrop(count: count, reason: reason), false)
+    return .refused(QueuedInputDrop(count: 1, reason: reason))
   }
 
   private mutating func replayPendingEvents(

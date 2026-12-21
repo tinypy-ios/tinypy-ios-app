@@ -138,8 +138,8 @@ def test_gap1_direct_inserts_respect_gate_order_and_unproved_fields(path: str) -
 # ---------------------------------------------------------------------------
 
 
-def test_gap2_owned_batch_ends_on_empty_uuid_and_return_follows_queued_keys() -> None:
-    # 1. Gate unit test: an empty-UUID second key ends the .owned batch and joins nothing;
+def test_gap2_owned_batch_waits_on_empty_uuid_and_return_follows_queued_keys() -> None:
+    # 1. Gate unit test: an empty-UUID second key is refused and leaves the .owned batch waiting;
     #    allowsSensitiveAction is False while any events are pending.
     gate = QueuedInputGateModel()
     gate.will_appear(1)
@@ -163,16 +163,17 @@ def test_gap2_owned_batch_ends_on_empty_uuid_and_return_follows_queued_keys() ->
     assert gate.ownership.kind == "owned"
     assert not gate.allows_sensitive_action("doc-A")
 
-    # Press 'b' while UUID is empty -> both are dropped, neither is bound to doc-A.
+    # Press 'b' while UUID is empty -> only 'b' is dropped; it is never bound to doc-A.
     outcome2 = gate.enqueue(
         QueuedInputEvent.key_pressed("b"),
         snapshot=snap_empty,
         focused_document_identifier=None,
     )
-    assert outcome2.dropped == QueuedInputDrop(2, DropReason.UNPROVED_ORIGIN)
-    assert gate.ownership.kind == "none"
-    assert not gate.has_pending_events
-    assert not gate.allows_sensitive_action("")
+    assert outcome2.kind == "refused"
+    assert outcome2.dropped == QueuedInputDrop(1, DropReason.UNPROVED_ORIGIN)
+    assert gate.ownership.kind == "owned"
+    assert gate.pending_events == [QueuedInputEvent.key_pressed("a")]
+    assert not gate.allows_sensitive_action("doc-A")
 
     # 2. Full controller test: the engine is busy with 'a', 'b' waits, and the user long-presses
     #    Return -> Return MUST follow ['a', 'b'], never commit ahead of them!
@@ -191,6 +192,23 @@ def test_gap2_owned_batch_ends_on_empty_uuid_and_return_follows_queued_keys() ->
     ctrl.flush_engine_callbacks({"doc-A": field_a})
     assert field_a.text == "ab\r"
     assert ctrl.drops == []
+
+    # The same with 'a' waiting for its confirming read and 'b' refused in the gap.
+    field_a = FakeField("doc-A", text="")
+    ctrl = SimulatedKeyboardController(active_field=field_a, hide_uuid=True)
+    ctrl.view_will_appear()
+    ctrl.view_did_appear()
+    ctrl.hide_uuid = False
+    ctrl.confirm_override = lambda: field_a.snapshot(hide_uuid=True)
+    ctrl.press(QueuedInputEvent.key_pressed("a"))
+    ctrl.hide_uuid = True
+    ctrl.press(QueuedInputEvent.key_pressed("b"))
+    assert ctrl.gate.has_pending_events
+    ctrl.hide_uuid = False
+    assert ctrl.carriage_return()
+    ctrl.flush_engine_callbacks({"doc-A": field_a})
+    assert field_a.text == "a\r"
+    assert ctrl.drops == [QueuedInputDrop(1, DropReason.UNPROVED_ORIGIN)]
 
     # 3. Swift source check: carriageReturn routes through forwardKey("\r", ""), not bare commitString.
     controller_src = without_comments(CONTROLLER_SWIFT.read_text(encoding="utf-8"))

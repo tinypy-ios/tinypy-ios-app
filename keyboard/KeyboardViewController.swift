@@ -814,7 +814,9 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
     // UIKit may retain this KeyboardViewController after its host app stops using the keyboard.
     // Create the SwiftUI tree only while it is visible so inactive hosts do not retain one each.
-    let hostingController = UIHostingController(rootView: VirtualKeyboardView())
+    let hostingController = UIHostingController(
+      rootView: VirtualKeyboardView(touchSession: vm.touchSession)
+    )
     // The first measurement can use the previous orientation's height until onAppear updates it.
     // Invalidate UIKit's intrinsic size when SwiftUI publishes the corrected height.
     // Regression test (iPhone 17 simulator): dismiss the Chinese keyboard in landscape,
@@ -893,6 +895,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
           self.scheduleKeysReadyFallback()
           return
         }
+        // The wait for the earlier field ends here, before anything is typed into this one.
+        self.discardQueuedInputEvents(reason: .unprovedOrigin)
         self.leaveFocusedDocument()
         self.unidentifiedFieldReady = true
         self.setKeysReady(true)
@@ -903,12 +907,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     keysFallbackTimer = timer
   }
 
-  // The field on screen has no identifier. Nothing waits for it or for the field before it: a
-  // replay could not tell them apart. The keys follow the rule of a first appearance, so
-  // scheduleKeysReadyFallback decides when direct typing starts. Until then the engine keeps the
-  // earlier field focused, so a composition survives a short gap in the same field.
+  // The field on screen has no identifier, so no new press is queued for it. The keys follow the
+  // rule of a first appearance: scheduleKeysReadyFallback decides when direct typing starts. Until
+  // then the engine keeps the earlier field focused and keys pressed there keep waiting for its
+  // identifier, so a composition and fast typing survive a short gap in the same field.
   private func holdKeysForUnidentifiedField() {
-    discardQueuedInputEvents(reason: .unprovedOrigin)
     if unidentifiedFieldReady, focusedDocumentIdentifier == nil { return }
     guard keysFallbackTimer == nil else { return }
     unidentifiedFieldReady = false
@@ -1018,16 +1021,15 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     case .dispatchDirectly:
       return (false, false)
     case .queued(let dropped, let shouldResolve):
-      let clearedPrior = dropped != nil && dropped?.reason != .uncertainSensitiveKey
-      logQueuedInputDrop(dropped, clearedPriorQueue: clearedPrior)
+      logQueuedInputDrop(dropped, clearedPriorQueue: dropped != nil)
       if let suggestion = activeClipboardSuggestionText {
-        if dropped?.reason == .uncertainSensitiveKey || !inputQueue.hasPendingEvents {
-          vm.completeClipboardSuggestion(inserted: false)
-        } else {
-          queuedClipboardSuggestionText = suggestion
-        }
+        queuedClipboardSuggestionText = suggestion
       }
       return (true, shouldResolve)
+    case .refused(let dropped):
+      logQueuedInputDrop(dropped)
+      if activeClipboardSuggestionText != nil { vm.completeClipboardSuggestion(inserted: false) }
+      return (true, false)
     }
   }
 
@@ -1216,7 +1218,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     // Set presentation before mounting SwiftUI. Read the actual traits in viewDidAppear.
     applyNeutralInputTraits()
     vm.clearInputPanel()
-    vm.clearActiveTouches()
+    vm.beginTouchSession()
     // Mounting in viewDidLoad instead causes a layout shift.
     installHostingController()
     setKeysReady(false)
