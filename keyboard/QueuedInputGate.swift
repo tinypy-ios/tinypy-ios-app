@@ -1,15 +1,17 @@
-// Decision table for input events tapped before viewDidAppear, while the host identifier is
-// transiently missing, or while an earlier queued replay is still in flight:
+// Decision table for input events tapped before viewDidAppear, in a field whose identifier the
+// host does not give, or while an earlier queued replay is still in flight:
 // - After viewDidAppear with an empty queue and no blocking replay, direct inserts execute
 //   synchronously in the field on screen regardless of documentIdentifier.
 // - Direct inserts queue only to stay behind earlier queued or in-flight replayed keys.
-// - Known press-time identity (.owned) is proof: a batch pressed in B and delivered while the
-//   host still reports B is delivered even if B's text changed in between.
-// - An unidentified field never inherits a previously focused real document. It gets a local
-//   identity valid for this appearance until the next external host-change signal or return to an
-//   earlier real identifier. If a brand-new real identifier arrives with no host-change signal in
-//   between, that local identity adopts it for the same field. Any press whose owner is uncertain
-//   drops and is never replayed elsewhere.
+// - Every queued press is bound to the identifier read when it was pressed (.owned): a batch
+//   pressed in B is delivered only while the host still reports B, even if B's text changed.
+// - Without an identifier nothing is queued: a press cannot be told from one meant for the next
+//   field, so it acts at once on the field on screen or is refused. Whatever still waits for the
+//   field before it is dropped.
+// - Keys before viewDidAppear drop.
+//
+// confirm runs while the gate is being modified. It may read the host and nothing else: touching
+// this gate again from it breaks Swift's exclusive access and ends the keyboard process.
 
 enum QueuedInputEvent: Equatable, Sendable {
   case keyPressed(String, String, UInt32)
@@ -66,7 +68,6 @@ enum QueuedInputDropReason: String, Equatable, Sendable {
   case unprovedOrigin = "unproved_origin"
   case uncertainSensitiveKey = "uncertain_sensitive_key"
   case documentChanged = "document_changed"
-  case documentContextChanged = "document_context_changed"
   case hostTextWillChange = "host_text_will_change"
   case hostTextDidChange = "host_text_did_change"
   case hostSelectionWillChange = "host_selection_will_change"
@@ -119,14 +120,7 @@ struct QueuedInputGate: Equatable, Sendable {
   enum Ownership: Equatable, Sendable {
     case none
     case unprovedBeforeAppear
-    case unprovedAfterAppear(QueuedDocumentContext)
     case owned(String)
-  }
-
-  static let localIdentityPrefix = "tinypy-local:"
-
-  static func isLocalIdentifier(_ identifier: String) -> Bool {
-    identifier.hasPrefix(localIdentityPrefix)
   }
 
   private static let maxHistoryCount = 16
@@ -138,14 +132,10 @@ struct QueuedInputGate: Equatable, Sendable {
   private(set) var lastDropReason: QueuedInputDropReason?
   private(set) var inFlightReplayID: UInt64?
   private(set) var inFlightReplayDocument: String?
-  private(set) var activeLocalIdentifier: String?
-  private var activeLocalFullText: String?
-  private var localIdentitySequence: UInt64 = 0
-  private var seenRealIdentifiers = Set<String>()
-  private var adoptedLocalByReal = [String: String]()
-  private var pendingLocalEditEchoText: String?
   private var nextReplayID: UInt64 = 0
   private var appearingSnapshot: QueuedDocumentSnapshot?
+  // A record of what was sent and written. No decision reads it since batches are bound to an
+  // identifier only.
   private var historyDocumentIdentifier: String?
   private var recentEarlierEvents = [QueuedInputEvent]()
   private var recentOwnContexts = [QueuedDocumentContext]()
@@ -153,93 +143,13 @@ struct QueuedInputGate: Equatable, Sendable {
   var hasPendingEvents: Bool { !pendingEvents.isEmpty }
   var hasInFlightReplay: Bool { inFlightReplayID != nil }
 
-  func canonicalIdentifier(for identifier: String) -> String {
-    if identifier.isEmpty {
-      return activeLocalIdentifier ?? ""
-    }
-    if Self.isLocalIdentifier(identifier) {
-      return identifier
-    }
-    return adoptedLocalByReal[identifier] ?? identifier
-  }
-
-  mutating func resolveDocumentIdentifier(
-    for hostIdentifier: String,
-    context: QueuedDocumentContext? = nil,
-    allowLocalMint: Bool = false
-  ) -> String {
-    if hostIdentifier.isEmpty {
-      if let active = activeLocalIdentifier {
-        if let context, let expected = activeLocalFullText, context.fullText != expected {
-          endLocalIdentity()
-        } else {
-          return active
-        }
-      }
-      guard allowLocalMint, phase == .appeared else { return "" }
-      localIdentitySequence &+= 1
-      let local = "\(Self.localIdentityPrefix)\(activeGeneration):\(localIdentitySequence)"
-      activeLocalIdentifier = local
-      activeLocalFullText = context?.fullText
-      pendingLocalEditEchoText = nil
-      return local
-    }
-    if Self.isLocalIdentifier(hostIdentifier) {
-      if hostIdentifier == activeLocalIdentifier
-        || adoptedLocalByReal.values.contains(hostIdentifier)
-      {
-        return hostIdentifier
-      }
-      return ""
-    }
-    if let adopted = adoptedLocalByReal[hostIdentifier] {
-      endLocalIdentity()
-      return adopted
-    }
-    if let active = activeLocalIdentifier {
-      let expected = activeLocalFullText
-      endLocalIdentity()
-      let contextConsistent =
-        expected == nil || context == nil || context?.fullText == expected
-      if !seenRealIdentifiers.contains(hostIdentifier), contextConsistent {
-        seenRealIdentifiers.insert(hostIdentifier)
-        adoptedLocalByReal[hostIdentifier] = active
-        return active
-      }
-      seenRealIdentifiers.insert(hostIdentifier)
-      return hostIdentifier
-    }
-    seenRealIdentifiers.insert(hostIdentifier)
-    return hostIdentifier
-  }
-
-  mutating func endLocalIdentity() {
-    activeLocalIdentifier = nil
-    activeLocalFullText = nil
-    pendingLocalEditEchoText = nil
-  }
-
-  mutating func noteOwnLocalEdit(documentIdentifier: String, fullText: String) {
-    guard Self.isLocalIdentifier(documentIdentifier),
-      activeLocalIdentifier == documentIdentifier
-    else { return }
-    activeLocalFullText = fullText
-    pendingLocalEditEchoText = fullText.isEmpty ? nil : fullText
-  }
-
   func blocksNewInput(for documentIdentifier: String) -> Bool {
     guard let replayDocument = inFlightReplayDocument else { return false }
-    let canonical = canonicalIdentifier(for: documentIdentifier)
-    return canonical.isEmpty || canonical == replayDocument
-  }
-
-  func needsContext(for documentIdentifier: String) -> Bool {
-    documentIdentifier.isEmpty
+    return documentIdentifier.isEmpty || documentIdentifier == replayDocument
   }
 
   func allowsSensitiveAction(for documentIdentifier: String) -> Bool {
-    guard phase == .appeared, !documentIdentifier.isEmpty,
-      !Self.isLocalIdentifier(documentIdentifier), pendingEvents.isEmpty,
+    guard phase == .appeared, !documentIdentifier.isEmpty, pendingEvents.isEmpty,
       !blocksNewInput(for: documentIdentifier)
     else { return false }
     if case .none = ownership { return true }
@@ -308,38 +218,16 @@ struct QueuedInputGate: Equatable, Sendable {
     _ signal: QueuedHostChangeSignal,
     snapshot: QueuedDocumentSnapshot? = nil
   ) -> QueuedInputDrop? {
-    if let activeLocal = activeLocalIdentifier {
-      let isOwnEcho =
-        snapshot?.identifier.isEmpty == true
-        && pendingLocalEditEchoText != nil
-        && snapshot?.context.fullText == pendingLocalEditEchoText
-      if isOwnEcho {
-        return nil
-      }
-      endLocalIdentity()
-      guard !pendingEvents.isEmpty else { return nil }
-      if case .owned(let boundIdentifier) = ownership, boundIdentifier == activeLocal {
-        if let snapshot, !snapshot.identifier.isEmpty {
-          return clearQueue(reason: .documentChanged)
-        }
-        return clearQueue(reason: .from(signal))
-      }
-    }
     guard !pendingEvents.isEmpty else { return nil }
     switch ownership {
     case .none:
       return nil
-    case .unprovedBeforeAppear, .unprovedAfterAppear:
+    case .unprovedBeforeAppear:
       return clearQueue(reason: .from(signal))
     case .owned(let boundIdentifier):
-      guard let snapshot, !snapshot.identifier.isEmpty else {
-        if Self.isLocalIdentifier(boundIdentifier) {
-          return clearQueue(reason: .from(signal))
-        }
-        return nil
-      }
-      let canonical = canonicalIdentifier(for: snapshot.identifier)
-      return canonical == boundIdentifier ? nil : clearQueue(reason: .documentChanged)
+      guard let snapshot else { return nil }
+      if snapshot.identifier.isEmpty { return clearQueue(reason: .unprovedOrigin) }
+      return snapshot.identifier == boundIdentifier ? nil : clearQueue(reason: .documentChanged)
     }
   }
 
@@ -366,9 +254,6 @@ struct QueuedInputGate: Equatable, Sendable {
       return clearQueue(reason: reason).map { .dropped($0) } ?? .noAction
     }
     phase = .appeared
-    if !resolved.identifier.isEmpty, !Self.isLocalIdentifier(resolved.identifier) {
-      seenRealIdentifiers.insert(resolved.identifier)
-    }
     if pendingEvents.isEmpty {
       guard !resolved.identifier.isEmpty else { return .waiting }
       return focusedDocumentIdentifier == resolved.identifier
@@ -387,61 +272,27 @@ struct QueuedInputGate: Equatable, Sendable {
     case .inactive:
       return .ignored
     case .awaitingAppearance:
-      if event.requiresProvenOwnership { return rejectSensitiveKey() }
+      if event.requiresProvenOwnership { return refuse(.uncertainSensitiveKey) }
       ownership = .unprovedBeforeAppear
       pendingEvents.append(event)
       return .queued(nil, false)
     case .appeared:
       guard let snapshot else { return .ignored }
-      let replayBlocks = blocksNewInput(for: snapshot.identifier)
-      if pendingEvents.isEmpty {
-        if !replayBlocks {
-          if event.isDirectInsert { return .dispatchDirectly }
-          if focusedDocumentIdentifier == snapshot.identifier, !snapshot.identifier.isEmpty {
-            return .dispatchDirectly
-          }
-        }
-        if snapshot.identifier.isEmpty {
-          if event.requiresProvenOwnership { return rejectSensitiveKey() }
-          ownership = .unprovedAfterAppear(snapshot.context)
-          pendingEvents.append(event)
-          return .queued(nil, false)
-        }
-        if Self.isLocalIdentifier(snapshot.identifier), replayBlocks,
-          event.requiresProvenOwnership
-        {
-          return rejectSensitiveKey()
-        }
-        ownership = .owned(snapshot.identifier)
-        pendingEvents.append(event)
-        return .queued(nil, !replayBlocks)
-      }
-
       if snapshot.identifier.isEmpty {
-        if event.requiresProvenOwnership { return rejectSensitiveKey() }
-        var dropped: QueuedInputDrop?
-        switch ownership {
-        case .none, .unprovedBeforeAppear:
-          break
-        case .unprovedAfterAppear(let anchor):
-          if snapshot.context != anchor {
-            dropped = clearQueue(reason: .documentContextChanged)
-            ownership = .unprovedAfterAppear(snapshot.context)
-          }
-        case .owned:
-          dropped = clearQueue(reason: .unprovedOrigin)
-          ownership = .unprovedAfterAppear(snapshot.context)
+        if pendingEvents.isEmpty, !hasInFlightReplay, event.isDirectInsert {
+          return .dispatchDirectly
         }
-        pendingEvents.append(event)
-        return .queued(dropped, false)
+        return refuse(event.requiresProvenOwnership ? .uncertainSensitiveKey : .unprovedOrigin)
       }
-
-      if Self.isLocalIdentifier(snapshot.identifier), event.requiresProvenOwnership {
-        return rejectSensitiveKey()
+      let replayBlocks = blocksNewInput(for: snapshot.identifier)
+      if pendingEvents.isEmpty, !replayBlocks,
+        event.isDirectInsert || focusedDocumentIdentifier == snapshot.identifier
+      {
+        return .dispatchDirectly
       }
       var dropped: QueuedInputDrop?
       switch ownership {
-      case .none, .unprovedBeforeAppear, .unprovedAfterAppear:
+      case .none, .unprovedBeforeAppear:
         dropped = clearQueue(reason: .unprovedOrigin)
       case .owned(let target):
         if snapshot.identifier != target {
@@ -465,17 +316,14 @@ struct QueuedInputGate: Equatable, Sendable {
       guard !snapshot.identifier.isEmpty, focusedDocumentIdentifier == nil else { return .noAction }
       return .focusOnly(snapshot.identifier)
     }
+    let focused = focusedDocumentIdentifier
+    if snapshot.identifier.isEmpty {
+      return drop(.unprovedOrigin, focus: "", focused: focused)
+    }
     if blocksNewInput(for: snapshot.identifier) { return .waiting }
 
-    let focused = focusedDocumentIdentifier
     switch ownership {
     case .none, .unprovedBeforeAppear:
-      return drop(.unprovedOrigin, focus: snapshot.identifier, focused: focused)
-    case .unprovedAfterAppear(let savedContext):
-      if snapshot.identifier.isEmpty {
-        return snapshot.context == savedContext
-          ? .waiting : drop(.documentContextChanged, focus: "", focused: focused)
-      }
       return drop(.unprovedOrigin, focus: snapshot.identifier, focused: focused)
     case .owned(let bound):
       if let early = checkOwned(snapshot, bound: bound, focused: focused) { return early }
@@ -491,18 +339,19 @@ struct QueuedInputGate: Equatable, Sendable {
     focused: String?
   ) -> QueuedInputResolution? {
     if snapshot.identifier.isEmpty {
-      if Self.isLocalIdentifier(bound) {
-        return drop(.unprovedOrigin, focus: "", focused: focused)
-      }
-      return .waiting
+      return drop(.unprovedOrigin, focus: "", focused: focused)
     }
     return snapshot.identifier == bound
       ? nil : drop(.documentChanged, focus: snapshot.identifier, focused: focused)
   }
 
-  private mutating func rejectSensitiveKey() -> QueuedInputEnqueueOutcome {
-    lastDropReason = .uncertainSensitiveKey
-    return .queued(QueuedInputDrop(count: 1, reason: .uncertainSensitiveKey), false)
+  // The press itself is dropped. A press after viewDidAppear without an identifier also ends the
+  // wait of the batch before it, which belongs to another field or to no known one.
+  private mutating func refuse(_ reason: QueuedInputDropReason) -> QueuedInputEnqueueOutcome {
+    var count = 1
+    if phase == .appeared, let waiting = clearQueue(reason: reason) { count += waiting.count }
+    lastDropReason = reason
+    return .queued(QueuedInputDrop(count: count, reason: reason), false)
   }
 
   private mutating func replayPendingEvents(
@@ -552,11 +401,6 @@ struct QueuedInputGate: Equatable, Sendable {
   private mutating func resetAppearanceState() {
     inFlightReplayID = nil
     inFlightReplayDocument = nil
-    activeLocalIdentifier = nil
-    activeLocalFullText = nil
-    seenRealIdentifiers.removeAll()
-    adoptedLocalByReal.removeAll()
-    pendingLocalEditEchoText = nil
     appearingSnapshot = nil
     historyDocumentIdentifier = nil
     recentEarlierEvents.removeAll()

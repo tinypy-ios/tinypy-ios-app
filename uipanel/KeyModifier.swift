@@ -173,7 +173,7 @@ struct KeyModifier: ViewModifier {
       isTouchAccepted = false
       return
     }
-    if !isReady && !(vm.tryPrepareForTouch?() ?? false) {
+    if !isReady && !(vm.canAcceptTouch?() ?? false) {
       isTouchAccepted = false
       return
     }
