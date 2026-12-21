@@ -64,6 +64,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   private static let documentPollingInterval: TimeInterval = 0.2
   private static let clipboardPollingInterval: TimeInterval = 0.5
+  private static let keysDimDelay: TimeInterval = 0.3
+  private static let keysFallbackReadyDelay: TimeInterval = 0.6
   private static var lastPasteboardChangeCount: Int?
   nonisolated(unsafe) private static var liveControllerCount = 0
 
@@ -79,6 +81,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private var hasAppearedForCurrentAppearance = false
   private var isAwaitingAppearance = false
   private var appearanceGeneration: UInt64 = 0
+  private var keysReady = false
+  private var unidentifiedFieldReady = false
+  private var keysDimTimer: Timer?
+  private var keysFallbackTimer: Timer?
   private var inputQueue = QueuedInputGate()
   private var lastCheckedDocumentIdentifier = ""
   private var activeClipboardSuggestionText: String?
@@ -807,13 +813,60 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     hostingController.didMove(toParent: self)
   }
 
-  // A touch before viewDidAppear has no safe destination. Dim the keys and exclude the
-  // whole SwiftUI tree from hit testing and VoiceOver until the first document is focused.
+  private func cancelKeysReadyTimers() {
+    keysDimTimer?.invalidate()
+    keysDimTimer = nil
+    keysFallbackTimer?.invalidate()
+    keysFallbackTimer = nil
+  }
+
+  // A touch before viewDidAppear has no safe destination. Exclude non-switch keys from hit
+  // testing and VoiceOver until the first document is focused (or the unidentified-field bound
+  // fires), keeping the keyboard-switch key usable from the first frame. Dim only if opening
+  // takes longer than keysDimDelay so normal openings never flicker.
   private func setKeysReady(_ ready: Bool) {
-    guard let keyboard = hostingController?.view else { return }
-    keyboard.isUserInteractionEnabled = ready
-    keyboard.accessibilityElementsHidden = !ready
-    keyboard.alpha = ready ? 1 : 0.45
+    keysReady = ready
+    cancelKeysReadyTimers()
+    if ready {
+      vm.setKeysReady(true, dimmed: false)
+      return
+    }
+    vm.setKeysReady(false, dimmed: false)
+    guard isAwaitingAppearance else { return }
+    let generation = appearanceGeneration
+    let timer = Timer(timeInterval: Self.keysDimDelay, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, self.appearanceGeneration == generation, !self.keysReady else { return }
+        self.keysDimTimer = nil
+        vm.setKeysReady(false, dimmed: true)
+      }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    keysDimTimer = timer
+  }
+
+  private func scheduleKeysReadyFallback() {
+    keysFallbackTimer?.invalidate()
+    keysFallbackTimer = nil
+    let generation = appearanceGeneration
+    let timer = Timer(timeInterval: Self.keysFallbackReadyDelay, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, self.appearanceGeneration == generation,
+          self.hasAppearedForCurrentAppearance, !self.keysReady
+        else { return }
+        self.keysFallbackTimer = nil
+        let documentIdentifier = self.currentDocumentIdentifier()
+        if !documentIdentifier.isEmpty {
+          self.updateInputDocument(documentIdentifier)
+          if self.keysReady { return }
+        }
+        self.unidentifiedFieldReady = true
+        self.setKeysReady(true)
+        logLatency("keys_ready_without_document")
+      }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    keysFallbackTimer = timer
   }
 
   private func uninstallHostingController() {
@@ -1073,6 +1126,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     {
       let queue = replayQueuedInputEvents(for: documentIdentifier)
       if focusedDocumentIdentifier != nil, !isAwaitingAppearance {
+        unidentifiedFieldReady = false
         setKeysReady(true)
       }
       if queue.replayed > 0 {
@@ -1088,6 +1142,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     isAwaitingAppearance = true
     hasAppearedForCurrentAppearance = false
     acceptsFcitxCommands = false
+    unidentifiedFieldReady = false
     clearInFlightClipboardSuggestion()
     logQueuedInputDrop(inputQueue.willAppear(generation: appearanceGeneration))
     lastFullAccessProbeAnswer = nil
@@ -1095,6 +1150,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     FCITX_INFO("viewWillAppear \(self.uuid)")
     SwiftFrontend.setClient(self)
     KeyboardUI.setClient(self)
+    inputModeSwitchController = self
     vm.refreshVoiceKey(fullAccess: hasFullAccess)
     attachVoiceRuntime()
     // UIKit's proxy crashed inside viewWillAppear on 2026-12-03 and 2026-12-04 (iOS 27 simulator).
@@ -1182,7 +1238,10 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
     let queue = replayQueuedInputEvents(for: documentIdentifier, isProbe: isProbe)
     // Config sync replaces the keys with its own status and controls.
     if !acceptsFcitxCommands || focusedDocumentIdentifier != nil {
+      unidentifiedFieldReady = false
       setKeysReady(true)
+    } else {
+      scheduleKeysReadyFallback()
     }
     // Not in viewWillAppear: with Full Access on it waits for the engine's thread, on the main
     // thread, in the longest stretch of a cold start (viewWillAppear to the first frame, a
@@ -1203,10 +1262,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   override func viewWillDisappear(_ animated: Bool) {
     FCITX_INFO("viewWillDisappear \(self.uuid)")
     appearanceGeneration &+= 1
-    setKeysReady(false)
     isAwaitingAppearance = false
     hasAppearedForCurrentAppearance = false
     acceptsFcitxCommands = false
+    unidentifiedFieldReady = false
+    setKeysReady(false)
     clearInFlightClipboardSuggestion()
     logQueuedInputDrop(inputQueue.willDisappear(generation: appearanceGeneration))
     if let focusedDocumentIdentifier {
@@ -1314,6 +1374,16 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   public func keyPressed(_ key: String, _ code: String, _ modifiers: UInt32 = 0) {
     VoiceRuntime.shared.dismissTransientStatus()
+    // When a host never supplies a documentIdentifier, execute key presses synchronously on
+    // the visible proxy once the fallback bound elapses instead of queuing or dropping them.
+    if acceptsFcitxCommands, hasAppearedForCurrentAppearance, unidentifiedFieldReady,
+      focusedDocumentIdentifier == nil, modifiers == 0, !inputQueue.hasPendingEvents,
+      !inputQueue.hasInFlightReplay, currentDocumentIdentifier().isEmpty
+    {
+      vm.dismissCandidateActionNotice()
+      performForwardedKey(key, code)
+      return
+    }
     if enqueueInputEvent(.keyPressed(key, code, modifiers)) { return }
     submitKey(key, code, modifiers)
   }

@@ -227,7 +227,19 @@ struct TinyPyRimeSyncClient {
     }
     let upload = uploaded ? "已上传本机词库快照。" : ""
     let download = staged > 0 ? "已下载 \(staged) 台设备的词库。" : ""
-    let failed = try files.coordinated { try files.read(files.queue + "/failed") != nil }
+    let (failed, mergeResult) = try files.coordinated {
+      (
+        try files.read(files.queue + "/failed") != nil,
+        try files.read(files.queue + "/merge_result")?
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+      )
+    }
+    if mergeResult == "aborted" {
+      return upload + download + "上次合并词库连续 2 次未完成，已停止重试，文件已保留。"
+    }
+    if mergeResult == "oversized" {
+      return upload + download + "待合并词库超过单次限制，已跳过，文件已保留。"
+    }
     if failed { return upload + download + "上次合并词库失败，键盘下次启动时会重试。" }
     return upload + download + "键盘下次启动时会合并词库。之后再同步，就能上传最新词库。"
   }

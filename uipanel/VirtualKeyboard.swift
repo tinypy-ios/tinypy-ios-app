@@ -18,6 +18,26 @@ func logLatency(_ event: String, fields: String = "") {
   )
 }
 
+private struct KeysReadyKey: EnvironmentKey {
+  static let defaultValue = true
+}
+
+private struct KeysDimmedKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+extension EnvironmentValues {
+  var keysReady: Bool {
+    get { self[KeysReadyKey.self] }
+    set { self[KeysReadyKey.self] = newValue }
+  }
+
+  var keysDimmed: Bool {
+    get { self[KeysDimmedKey.self] }
+    set { self[KeysDimmedKey.self] = newValue }
+  }
+}
+
 public enum DisplayMode {
   case initial
   case candidates
@@ -153,6 +173,8 @@ public class ViewModel: ObservableObject {
   // iOS reports whether it draws its own keyboard-switch globe below the keys. Where it does
   // not (iPad-style screens such as the unfolded iPhone Duo), the keyboard must draw one.
   @Published private(set) var nextKeyboardKeyShown = false
+  @Published public private(set) var keysReady = true
+  @Published public private(set) var keysDimmed = false
 
   var hasPreedit: Bool { !preedit.isEmpty || hasClientPreedit }
   var spaceLabel: String { asciiMode ? "TinyPY English" : "TinyPY 拼音" }
@@ -161,6 +183,16 @@ public class ViewModel: ObservableObject {
   public func setNextKeyboardKeyShown(_ shown: Bool) {
     if nextKeyboardKeyShown != shown {
       nextKeyboardKeyShown = shown
+    }
+  }
+
+  public func setKeysReady(_ ready: Bool, dimmed: Bool = false) {
+    if keysReady != ready {
+      keysReady = ready
+    }
+    let nextDimmed = !ready && dimmed
+    if keysDimmed != nextDimmed {
+      keysDimmed = nextDimmed
     }
   }
 
@@ -680,10 +712,10 @@ public class ViewModel: ObservableObject {
     return id
   }
 
-  func endShiftPress(_ id: Int) {
+  func endShiftPress(_ id: Int, cancelled: Bool = false) {
     let usedWithKey = shiftPresses[id]?.usedWithKey ?? false
     shiftPresses.removeValue(forKey: id)
-    if usedWithKey && !lock && shiftPresses.isEmpty {
+    if (cancelled || usedWithKey) && !lock && shiftPresses.isEmpty {
       setLayer("default")
     }
   }
@@ -804,20 +836,28 @@ public struct VirtualKeyboardView: View {
                   .allowsHitTesting(false)
               }
             }
-            if viewModel.mode == .statusArea {
-              StatusAreaView(
-                width: width, inputContext: viewModel.inputContext, actions: $viewModel.actions)
-            } else if viewModel.mode == .documentInfo {
-              DocumentInfoView(width: width, info: viewModel.documentInfo)
-            } else if viewModel.mode == .edit {
-              EditView(totalWidth: width)
-            } else if viewModel.mode == .clipboard {
-              ClipboardView(width: width)
-            } else if viewModel.mode == .symbol {
-              SymbolView(width: width)
-            } else if viewModel.mode == .numpad {
-              NumpadView(width: width)
+            .opacity(viewModel.keysDimmed ? 0.45 : 1)
+            .allowsHitTesting(viewModel.keysReady)
+            .accessibilityHidden(!viewModel.keysReady)
+            Group {
+              if viewModel.mode == .statusArea {
+                StatusAreaView(
+                  width: width, inputContext: viewModel.inputContext, actions: $viewModel.actions)
+              } else if viewModel.mode == .documentInfo {
+                DocumentInfoView(width: width, info: viewModel.documentInfo)
+              } else if viewModel.mode == .edit {
+                EditView(totalWidth: width)
+              } else if viewModel.mode == .clipboard {
+                ClipboardView(width: width)
+              } else if viewModel.mode == .symbol {
+                SymbolView(width: width)
+              } else if viewModel.mode == .numpad {
+                NumpadView(width: width)
+              }
             }
+            .opacity(viewModel.keysDimmed ? 0.45 : 1)
+            .allowsHitTesting(viewModel.keysReady)
+            .accessibilityHidden(!viewModel.keysReady)
             KeyboardView(
               width: width,
               layer: viewModel.mode == .numbers
@@ -895,6 +935,8 @@ public struct VirtualKeyboardView: View {
         }
       }
       .environment(\.totalHeight, viewModel.totalHeight)
+      .environment(\.keysReady, viewModel.keysReady)
+      .environment(\.keysDimmed, viewModel.keysDimmed)
       .hidesScrollEdgeEffects()
       .opacity(viewModel.showsInputLayout ? 1 : 0)
       .allowsHitTesting(viewModel.showsInputLayout)
