@@ -124,8 +124,12 @@ def test_full_access_optional_uses_neutral_symbol_and_honest_chinese_copy() -> N
     assert 'symbol: "info.circle"' in logic
     assert "tone: .neutral" in logic
     assert "打字、看英文释义和删词" in logic
-    assert "在这里改设置、自定义释义和用语音输入才需要开" in logic
-    assert "要在这里改设置、自定义释义或用语音" in logic
+    for section in ("optionalSummary", "disabledDetail"):
+        part = logic.split(f"private static let {section}", 1)[1].split("static func", 1)[0]
+        if section == "optionalSummary":
+            part = part.split("private static let disabledDetail", 1)[0]
+        for feature in ("语音输入", "多设备同步", "按键振动", "工具栏", "自定义释义"):
+            assert feature in part, f"{section} missing {feature}"
     assert "return .openSettings" in logic
     assert "return .checkFullAccess" in logic
 

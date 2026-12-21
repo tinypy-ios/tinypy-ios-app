@@ -4,13 +4,19 @@ English
 
 # TinyPY for iPhone
 
-TinyPY is a standalone Simplified Chinese Pinyin keyboard. It brings TinyPY’s English glosses and candidate deletion and recovery to iPhone, plus a hold-to-talk voice key.
+TinyPY is a standalone Simplified Chinese Pinyin keyboard. It brings TinyPY’s English glosses and candidate deletion and recovery to iPhone, plus a voice key, multi-device sync and a 简/繁 switch.
 
-**Install (beta):** Install Apple’s TestFlight from the App Store, then open the [TinyPY public test link](https://testflight.apple.com/join/Js2aVv2V) on the iPhone and tap Accept, then Install. No device registration or Developer Mode is needed. Add **TinyPY 拼音** in Settings → General → Keyboard → Keyboards. Full Access is optional: typing, deleting and restoring words, and turning glosses on or off from the keyboard all work without it. It is needed only for the voice key and for importing or editing personal glosses in the app; with it on, the keyboard shares its dictionary, deletion records, and settings with the app.
+**Install (beta):** Install Apple’s TestFlight from the App Store, then open the [TinyPY public test link](https://testflight.apple.com/join/Js2aVv2V) on the iPhone and tap Accept, then Install. No device registration or Developer Mode is needed. Add **TinyPY 拼音** in Settings → General → Keyboard → Keyboards. Full Access is optional: typing, deleting and restoring words, switching 简/繁, and turning glosses on or off from the keyboard all work without it. It is needed for the voice key, multi-device sync, key vibration, the keyboard toolbar, and importing or editing personal glosses (and app-side settings) in the app; with it on, the keyboard shares its dictionary, deletion records, and settings with the app.
 
 On iPhones without a Home button, iOS draws a globe key at the lower left and a microphone (Apple dictation) at the lower right below every third-party keyboard. No third-party keyboard can remove or move them. Tap the globe to switch to the next keyboard; long-press it to pick from the list.
 
-This beta is 2.1.4 (5601). **关于 TinyPY** shows commit `6b05d41`. Changed since 5201:
+**This build (BUILD_NUMBER, RELEASE_DATE), changed since 2.1.4 (5601):**
+
+- New: Apple dictation route alongside Google recognition (runs on-device when offline Mandarin is available, otherwise may use Apple’s servers; tap the voice key, speak, tap 完成并插入; 撤销语音 undoes it afterwards; hold-to-talk exists only with Google); voice hotwords, filler-word cleanup and optional AI polish (all apply to both Google and Apple dictation); sync with TinyPY on Windows and Android; key vibration; 简/繁 switching (always available from the long-press menu on 中／英, plus an extra one-tap button if you turn on the keyboard toolbar); iPad support. Settings are on the home screen under 语音输入, 多设备同步 and 更多 → 键盘手感. Voice, sync, key vibration, the toolbar and editing glosses in the app need Full Access; voice also needs the microphone (and Apple dictation also needs speech recognition).
+- Better: keys dim until the keyboard is ready; 4,608 unsuitable suggestion pairs removed; 478 everyday phrases added; long candidates in the expanded grid are easier to tell apart. The voice key stays off by default until real-iPhone recording has worked (anyone who already set the switch keeps their choice); when turned on, builds with a relay default to Google recognition, with Apple dictation as the other option (and the only option without a relay).
+- Fixed: swiping the recorder away cancels recording; a slow Backspace tap always deletes; pasted and typed text no longer swap places.
+
+Previous beta: 2.1.4 (5601). **关于 TinyPY** shows commit `6b05d41`. Changed since 5201:
 
 - **iPhone Duo candidate taps:** on the Duo the top ~20 pt of a keyboard takes no touches, so the upper half of a candidate (where the characters are) could not be tapped. On the Duo only, the keyboard is now 18 pt taller and the candidates sit below that band. On a real Duo every height of a candidate now takes a tap (18 of 18; before, 0 of 12 in the top 16 pt). Other iPhones are unchanged.
 - Candidates, symbols and the expanded-grid actions take their touches through the same recognizer as the keys.

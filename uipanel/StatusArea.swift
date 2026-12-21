@@ -113,19 +113,7 @@ struct StatusAreaView: View {
               Text("Info").foregroundColor(.primary)
             }
           }.accessibilityIdentifier("Document info")
-          Button(role: .destructive) {
-            client.terminateExtension()
-          } label: {
-            VStack {
-              ZStack {
-                Circle().fill(Color.red).frame(
-                  width: circleDiameter, height: circleDiameter)
-                Image(systemName: "power").resizable().scaledToFit().frame(width: 24)
-                  .foregroundColor(.white)
-              }
-              Text("Terminate").foregroundColor(.primary)
-            }
-          }.accessibilityIdentifier("Terminate extension")
+          // Terminate extension (_exit) is a memory-profiling debug tool; hidden from user UI.
         }
       }.frame(height: getKeyboardHeight(totalHeight))
     }

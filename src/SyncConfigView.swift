@@ -231,7 +231,7 @@ struct SyncConfigView: View {
       Spacer()
     }
     .padding(.horizontal)
-    .navigationTitle(NSLocalizedString("同步配置", comment: ""))
+    .navigationTitle(NSLocalizedString("向键盘传输配置", comment: ""))
     .navigationBarTitleDisplayMode(.inline)
     .onReceive(
       NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
@@ -263,7 +263,7 @@ struct SyncConfigView: View {
       isTextFieldFocused = true
       ServerManager.onDone = { keyboard in
         completedKeyboards.insert(keyboard)
-        toastMessage = NSLocalizedString("同步配置完成", comment: "")
+        toastMessage = NSLocalizedString("配置传输完成", comment: "")
         toastIcon = "success"
         showToast = true
       }

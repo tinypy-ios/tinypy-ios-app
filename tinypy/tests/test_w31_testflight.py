@@ -1,13 +1,14 @@
 import importlib.util
 import plistlib
+import re
 import struct
 import sys
 from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = ROOT.parent
 
 
 def load(name):
@@ -135,6 +136,80 @@ def test_app_store_profile_requires_no_devices_and_preserves_group():
     )
 
 
+FIRST_PARTY_SOURCE_DIRS = (
+    "src",
+    "keyboard",
+    "uipanel",
+    "common",
+    "iosfrontend",
+    "iosnotifications",
+    "ipc",
+    "protocol",
+    "tinypy",
+)
+FIRST_PARTY_SUFFIXES = {".swift", ".m", ".mm", ".c", ".cc", ".cpp", ".h", ".hpp"}
+COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+REQUIRED_REASON_PATTERNS = {
+    "NSPrivacyAccessedAPICategoryFileTimestamp": re.compile(
+        r"\b(?:contentModificationDateKey|creationDateKey|fileModificationDate|fileCreationDate"
+        r"|NSURLContentModificationDateKey|NSURLCreationDateKey|attributesOfItem"
+        r"|getattrlist|getattrlistbulk|fgetattrlist|getattrlistat"
+        r"|last_write_time)\b|\b(?:stat|fstat|lstat|fstatat)\s*\("
+    ),
+    "NSPrivacyAccessedAPICategorySystemBootTime": re.compile(
+        r"\b(?:systemUptime|mach_absolute_time|mach_continuous_time)\b"
+    ),
+    "NSPrivacyAccessedAPICategoryDiskSpace": re.compile(
+        r"\b(?:volumeAvailableCapacityKey|volumeAvailableCapacityForImportantUsageKey"
+        r"|volumeAvailableCapacityForOpportunisticUsageKey|volumeTotalCapacityKey"
+        r"|systemFreeSize|systemSize|NSFileSystemFreeSize|NSFileSystemSize"
+        r"|attributesOfFileSystem)\b|\b(?:statfs|fstatfs|statvfs|fstatvfs)\s*\(|filesystem::space"
+    ),
+    "NSPrivacyAccessedAPICategoryActiveKeyboards": re.compile(r"\bactiveInputModes\b"),
+    "NSPrivacyAccessedAPICategoryUserDefaults": re.compile(
+        r"\b(?:UserDefaults|NSUserDefaults)\b|@AppStorage\b"
+    ),
+}
+USER_DEFAULTS_STANDARD_RE = re.compile(r"\bUserDefaults\.standard\b|@AppStorage\b|\bNSUserDefaults\.standard\b")
+USER_DEFAULTS_SUITE_RE = re.compile(r"\b(?:UserDefaults|NSUserDefaults)\s*\(\s*suiteName\s*:")
+
+
+def _detect_required_reason_categories(sources):
+    used = {}
+    for rel, text in sources:
+        stripped = COMMENT_RE.sub("", text)
+        for category, pattern in REQUIRED_REASON_PATTERNS.items():
+            if pattern.search(stripped):
+                used.setdefault(category, []).append(rel)
+    return used
+
+
+def _first_party_sources(root=REPO_ROOT):
+    results = []
+    for folder in FIRST_PARTY_SOURCE_DIRS:
+        base = root / folder
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if path.is_file() and path.suffix in FIRST_PARTY_SUFFIXES:
+                results.append((path.relative_to(root).as_posix(), path.read_text(encoding="utf-8", errors="ignore")))
+    return results
+
+
+def _undeclared_required_reason_categories(manifest_data, sources):
+    declared = {
+        item["NSPrivacyAccessedAPIType"]: set(item["NSPrivacyAccessedAPITypeReasons"])
+        for item in manifest_data.get("NSPrivacyAccessedAPITypes", [])
+    }
+    used = _detect_required_reason_categories(sources)
+    missing = {
+        category: files
+        for category, files in used.items()
+        if not declared.get(category)
+    }
+    return missing, declared, used
+
+
 def test_privacy_manifest_declares_sources_and_can_be_added_to_both_targets(tmp_path):
     manifest = ROOT / "signing" / "PrivacyInfo.xcprivacy"
     data = plistlib.loads(manifest.read_bytes())
@@ -142,8 +217,21 @@ def test_privacy_manifest_declares_sources_and_can_be_added_to_both_targets(tmp_
                for item in data["NSPrivacyAccessedAPITypes"]}
     assert entries == {
         "NSPrivacyAccessedAPICategoryFileTimestamp": ["C617.1"],
+        "NSPrivacyAccessedAPICategorySystemBootTime": ["35F9.1"],
         "NSPrivacyAccessedAPICategoryActiveKeyboards": ["3EC4.1"],
+        "NSPrivacyAccessedAPICategoryUserDefaults": ["CA92.1", "1C8F.1"],
     }
+    collected = {item["NSPrivacyCollectedDataType"]: item for item in data["NSPrivacyCollectedDataTypes"]}
+    assert set(collected) == {
+        "NSPrivacyCollectedDataTypeAudioData",
+        "NSPrivacyCollectedDataTypeDeviceID",
+    }
+    for item in collected.values():
+        assert item["NSPrivacyCollectedDataTypeLinked"] is False
+        assert item["NSPrivacyCollectedDataTypeTracking"] is False
+        assert item["NSPrivacyCollectedDataTypePurposes"] == [
+            "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+        ]
     app = tmp_path / "App.app"
     extension = app / "PlugIns" / "Rime.appex"
     extension.mkdir(parents=True)
@@ -154,6 +242,62 @@ def test_privacy_manifest_declares_sources_and_can_be_added_to_both_targets(tmp_
     assert (app / "PrivacyInfo.xcprivacy").read_bytes() == manifest.read_bytes()
     assert (extension / "PrivacyInfo.xcprivacy").read_bytes() == manifest.read_bytes()
     assert (framework / "PrivacyInfo.xcprivacy").read_bytes() == framework_manifest.read_bytes()
+
+
+def test_privacy_manifest_covers_every_required_reason_api_used_in_first_party_code():
+    manifest_data = plistlib.loads((ROOT / "signing" / "PrivacyInfo.xcprivacy").read_bytes())
+    sources = _first_party_sources()
+    missing, declared, used = _undeclared_required_reason_categories(manifest_data, sources)
+    assert not missing, f"Used required-reason API categories missing from PrivacyInfo.xcprivacy: {missing}"
+    assert set(used) == {
+        "NSPrivacyAccessedAPICategoryFileTimestamp",
+        "NSPrivacyAccessedAPICategorySystemBootTime",
+        "NSPrivacyAccessedAPICategoryActiveKeyboards",
+        "NSPrivacyAccessedAPICategoryUserDefaults",
+    }
+    joined = "\n".join(COMMENT_RE.sub("", text) for _, text in sources)
+    if USER_DEFAULTS_STANDARD_RE.search(joined):
+        assert "CA92.1" in declared["NSPrivacyAccessedAPICategoryUserDefaults"]
+    if USER_DEFAULTS_SUITE_RE.search(joined):
+        assert "1C8F.1" in declared["NSPrivacyAccessedAPICategoryUserDefaults"]
+
+
+def test_required_reason_api_detector_catches_undeclared_categories():
+    empty_manifest = {"NSPrivacyAccessedAPITypes": []}
+    missing, _, _ = _undeclared_required_reason_categories(
+        empty_manifest,
+        [
+            ("src/FakeDisk.swift", "let x = try url.resourceValues(forKeys: [.volumeAvailableCapacityKey])"),
+            ("uipanel/FakeClock.cpp", "auto t = mach_absolute_time();"),
+            ("src/CommentOnly.swift", "// UserDefaults.standard in a comment must not trigger"),
+        ],
+    )
+    assert set(missing) == {
+        "NSPrivacyAccessedAPICategoryDiskSpace",
+        "NSPrivacyAccessedAPICategorySystemBootTime",
+    }
+    assert "NSPrivacyAccessedAPICategoryUserDefaults" not in missing
+
+
+def test_privacy_copy_permission_texts_and_ui_labels():
+    plist = plistlib.loads((REPO_ROOT / "cmake/MacOSXBundleInfo.plist.in").read_bytes())
+    for key in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"):
+        assert "Google" in plist[key] and "服务器" in plist[key]
+    assert "苹果" in plist["NSSpeechRecognitionUsageDescription"]
+
+    about = (REPO_ROOT / "src/AboutView.swift").read_text(encoding="utf-8")
+    assert 'Section("隐私")' in about
+    assert "不会发往任何外部服务器" in about
+    assert "Google" in about and "苹果听写" in about
+    assert "发给发包人" not in about
+
+    home = (REPO_ROOT / "src/TinyPYHomeView.swift").read_text(encoding="utf-8")
+    assert 'NavigationLink("同步配置"' not in home
+    assert 'NavigationLink("向键盘传输配置", destination: SyncConfigView())' in home
+
+    status_area = (REPO_ROOT / "uipanel/StatusArea.swift").read_text(encoding="utf-8")
+    assert 'Text("Terminate")' not in status_area
+    assert "Color.red" not in status_area
 
 
 def test_upload_command_uses_xcode_altool_api_key_flags(tmp_path):

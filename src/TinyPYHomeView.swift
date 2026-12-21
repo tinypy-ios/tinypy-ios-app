@@ -160,10 +160,10 @@ struct TinyPYSetupRow: Equatable, Sendable {
 enum TinyPYHomeSetupState {
   private static let optionalSummary =
     "可选。不开也能打字、看英文释义和删词。"
-    + "在这里改设置、自定义释义和用语音输入才需要开。"
+    + "语音输入、多设备同步、按键振动、工具栏，以及在 App 里编辑自定义释义和改设置才需要开。"
   private static let disabledDetail =
     "可选。不开也能打字、看英文释义和删词。"
-    + "要在这里改设置、自定义释义或用语音，点下面「打开设置」→ 键盘。"
+    + "要用语音输入、多设备同步、按键振动、工具栏，或在 App 里编辑自定义释义和改设置，点下面「打开设置」→ 键盘。"
 
   static func keyboard(enabled: Bool) -> TinyPYSetupRow {
     if enabled {
@@ -894,7 +894,7 @@ struct TinyPYHomeView: View {
         .accessibilityIdentifier("TinyPYHome-More-Clipboard")
       NavigationLink("数据管理", destination: DataManagerView())
         .accessibilityIdentifier("TinyPYHome-More-DataManager")
-      NavigationLink("同步配置", destination: SyncConfigView())
+      NavigationLink("向键盘传输配置", destination: SyncConfigView())
         .accessibilityIdentifier("TinyPYHome-More-SyncConfig")
       NavigationLink("关于", destination: AboutView())
         .accessibilityIdentifier("TinyPYHome-More-About")

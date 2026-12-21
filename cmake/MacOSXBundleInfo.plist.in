@@ -23,9 +23,9 @@
     <true/>
   </dict>
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>TinyPY 使用苹果语音识别将普通话录音转换成文字。</string>
+  <string>TinyPY 用语音识别将录音转为文字；选择苹果听写时可能使用苹果服务器，选择 Google 云端识别时录音会发往服务器进行识别。</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>TinyPY 语音输入需要使用麦克风录音。</string>
+  <string>TinyPY 语音输入需要使用麦克风录音；选择 Google 云端识别时，录音会发往服务器进行识别。</string>
   <key>CFBundleVersion</key>
   <string>2.1.4</string>
   <key>CFBundleShortVersionString</key>
