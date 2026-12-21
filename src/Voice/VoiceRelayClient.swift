@@ -72,6 +72,8 @@ public enum VoiceRelayErrorCategory: String, Equatable, Sendable {
 }
 
 public enum VoiceRelayClient {
+  public static let maxResponseBytes = 256 * 1024
+
   public static func errorCategory(for error: Error) -> VoiceRelayErrorCategory {
     VoiceRelayErrorCategory.classify(error)
   }
@@ -80,27 +82,44 @@ public enum VoiceRelayClient {
     errorCategory(for: error).message
   }
 
-  public static func body(
-    audio: Data, languages: String = "zh+en", keywords: [String] = []
-  ) -> Data {
+  private static func bodyPrefix(languages: String, audioByteCount: Int) -> Data {
     let language = ["en", "zh", "auto"].contains(languages) ? languages : "zh+en"
-    let keywordJSON =
-      (try? JSONSerialization.data(withJSONObject: keywords))
-      .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-    let json = Data(
-      "{\"languages\":\"\(language)\",\"mode\":\"verbatim\",\"keywords\":\(keywordJSON)}".utf8)
+    let json = Data("{\"languages\":\"\(language)\",\"mode\":\"verbatim\",\"keywords\":[]}".utf8)
     var length = UInt32(json.count).littleEndian
-    var result = Data(bytes: &length, count: 4)
+    var result = Data(capacity: 4 + json.count + audioByteCount)
+    result.append(Data(bytes: &length, count: 4))
     result.append(json)
+    return result
+  }
+
+  public static func body(audio: Data, languages: String = "zh+en") -> Data {
+    var result = bodyPrefix(languages: languages, audioByteCount: audio.count)
     result.append(audio)
     return result
   }
 
-  public static func transcribe(audio: Data, keywords: [String] = []) async throws -> String {
+  public static func body(pcm16kMono pcm: Data, languages: String = "zh+en") -> Data {
+    var result = bodyPrefix(languages: languages, audioByteCount: 44 + pcm.count)
+    result.append(contentsOf: Data("RIFF".utf8))
+    result.append(contentsOf: UInt32(36 + pcm.count).littleEndianBytes)
+    result.append(contentsOf: Data("WAVEfmt ".utf8))
+    result.append(contentsOf: UInt32(16).littleEndianBytes)
+    result.append(contentsOf: UInt16(1).littleEndianBytes)
+    result.append(contentsOf: UInt16(1).littleEndianBytes)
+    result.append(contentsOf: UInt32(16_000).littleEndianBytes)
+    result.append(contentsOf: UInt32(32_000).littleEndianBytes)
+    result.append(contentsOf: UInt16(2).littleEndianBytes)
+    result.append(contentsOf: UInt16(16).littleEndianBytes)
+    result.append(contentsOf: Data("data".utf8))
+    result.append(contentsOf: UInt32(pcm.count).littleEndianBytes)
+    result.append(pcm)
+    return result
+  }
+
+  public static func transcribe(payload: Data) async throws -> String {
     guard VoiceRelayConfig.isConfigured else { throw VoiceRelayError.unavailable }
     try Task.checkCancellation()
     let token = try await VoiceRelaySession.shared.token()
-    let payload = body(audio: audio, keywords: keywords)
     do {
       return try await upload(payload, token: token)
     } catch VoiceRelayError.refused(_, 401, _) {
@@ -113,6 +132,11 @@ public enum VoiceRelayClient {
         throw VoiceRelayError.installCredentialRejected
       }
     }
+  }
+
+  public static func transcribe(audio: Data) async throws -> String {
+    let payload = body(audio: audio)
+    return try await transcribe(payload: payload)
   }
 
   private struct Transcript: Decodable {
@@ -453,12 +477,32 @@ private enum VoiceRelayTransport {
   }
 
   static func send<Response: Decodable>(_ request: URLRequest) async throws -> Response {
-    let (data, response): (Data, URLResponse)
-    do { (data, response) = try await session.data(for: request) } catch {
+    let bytes: URLSession.AsyncBytes
+    let response: URLResponse
+    do {
+      (bytes, response) = try await session.bytes(for: request)
+    } catch {
       try Task.checkCancellation()
       throw VoiceRelayError.network
     }
     guard let http = response as? HTTPURLResponse else { throw VoiceRelayError.invalidResponse }
+    if http.expectedContentLength > Int64(VoiceRelayClient.maxResponseBytes) {
+      throw VoiceRelayError.invalidResponse
+    }
+    var data = Data()
+    do {
+      for try await byte in bytes {
+        guard data.count < VoiceRelayClient.maxResponseBytes else {
+          throw VoiceRelayError.invalidResponse
+        }
+        data.append(byte)
+      }
+    } catch let error as VoiceRelayError {
+      throw error
+    } catch {
+      try Task.checkCancellation()
+      throw VoiceRelayError.network
+    }
     if http.statusCode != 200 {
       let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
       let error = object?["error"] as? String ?? "HTTP \(http.statusCode)"
@@ -477,4 +521,8 @@ private enum VoiceRelayTransport {
     }
     return value
   }
+}
+
+extension FixedWidthInteger {
+  fileprivate var littleEndianBytes: [UInt8] { withUnsafeBytes(of: littleEndian) { Array($0) } }
 }

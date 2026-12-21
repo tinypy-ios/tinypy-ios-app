@@ -109,24 +109,23 @@ def test_defaults_and_settings_swift_contract() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3 & 4. Unified text pipeline, relay hints, bounded keyboard polish, local fallback
+# 3 & 4. Unified text pipeline, no relay hints, bounded keyboard polish, local fallback
 # ---------------------------------------------------------------------------
 
 
-def test_both_relay_paths_use_pipeline_hints_and_empty_fallback() -> None:
+def test_both_relay_paths_keep_hotwords_local_and_use_pipeline_with_empty_fallback() -> None:
     relay = without_comments(read(VOICE_RELAY))
-    assert (
-        "public static func transcribe(audio: Data, keywords: [String] = []) async throws -> String"
-        in relay
-    )
-    assert "let payload = body(audio: audio, keywords: keywords)" in relay
+    assert "keywords: [String]" not in relay
+    assert '{\\"languages\\":\\"(language)\\",\\"mode\\":\\"verbatim\\",\\"keywords\\":[]}' not in relay
+    assert r'"{\"languages\":\"\(language)\",\"mode\":\"verbatim\",\"keywords\":[]}"' in relay
+    assert "public static func transcribe(payload: Data) async throws -> String" in relay
 
     recorder = without_comments(read(VOICE_RECORDER))
+    assert "recognitionHints" not in recorder
     finish = brace_block(recorder, "  nonisolated func audioRecorderDidFinishRecording(")
+    assert "keywords:" not in finish
     assert (
-        finish.index("let hints = VoiceTextPipeline.recognitionHints()")
-        < finish.index("raw = try await VoiceRelayClient.transcribe(")
-        < finish.index("keywords: hints")
+        finish.index("raw = try await VoiceRelayClient.transcribe(")
         < finish.index("raw = try await self.recognize(url, generation: presentation.id)")
         < finish.index("let processed = await VoiceTextPipeline.process(raw)")
         < finish.index("let empty = processed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty")
@@ -134,15 +133,21 @@ def test_both_relay_paths_use_pipeline_hints_and_empty_fallback() -> None:
     )
 
     capture = without_comments(read(VOICE_CAPTURE))
+    assert "recognitionHints" not in capture
     assert "static let keyboardPolishTimeout: TimeInterval = 3.0" in capture
+    upload_fn = brace_block(capture, "  private func uploadPendingPayload()")
+    assert "pendingUploadPayload = nil" in upload_fn
+    assert "VoiceRelayClient.transcribe(payload: body)" in upload_fn
     transcribe = brace_block(capture, "  private func transcribe()")
+    assert "keywords:" not in transcribe
     assert (
-        transcribe.index("let hints = VoiceTextPipeline.recognitionHints()")
-        < transcribe.index("let raw = try await VoiceRelayClient.transcribe(audio: audio, keywords: hints)")
+        transcribe.index("VoiceRelayClient.body(pcm16kMono: pcm)")
+        < transcribe.index("pcm = Data()")
+        < transcribe.index("self.uploadPendingPayload()")
         < transcribe.index("let processed = await VoiceTextPipeline.process(")
         < transcribe.index("polishTimeout: Self.keyboardPolishTimeout")
         < transcribe.index("let empty = processed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty")
-        < transcribe.index("deliverResult(empty ? raw : processed, for: request)")
+        < transcribe.index("await deliverDirectResult(empty ? raw : processed, for: request)")
     )
 
 
@@ -150,10 +155,11 @@ def test_pipeline_memory_timeout_and_local_fallback_contract() -> None:
     pipeline = without_comments(read(VOICE_PIPELINE))
     # Never pin the full char_pinyin.tsv table in a permanent static cache.
     assert "private static let table" not in pipeline
+    # Hotwords are never sent to the relay as recognition hints.
+    assert "recognitionHints" not in pipeline
     # Keyboard extension resolves char_pinyin.tsv from the parent app bundle too.
     assert 'appBundleUrl.appendingPathComponent("char_pinyin.tsv")' in pipeline
     assert "TinyPyVoiceHotwords.loadTable(url, for: characters)" in pipeline
-    assert "public static func recognitionHints() -> [String]" in pipeline
     assert "public static func process(_ text: String) async -> String" in pipeline
     assert (
         "public static func process(_ text: String, polishTimeout: TimeInterval?) async -> String"
@@ -161,12 +167,11 @@ def test_pipeline_memory_timeout_and_local_fallback_contract() -> None:
     )
     assert "withThrowingTaskGroup(of: String.self)" in pipeline
 
-    run_fn = brace_block(pipeline, "  public static func run(")
+    outcome_fn = brace_block(pipeline, "  public static func runWithOutcome(")
     # Polish failure, timeout, cancellation, or failed sanity check returns `local`, never raw `text`.
-    after_polish = run_fn.split("let terms = hotwords.rules.vocabularyTerms", 1)[1]
-    assert "else { return local }" in after_polish
-    assert "catch {\n      return local\n    }" in after_polish
-    assert "return text" not in after_polish
+    after_polish = outcome_fn.split("let terms = hotwords.rules.vocabularyTerms", 1)[1]
+    assert "return VoicePolishOutcome(text: local" in after_polish
+    assert "return VoicePolishOutcome(text: text" not in after_polish
 
 
 # ---------------------------------------------------------------------------
@@ -435,3 +440,306 @@ def test_vx21_swift_files_format_and_public_exports() -> None:
     store = read(VOICE_STORE)
     assert "public enum VoiceTextStore" in store
     assert "import SwiftUtil" not in store
+
+
+# ---------------------------------------------------------------------------
+# 9. VX22 regressions: Critical 2, Major 2, Major 3, Major 4, Major 7, Major 8
+# ---------------------------------------------------------------------------
+
+
+def test_vx22_major2_recorder_drops_duck_others_with_record_category() -> None:
+    recorder = without_comments(read(VOICE_RECORDER))
+    assert ".duckOthers" not in recorder
+    assert "try session.setCategory(.record, mode: .measurement)" in recorder
+
+
+def test_vx22_major4_shared_polish_keychain_migration_and_failure_status() -> None:
+    store = without_comments(read(VOICE_STORE))
+    assert "kSecAttrAccessGroup" in store
+    assert "TinyPYAppGroupIdentifier" in store
+    assert "kSecAttrAccount as String: url.absoluteString" in store
+    assert "migrateLegacyKeyIfNeeded" in store
+    assert '.hasSuffix(".appex")' in store
+    assert "kSecReturnAttributes" in store
+    assert "recordPolishFailure" in store
+    assert "clearPolishFailure" in store
+    assert "readPolishFailure" in store
+
+    recorder = without_comments(read(VOICE_RECORDER))
+    assert "VoiceTextStore.migrateLegacyKeyIfNeeded()" in recorder
+
+    settings = without_comments(read(VOICE_TEXT_SETTINGS))
+    assert "VoiceTextStore.readPolishFailure()" in settings
+    assert "VoiceTextStore.clearPolishFailure()" in settings
+    assert "TinyPYVoicePolishFailure" in settings
+
+    pipeline = without_comments(read(VOICE_PIPELINE))
+    assert "VoiceTextStore.recordPolishFailure(" in pipeline
+    assert "VoiceTextStore.clearPolishFailure()" in pipeline
+
+
+def test_vx22_major7_bounded_hotwords_relay_response_and_buffer_release() -> None:
+    hotwords = without_comments(read(VOICE_HOTWORDS))
+    assert "public static let maxRuleCount" in hotwords
+    assert "public static let maxOutputLength" in hotwords
+    assert "public static let maxExpansionFactor" in hotwords
+    assert "seenDirected" in hotwords
+    assert "seenPhonetic" in hotwords
+    assert "seenEnglish" in hotwords
+
+    relay = without_comments(read(VOICE_RELAY))
+    assert "public static let maxResponseBytes" in relay
+    send_fn = brace_block(relay, "  static func send<Response: Decodable>(")
+    assert "session.bytes(for: request)" in send_fn
+    assert "session.data(for: request)" not in send_fn
+    assert "VoiceRelayClient.maxResponseBytes" in send_fn
+    assert "expectedContentLength" in send_fn
+
+    capture = without_comments(read(VOICE_CAPTURE))
+    assert "keepingCapacity: true" not in capture
+    transcribe_fn = brace_block(capture, "  private func transcribe()")
+    assert "pcm = Data()" in transcribe_fn
+    assert transcribe_fn.index("VoiceRelayClient.body(pcm16kMono: pcm)") < transcribe_fn.index(
+        "pcm = Data()"
+    )
+
+    recorder = without_comments(read(VOICE_RECORDER))
+    finish = brace_block(recorder, "  nonisolated func audioRecorderDidFinishRecording(")
+    assert "VoiceRelayClient.body(audio:" in finish
+    assert "VoiceRelayClient.transcribe(payload:" in finish
+
+
+def test_vx22_major8_direct_transcript_waits_for_outstanding_input_and_never_drops() -> None:
+    capture = without_comments(read(VOICE_CAPTURE))
+    assert "static let directDeliveryWaitLimit: TimeInterval" in capture
+    wait_fn = brace_block(capture, "  private func waitForDirectDestination(")
+    assert "ContinuousClock.now" in wait_fn
+    assert "destinationProvider?()" in wait_fn
+    assert "activeDirectRequest?.requestID == request.requestID" in wait_fn
+
+    deliver_direct = brace_block(capture, "  private func deliverDirectResult(")
+    assert "await waitForDirectDestination(for: request)" in deliver_direct
+    assert "deliverResult(text, for: request, currentDestination: destination)" in deliver_direct
+    assert "presentPendingInsert(text)" in deliver_direct
+
+
+def simulate_direct_delivery(
+    *,
+    request_doc: str,
+    request_gen: int,
+    poll_destinations: list[tuple[str, int] | None],
+    cancelled_at: int | None = None,
+    voice_enabled: bool = True,
+    commit_succeeds: bool = True,
+) -> str:
+    """Reference mirror of waitForDirectDestination + deliverDirectResult + deliverResult."""
+    destination = None
+    for idx, candidate in enumerate(poll_destinations):
+        if cancelled_at is not None and idx >= cancelled_at:
+            return "cancelled"
+        if not voice_enabled:
+            return "cancelled"
+        if candidate is not None:
+            destination = candidate
+            break
+    if not voice_enabled:
+        return "cancelled"
+    if destination is None:
+        return "offerInsert"
+    doc_id, gen = destination
+    if gen != request_gen:
+        return "drop"
+    if request_doc and doc_id == request_doc:
+        return "inserted" if commit_succeeds else "offerInsert"
+    return "offerInsert"
+
+
+@pytest.mark.parametrize(
+    ("polls", "cancelled_at", "voice_enabled", "commit_ok", "expected"),
+    [
+        # Ordinary typing finishes on poll 2 in same field -> auto-insert.
+        ([None, None, ("docA", 1)], None, True, True, "inserted"),
+        # Ordinary typing finishes on poll 2 in a different field -> offer insert, never auto-insert.
+        ([None, ("docB", 1)], None, True, True, "offerInsert"),
+        # Outstanding input stays busy past bounded wait -> offer insert, never drop.
+        ([None, None, None], None, True, True, "offerInsert"),
+        # Keyboard disappeared/cancelled while waiting -> cancelled (no insert/offer).
+        ([None, None, ("docA", 1)], 1, True, True, "cancelled"),
+        # Voice switch turned off while waiting -> cancelled.
+        ([None, ("docA", 1)], None, False, True, "cancelled"),
+        # Appearance generation changed -> drop.
+        ([None, ("docA", 2)], None, True, True, "drop"),
+        # Same field commit returns false while voice still enabled -> offer insert, never drop.
+        ([("docA", 1)], None, True, False, "offerInsert"),
+    ],
+)
+def test_vx22_major8_direct_delivery_state_machine(
+    polls: list[tuple[str, int] | None],
+    cancelled_at: int | None,
+    voice_enabled: bool,
+    commit_ok: bool,
+    expected: str,
+) -> None:
+    assert (
+        simulate_direct_delivery(
+            request_doc="docA",
+            request_gen=1,
+            poll_destinations=polls,
+            cancelled_at=cancelled_at,
+            voice_enabled=voice_enabled,
+            commit_succeeds=commit_ok,
+        )
+        == expected
+    )
+
+
+def simulate_undo_decision(
+    *,
+    previous_before: str | None,
+    previous_after: str | None,
+    previous_selected: str | None,
+    has_text: bool,
+    had_marked: bool,
+    inserted: str,
+    post_before: str | None,
+    post_after: str | None,
+    post_selected: str | None,
+) -> bool:
+    """Reference mirror of commitVoiceString's offer-undo guard."""
+    if not inserted or had_marked:
+        return False
+    previous_known = (
+        previous_before is not None
+        or (previous_after is not None and previous_after != "")
+        or not has_text
+    )
+    if not previous_known:
+        return False
+    if previous_selected:
+        return False
+    if post_selected:
+        return False
+    if post_before is None:
+        return False
+    base = previous_before or ""
+    expected = base + inserted
+    if post_before != expected:
+        return False
+    if len(post_before) != len(base) + len(inserted):
+        return False
+    if not post_before.endswith(inserted):
+        return False
+    return post_after == previous_after
+
+
+@pytest.mark.parametrize(
+    ("prev_b", "prev_a", "prev_s", "has_t", "marked", "text", "post_b", "post_a", "post_s", "ok"),
+    [
+        # Refused insertion with equal suffix (好 / 好) -> NO undo.
+        ("好", None, None, True, False, "好", "好", None, None, False),
+        # Repeated text actually inserted (好 + 好 -> 好好) -> undo allowed.
+        ("好", None, None, True, False, "好", "好好", None, None, True),
+        # Delayed insertion (unchanged immediately after insertText) -> NO undo.
+        ("原文", "结尾", None, True, False, "你好", "原文", "结尾", None, False),
+        # Replaced selection -> NO undo.
+        ("你好", None, "世界", True, False, "世界", "你好世界", None, None, False),
+        # Cut-off / truncated context window -> NO undo.
+        ("abcdef", None, None, True, False, "gh", "cdefgh", None, None, False),
+        # Empty field insertion -> undo allowed.
+        (None, None, None, False, False, "你好", "你好", None, None, True),
+        # Unreadable non-empty field (previousBefore nil, hasText true) -> NO undo.
+        (None, None, None, True, False, "好", "好", None, None, False),
+        # Marked text present before insertion -> NO undo.
+        ("原文", None, None, True, True, "你好", "原文你好", None, None, False),
+        # Context after cursor changed -> NO undo.
+        ("原文", "结尾", None, True, False, "你好", "原文你好", "变化", None, False),
+    ],
+)
+def test_vx22_critical2_undo_guard_truth_table(
+    prev_b: str | None,
+    prev_a: str | None,
+    prev_s: str | None,
+    has_t: bool,
+    marked: bool,
+    text: str,
+    post_b: str | None,
+    post_a: str | None,
+    post_s: str | None,
+    ok: bool,
+) -> None:
+    assert (
+        simulate_undo_decision(
+            previous_before=prev_b,
+            previous_after=prev_a,
+            previous_selected=prev_s,
+            has_text=has_t,
+            had_marked=marked,
+            inserted=text,
+            post_before=post_b,
+            post_after=post_a,
+            post_selected=post_s,
+        )
+        is ok
+    )
+
+
+def simulate_bounded_hotwords(
+    raw_rules: str, text: str, max_rules: int = 500, max_len: int = 32_768
+) -> str:
+    """Reference mirror of deduplicated + bounded directed rule application."""
+    seen: set[str] = set()
+    directed: list[tuple[str, str]] = []
+    for row in raw_rules.splitlines():
+        line = row.strip()
+        if not line or line.startswith(("#", "//")) or "=" not in line:
+            continue
+        source, target = (p.strip() for p in line.split("=", 1))
+        if not source or not target or source == target:
+            continue
+        key = source.lower() if source.isascii() else source
+        if key in seen:
+            continue
+        if len(directed) >= max_rules:
+            break
+        seen.add(key)
+        directed.append((source, target))
+    directed.sort(key=lambda pair: len(pair[0]), reverse=True)
+
+    if len(text) > max_len:
+        return text
+    cap = min(max_len, max(256, len(text) * 4))
+    out = text
+    for wrong, right in directed:
+        parts: list[str] = []
+        total = 0
+        pos = 0
+        while True:
+            idx = out.find(wrong, pos)
+            if idx < 0:
+                tail = out[pos:]
+                total += len(tail)
+                if total > cap:
+                    return text
+                parts.append(tail)
+                break
+            head = out[pos:idx]
+            total += len(head) + len(right)
+            if total > cap:
+                return text
+            parts.append(head)
+            parts.append(right)
+            pos = idx + len(wrong)
+        out = "".join(parts)
+    return out
+
+
+def test_vx22_major7_hotwords_exponential_and_duplicate_bounds() -> None:
+    # 25 identical doubling rules are deduplicated to 1.
+    dup = "\n".join(["甲=甲甲"] * 25)
+    assert simulate_bounded_hotwords(dup, "甲") == "甲甲"
+    # Exponential chain of distinct rules hits length cap and returns original text unchanged.
+    chain = "甲=乙乙\n乙=丙丙\n丙=丁丁\n丁=戊戊\n戊=己己\n己=庚庚\n庚=辛辛\n辛=壬壬\n壬=癸癸"
+    assert simulate_bounded_hotwords(chain, "甲") == "甲"
+    # Single oversized replacement hits length cap without expanding and returns original text.
+    giant = "甲=" + ("乙" * 400)
+    assert simulate_bounded_hotwords(giant, "甲") == "甲"

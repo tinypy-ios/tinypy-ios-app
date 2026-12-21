@@ -1737,27 +1737,52 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
         return false
       }
       guard currentDocumentIdentifier() == expected.documentIdentifier else { return false }
-    } else {
-      guard currentVoiceDestination() != nil else { return false }
     }
-    let destination = currentVoiceDestination()
-    let previous = hostTextBefore() ?? ""
+    guard let destination = currentVoiceDestination() else { return false }
+    let hadMarkedText = hasMarkedText
+    let previousSelected = hostTextSelected()
+    let previousBefore = hostTextBefore()
+    let previousAfter = hostTextAfter()
+    let previousBeforeKnown =
+      previousBefore != nil || previousAfter?.isEmpty == false || hostHasText() == false
     commitString(text)
-    guard let destination, let before = hostTextBefore(),
-      before.hasSuffix(text), (previous + text).hasSuffix(before),
-      (previous + text).count == previous.count + text.count
+    let baseBefore = previousBefore ?? ""
+    let expectedBefore = baseBefore + text
+    guard !text.isEmpty, !hadMarkedText, !hasMarkedText, previousBeforeKnown,
+      previousSelected?.isEmpty != false,
+      currentVoiceDestination() == destination,
+      hostTextSelected()?.isEmpty != false,
+      let before = hostTextBefore(),
+      before == expectedBefore,
+      before.count == baseBefore.count + text.count,
+      before.hasSuffix(text)
     else { return true }
     let after = hostTextAfter()
+    guard after == previousAfter else { return true }
     VoiceRuntime.shared.offerUndo { [weak self] in
-      guard let self, self.canRunDirectProxyEdit, !self.hasMarkedText,
-        self.currentVoiceDestination() == destination,
-        self.hostTextSelected()?.isEmpty != false,
-        self.hostTextBefore() == before,
-        self.hostTextAfter() == after
-      else { return }
+      guard let self else { return }
+      var current = before
+      var deleted = false
       for _ in text {
+        guard self.canRunDirectProxyEdit, !self.hasMarkedText,
+          self.currentVoiceDestination() == destination,
+          self.hostTextSelected()?.isEmpty != false,
+          self.hostTextBefore() == current,
+          self.hostTextAfter() == after,
+          current != baseBefore,
+          current.hasPrefix(baseBefore)
+        else { break }
         self.textDocumentProxy.deleteBackward()
+        deleted = true
+        let updated = self.hostTextBefore() ?? ""
+        if updated == baseBefore { break }
+        guard updated.hasPrefix(baseBefore),
+          updated.count < current.count,
+          current.hasPrefix(updated)
+        else { break }
+        current = updated
       }
+      guard deleted else { return }
       self.observeCurrentDocumentState()
       self.recordOwnDocumentContext()
       self.updateTextIsEmpty()

@@ -95,6 +95,7 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
   private override init() {
     super.init()
     _ = TinyPYVoice.forwardEnabledSettingChanges
+    VoiceTextStore.migrateLegacyKeyIfNeeded()
   }
 
   // SwiftUI writes nil on a swipe. Bind that write to the original sheet, even if the
@@ -234,7 +235,7 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
       self.recordingURL = url
       do {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
+        try session.setCategory(.record, mode: .measurement)
         try session.setPreferredSampleRate(16_000)
         try session.setActive(true, options: .notifyOthersOnDeactivation)
         let settings: [String: Any] = [
@@ -374,10 +375,8 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
         do {
           let raw: String
           if presentation.relay {
-            let hints = VoiceTextPipeline.recognitionHints()
-            raw = try await VoiceRelayClient.transcribe(
-              audio: Data(contentsOf: url), keywords: hints
-            )
+            let payload = try VoiceRelayClient.body(audio: Data(contentsOf: url))
+            raw = try await VoiceRelayClient.transcribe(payload: payload)
           } else {
             raw = try await self.recognize(url, generation: presentation.id)
           }
