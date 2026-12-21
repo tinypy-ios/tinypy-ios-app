@@ -175,7 +175,8 @@ public class ViewModel: ObservableObject {
   @Published private(set) var nextKeyboardKeyShown = false
   @Published public private(set) var keysReady = true
   @Published public private(set) var keysDimmed = false
-  public var tryPrepareForTouch: (@MainActor () -> Bool)?
+  // Whether a key touched while the keys are not ready would still be accepted. Read-only.
+  public var canAcceptTouch: (@MainActor () -> Bool)?
 
   var hasPreedit: Bool { !preedit.isEmpty || hasClientPreedit }
   var spaceLabel: String { asciiMode ? "TinyPY English" : "TinyPY 拼音" }

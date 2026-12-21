@@ -1,7 +1,9 @@
 """Exercise ordinary submissions with the KB7 dispatcher and main-queue host."""
 
+import itertools
+
 import pytest
-from test_kb4_queued_input import QueuedInputEvent
+from test_kb4_queued_input import HostChangeSignal
 from test_kb7_vs_5201 import (
     CONTROLLER_SWIFT,
     AsyncFakeField,
@@ -12,27 +14,12 @@ from test_kb7_vs_5201 import (
 
 
 class Keyboard(AsyncKeyboardModel):
-    def _track(self, document):
-        self._cpp_finish_queued_replay(self.gate.begin_replay(document))
-
-    def _submit_key(self, key, code, modifiers=0, expected_document_identifier=None):
-        count = len(self.dispatched_events)
-        super()._submit_key(key, code, modifiers, expected_document_identifier)
-        if expected_document_identifier is None and len(self.dispatched_events) > count:
-            self._track(self.dispatched_events[-1][0])
-
-    def commit_candidates_then_insert(self, input_context, text):
-        event = QueuedInputEvent.commit_candidates_then_insert(input_context, text)
-        if self._enqueue_input_event(event):
-            return
-        self._cpp_commit_candidates_then_insert(input_context, text)
-        self._track(self.last_checked_document_identifier)
-
     def touch(self, key):
-        if self.accepts_fcitx_commands and self.focused_document_identifier:
-            self.key_pressed(key)
-            return True
-        return False
+        """KeyModifier.onTouchStart: a refused touch gives no feedback and sends nothing."""
+        if not self.can_accept_touch():
+            return False
+        self.key_pressed(key)
+        return True
 
 
 def ready(text="", *, pinyin=False):
@@ -138,85 +125,303 @@ def test_recipient_change_during_ordinary_work():
     assert b.text == "b"
 
 
-def test_unidentified_b_press_and_paste_never_replays_back_into_a():
-    """FX21 Critical 1 repro 1: A -> unidentified B -> x -> paste private -> back to A."""
-    m, a, b = ready()
-    m.active_field = b
-    m.hide_uuid = True
-    m.key_pressed("x")
-    m.paste("private")
-    m.active_field = a
-    m.hide_uuid = False
-    m.poll()
-    m.drain_all()
-    assert a.text == ""
-    assert b.text == ""
+# --- KB23: a field without an identifier (FX21 Critical 1, FX22 Critical 2) ---
+
+SIGNALS = (
+    None,
+    HostChangeSignal.TEXT_DID_CHANGE,
+    HostChangeSignal.SELECTION_DID_CHANGE,
+)
 
 
-def test_unidentified_b_press_adopts_b_identifier_and_delivers_y_to_b():
-    """FX21 Critical 1 repro 2: A -> unidentified B -> y -> B gets its identifier."""
-    m, a, b = ready()
-    m.active_field = b
-    m.hide_uuid = True
-    m.key_pressed("y")
-    m.hide_uuid = False
-    m.poll()
-    m.drain_all()
-    assert a.text == ""
-    assert b.text == "y"
+class Session:
+    """Fields, an engine that runs a fixed number of steps after every action, and a check that
+    text shows up only in the field that was on screen when it was typed."""
+
+    def __init__(self, *, waited, signal=None, steps=0, polls=True, **texts):
+        self.fields = {
+            name: AsyncFakeField(name, text=text) for name, text in texts.items()
+        }
+        first = next(iter(self.fields.values()))
+        self.m = Keyboard(dict(self.fields), first)
+        self.waited, self.signal, self.steps, self.polls = waited, signal, steps, polls
+        self.original = dict(texts)
+        self.typed = {name: "" for name in texts}
+        self.m.view_will_appear()
+        self.m.view_did_appear()
+        self.m.drain_all()
+
+    def _pump(self):
+        for _ in range(self.steps):
+            self.m.step_engine()
+            self.m.step_main_async()
+
+    def show(self, name, *, identified):
+        """Another field (or the same one) is on screen, with or without its identifier."""
+        self.m.active_field = self.fields[name]
+        self.m.hide_uuid = not identified
+        if self.signal is not None:
+            self.m.host_signal(self.signal)
+        if self.polls:
+            self.m.poll()
+        self._pump()
+        if self.waited and not identified:
+            self.m.poll()
+            self.m.drain_all()
+            self.m.fire_fallback_ready()
+            assert self.m.keys_ready
+
+    def _on_screen(self):
+        return self.m.active_field.uuid
+
+    def key(self, key, code=""):
+        self.typed[self._on_screen()] += key
+        self.m.key_pressed(key, code)
+        self._pump()
+
+    def paste(self, text):
+        self.typed[self._on_screen()] += text
+        self.m.paste(text)
+        self._pump()
+
+    def finish(self):
+        self.m.poll()
+        self.m.drain_all()
+        self.m.poll()
+        self.m.drain_all()
+        assert not self.m.gate.has_pending_events
+        assert not self.m.gate.has_in_flight_replay
+        for name, field in self.fields.items():
+            before = self.original[name]
+            assert field.text.startswith(before), (name, field.text)
+            # A subsequence of what was typed while this field was on screen: nothing foreign,
+            # nothing twice, nothing out of order.
+            rest = iter(self.typed[name])
+            assert all(ch in rest for ch in field.text[len(before) :]), (
+                name,
+                field.text,
+            )
+        return tuple(field.text for field in self.fields.values())
 
 
-def test_unidentified_b_pinyin_keeps_composition_when_b_gets_identifier():
-    """Pinyin started on unidentified B continues seamlessly when B reveals its ID."""
-    m, a, b = ready(pinyin=True)
-    m.active_field = b
-    m.hide_uuid = True
+def every_unidentified_timing(test):
+    test = pytest.mark.parametrize("polls", [True, False])(test)
+    test = pytest.mark.parametrize("steps", [0, 1, 2, 5])(test)
+    test = pytest.mark.parametrize("signal", SIGNALS)(test)
+    return pytest.mark.parametrize("waited", [False, True])(test)
+
+
+# The seven rows of the FX22 Critical 2 table. Before the 0.6 s bound a key is refused and a paste
+# acts at once; after it both act at once. Either way they act on the field on screen.
+
+
+@every_unidentified_timing
+@pytest.mark.parametrize("last", ["known A", "unseen C", "unidentified C"])
+def test_unidentified_b_key_and_paste_stay_in_b(last, waited, signal, steps, polls):
+    s = Session(
+        waited=waited, signal=signal, steps=steps, polls=polls, A="", B="", C=""
+    )
+    s.show("B", identified=False)
+    s.key("x")
+    s.paste("private")
+    s.show("A" if last == "known A" else "C", identified=last != "unidentified C")
+    assert s.finish() == ("", "xprivate" if waited else "private", "")
+
+
+@every_unidentified_timing
+@pytest.mark.parametrize("b_seen_before", [False, True])
+def test_unidentified_b_then_b_is_identified(
+    b_seen_before, waited, signal, steps, polls
+):
+    s = Session(waited=waited, signal=signal, steps=steps, polls=polls, A="", B="")
+    if b_seen_before:
+        s.show("B", identified=True)
+        s.show("A", identified=True)
+    s.show("B", identified=False)
+    s.key("y")
+    s.show("B", identified=True)
+    assert s.finish() == ("", "y" if waited else "")
+    s.key("z")
+    assert s.finish() == ("", "yz" if waited else "z")
+
+
+@pytest.mark.parametrize("signal", SIGNALS)
+@pytest.mark.parametrize("polls", [True, False])
+def test_fast_ab_in_a_then_cd_in_b(signal, polls):
+    s = Session(waited=False, signal=signal, polls=polls, A="", B="")
+    s.key("a")
+    s.key("b")
+    s.show("B", identified=True)
+    s.key("c")
+    s.key("d")
+    assert s.finish() == ("", "cd")
+
+
+@every_unidentified_timing
+def test_backspace_in_unidentified_b_never_deletes_in_unidentified_c(
+    waited, signal, steps, polls
+):
+    s = Session(
+        waited=waited, signal=signal, steps=steps, polls=polls, A="", B="", C="x"
+    )
+    s.show("B", identified=False)
+    s.paste("x")
+    s.key("", "Backspace")
+    s.show("C", identified=False)
+    assert s.finish() == ("", "" if waited else "x", "x")
+
+
+@every_unidentified_timing
+def test_return_in_unidentified_field_acts_there_or_nowhere(
+    waited, signal, steps, polls
+):
+    s = Session(waited=waited, signal=signal, steps=steps, polls=polls, A="", B="")
+    s.show("B", identified=False)
+    s.typed["B"] += "\n"
+    s.m.key_pressed("\r", "Enter")
+    s.show("A", identified=True)
+    assert s.finish() == ("", "\n" if waited else "")
+
+
+@every_unidentified_timing
+def test_unidentified_typing_then_identifier_then_typing(waited, signal, steps, polls):
+    """The brief's second sequence: type after 0.6 s, the identifier arrives, type on."""
+    s = Session(waited=waited, signal=signal, steps=steps, polls=polls, A="", B="")
+    s.show("B", identified=False)
+    for key in "hi":
+        s.key(key)
+    assert s.fields["B"].text == ("hi" if waited else "")
+    s.show("B", identified=True)
+    for key in "cde":
+        s.key(key)
+    s.paste("f")
+    assert s.finish() == ("", ("hi" if waited else "") + "cdef")
+    assert s.m.focused_document_identifier == "B"
+    assert not s.m.unidentified_field_ready
+
+
+@every_unidentified_timing
+def test_every_key_from_a_through_b_to_c_stays_in_its_own_field(
+    waited, signal, steps, polls
+):
+    s = Session(
+        waited=waited, signal=signal, steps=steps, polls=polls, A="", B="", C=""
+    )
+    s.key("a")
+    s.key("b")
+    s.paste("c")
+    s.show("B", identified=False)
+    s.key("d")
+    s.paste("e")
+    s.show("C", identified=True)
+    s.key("f")
+    s.paste("g")
+    _a, b, c = s.finish()
+    assert c == "fg"
+    assert b.endswith("e") or b == ""
+
+
+# Engine and main-queue progress between two presses: every mix of 0 to 3 steps on each side.
+PROGRESS = tuple(itertools.product(range(4), repeat=2))
+
+
+@pytest.mark.parametrize("engine_first", [True, False])
+@pytest.mark.parametrize("second", PROGRESS)
+def test_identified_field_types_a_b_backspace_c_at_every_timing(second, engine_first):
+    for first, third in itertools.product(PROGRESS, repeat=2):
+        for poll_after in range(4):
+            m, a, b = ready()
+            presses = (("a", ""), ("b", ""), ("", "Backspace"), ("c", ""))
+            for index, (key, code) in enumerate(presses):
+                assert m.can_accept_touch()
+                m.key_pressed(key, code)
+                engine, main = (first, second, third, (0, 0))[index]
+                order = [m.step_engine] * engine + [m.step_main_async] * main
+                for step in order if engine_first else reversed(order):
+                    step()
+                if index == poll_after:
+                    m.poll()
+                    m.host_signal(HostChangeSignal.TEXT_DID_CHANGE)
+            m.drain_all()
+            assert (a.text, b.text) == ("ac", ""), (first, second, third, poll_after)
+            assert m.drops == []
+            assert m.keys_ready
+
+
+@pytest.mark.parametrize("steps", range(6))
+def test_short_gap_keeps_the_composition_in_the_same_field(steps):
+    m, a, _ = ready(pinyin=True)
     m.key_pressed("n")
     m.drain_all()
-    assert b.visible_text() == "n"
-    m.hide_uuid = False
+    m.hide_uuid = True
     m.poll()
-    m.key_pressed("i")
+    assert not m.touch("i")  # refused, without feedback
+    for _ in range(steps):
+        m.step_engine()
+        m.step_main_async()
+    m.hide_uuid = False
+    assert m.touch("i")  # before the next poll
     m.key_pressed(" ")
+    m.poll()
     m.drain_all()
-    assert a.text == ""
-    assert b.text == "你"
+    assert a.visible_text() == "你"
 
 
-def test_permanently_unidentified_field_gets_pinyin_after_fallback():
-    """Major 5: a field that never gives an identifier still runs pinyin via local identity."""
-    u = AsyncFakeField("")
-    m = Keyboard({"": u}, u, hide_uuid=True, pinyin_mode=True)
-    m.view_will_appear()
-    m.view_did_appear()
-    assert not m.keys_ready
+def test_long_gap_keeps_the_letters_of_an_unfinished_composition():
+    m, a, _ = ready(pinyin=True)
+    m.key_pressed("n")
+    m.drain_all()
+    assert (a.text, a.marked_text) == ("", "n")
+    m.hide_uuid = True
+    m.poll()
     m.fire_fallback_ready()
-    assert m.keys_ready
+    assert m.touch("x")
+    m.hide_uuid = False
+    m.poll()
     m.key_pressed("n")
-    m.key_pressed("i")
     m.key_pressed(" ")
     m.drain_all()
-    assert u.text == "你"
+    assert a.visible_text() == "nx你"
 
 
-def test_host_change_signal_blocks_local_identity_from_adopting_next_field():
-    """A host-change signal between an unidentified press and a new field ID drops the press."""
-    from test_kb4_queued_input import HostChangeSignal
+def test_direct_typing_waits_until_the_engine_has_answered_earlier_keys():
+    m, a, _ = ready()
+    m.key_pressed("a")
+    m.hide_uuid = True
+    m.poll()
+    m.fire_fallback_ready()  # 0.6 s later the engine is still busy
+    assert not m.keys_ready
+    assert not m.touch("b")
+    m.paste("p")
+    assert a.text == ""
+    m.hide_uuid = False
+    m.drain_all()
+    m.poll()
+    assert m.touch("c")
+    m.drain_all()
+    assert a.text == "ac"
 
-    m, a, b = ready()
-    c = AsyncFakeField("C")
+    m.hide_uuid = True
+    m.poll()
+    m.fire_fallback_ready()
+    assert m.touch("d")
+    assert a.text == "acd"
+
+
+def test_undo_cannot_carry_text_between_two_unidentified_fields():
+    m, _, b = ready()
+    c = AsyncFakeField("C", text="same")
+    b.text = "same"
     m.fields["C"] = c
     m.active_field = b
     m.hide_uuid = True
-    m.key_pressed("y")
-    m.active_field = c
-    m.hide_uuid = False
-    m.host_signal(HostChangeSignal.SELECTION_DID_CHANGE)
     m.poll()
-    m.drain_all()
-    assert a.text == ""
-    assert b.text == ""
-    assert c.text == ""
+    m.fire_fallback_ready()
+    m.key_pressed("", "Backspace")
+    assert b.text == "sam"
+    m.active_field = c
+    assert not m.undo()
+    assert c.text == "same"
 
 
 @pytest.mark.parametrize("same_editor", [True, False])

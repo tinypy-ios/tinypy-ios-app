@@ -24,10 +24,12 @@ from test_kb4_queued_input import (
     DocumentContext,
     DocumentSnapshot,
     DropReason,
+    HostChangeSignal,
     QueuedInputDrop,
     QueuedInputEvent,
     QueuedInputGateModel,
     Resolution,
+    UnidentifiedFieldFlow,
 )
 from test_r10_safe_traits import swift_function, without_comments
 
@@ -73,6 +75,9 @@ class AsyncFakeField:
             self.cursor = pos + len(literal)
         else:
             self.text += literal
+
+    def unmark_text(self) -> None:
+        self.insert_text(self.marked_text)
 
     def delete_backward(self) -> None:
         if self.marked_text:
@@ -126,7 +131,7 @@ class CppInputContext:
     preedit: str = ""
 
 
-class AsyncKeyboardModel:
+class AsyncKeyboardModel(UnidentifiedFieldFlow):
     """Explicit async model mirroring KB7 KeyboardViewController + iosfrontend + runtime_keyboard.cpp."""
 
     PINYIN_TOP_CANDIDATE: ClassVar[dict[str, str]] = {
@@ -153,10 +158,7 @@ class AsyncKeyboardModel:
         self.is_awaiting_appearance = False
         self.has_appeared = False
         self.accepts_fcitx_commands = False
-        self.keys_ready = False
-        self._is_applying_own_proxy_edit = False
         self.focused_document_identifier: str | None = None
-        self.document_state_identifier: str | None = None
         self.document_state: DocumentSnapshot | None = None
         self.last_checked_document_identifier = ""
         self.has_marked_text = False
@@ -217,49 +219,14 @@ class AsyncKeyboardModel:
         self.proxy_reads += 1
         return "" if self.hide_uuid else self.active_field.uuid
 
-    def _resolve_effective_identifier(
-        self, raw_identifier: str | None = None, *, allow_local_mint: bool = False
-    ) -> str:
-        if not self.has_appeared:
-            return ""
-        host_id = self._read_identifier() if raw_identifier is None else raw_identifier
-        needs_ctx = self.gate.active_local_identifier is not None or (
-            not host_id and allow_local_mint
-        )
-        ctx = self._read_context() if needs_ctx else None
-        return self.gate.resolve_document_identifier(
-            host_id, context=ctx, allow_local_mint=allow_local_mint
-        )
-
-    def _end_real_document_association_if_needed(self, raw_identifier: str) -> None:
-        if (
-            raw_identifier
-            or self.focused_document_identifier is None
-            or self.gate.is_local_identifier(self.focused_document_identifier)
-        ):
-            return
-        self._cpp_focus_out(self.focused_document_identifier)
-        self.focused_document_identifier = None
-        self.has_marked_text = False
-        self.document_state = None
-
     def _read_document_state(self) -> DocumentSnapshot:
         """Mirrors currentDocumentState(): 4 reads (identifier, before, selected, after)."""
         if not self.has_appeared:
             return DocumentSnapshot("", EMPTY_CONTEXT)
         self.proxy_reads += 4
         snap = self.active_field.snapshot(hide_uuid=self.hide_uuid)
-        needs_ctx = (
-            not self._is_applying_own_proxy_edit
-            and self.gate.active_local_identifier is not None
-        )
-        effective_id = self.gate.resolve_document_identifier(
-            snap.identifier,
-            context=snap.context if needs_ctx else None,
-            allow_local_mint=False,
-        )
         return DocumentSnapshot(
-            identifier=effective_id,
+            identifier=snap.identifier,
             context=DocumentContext(
                 has_text=None,
                 before=snap.context.before,
@@ -280,23 +247,40 @@ class AsyncKeyboardModel:
             context=self._read_context(),
         )
 
-    def _confirm_snapshot(self, *, needs_context: bool = True) -> DocumentSnapshot:
+    def _current_identifier(self) -> str:
+        return self._read_identifier()
+
+    def _observe_document_state(self) -> None:
+        """Mirrors observeCurrentDocumentState: undo history belongs to one identified field."""
+        previous = self.document_state
+        self.document_state = self._read_document_state()
+        identifier = self.document_state.identifier
+        if not identifier or (previous and previous.identifier != identifier):
+            self._undo_stack.clear()
+            self._redo_stack.clear()
+
+    def _leave_focused_document(self) -> None:
+        if self.focused_document_identifier is None:
+            return
+        self._cpp_focus_out(self.focused_document_identifier)
+        self.focused_document_identifier = None
+        self.is_sliding_backspace = False
+        if self.has_marked_text:
+            self.active_field.unmark_text()
+            self.has_marked_text = False
+        self.vm_input_context = ""
+        self._observe_document_state()
+
+    def _confirm_snapshot(self, *, did_appear: bool = False) -> DocumentSnapshot:
         if self.confirm_override is not None:
             fn = self.confirm_override
             self.confirm_override = None
-            snap = fn()
-            return DocumentSnapshot(
-                identifier=self.gate.resolve_document_identifier(
-                    snap.identifier, allow_local_mint=False
-                ),
-                context=snap.context,
-            )
-        confirmed_id = self._resolve_effective_identifier(allow_local_mint=False)
-        if needs_context:
-            return DocumentSnapshot(
-                identifier=confirmed_id, context=self._read_context()
-            )
-        return DocumentSnapshot(identifier=confirmed_id, context=EMPTY_CONTEXT)
+            return fn()
+        if did_appear:
+            return self._read_snapshot()
+        return DocumentSnapshot(
+            identifier=self._read_identifier(), context=EMPTY_CONTEXT
+        )
 
     def _record_own_document_context(self) -> None:
         # Zero proxy reads: reuses self.document_state already read by the mutation.
@@ -317,7 +301,6 @@ class AsyncKeyboardModel:
                 ),
             )
         )
-        self.gate.note_own_local_edit(self.document_state.identifier, ctx.full_text)
 
     def _record_drop(
         self, dropped: QueuedInputDrop | None, *, cleared_prior: bool = False
@@ -333,7 +316,7 @@ class AsyncKeyboardModel:
     def _is_current_document(self, doc_id: str) -> bool:
         if not self.accepts_fcitx_commands or not doc_id:
             return False
-        return self._resolve_effective_identifier(allow_local_mint=False) == doc_id
+        return self._read_identifier() == doc_id
 
     # --- C++ IosFrontend simulation ---
 
@@ -514,7 +497,7 @@ class AsyncKeyboardModel:
         self.is_awaiting_appearance = True
         self.has_appeared = False
         self.accepts_fcitx_commands = False
-        self.keys_ready = False
+        self._reset_readiness()
         self._clear_in_flight_suggestion()
         self._record_drop(self.gate.will_appear(self.appearance_generation))
 
@@ -525,7 +508,6 @@ class AsyncKeyboardModel:
         initial = self._read_snapshot()
         self.gate.bind_appearing_document(self.appearance_generation, initial)
         self.accepts_fcitx_commands = True
-        self.document_state_identifier = initial.identifier
         self.document_state = initial
         self.is_awaiting_appearance = False
         res = self.gate.did_appear(
@@ -533,51 +515,22 @@ class AsyncKeyboardModel:
             accepts_input=self.accepts_fcitx_commands,
             is_probe=False,
             focused_document_identifier=self.focused_document_identifier,
-            confirm=lambda: self._confirm_snapshot(needs_context=True),
+            confirm=lambda: self._confirm_snapshot(did_appear=True),
         )
         applied = self._apply(res)
-        if not self.accepts_fcitx_commands or self.focused_document_identifier is not None:
-            self.keys_ready = True
+        if self.focused_document_identifier is not None:
+            self.unidentified_field_ready = False
+            self._set_keys_ready(True)
+        else:
+            self.fallback_scheduled = True
         return applied
-
-    def fire_fallback_ready(self) -> None:
-        if not self.has_appeared or self.keys_ready:
-            return
-        doc_id = self._read_identifier()
-        if doc_id:
-            self.update_input_document(doc_id)
-            if self.keys_ready:
-                return
-        local_id = self._resolve_effective_identifier("", allow_local_mint=True)
-        if local_id:
-            self._focus_input_context(local_id)
-            self._cpp_reset_input(local_id)
-        self.keys_ready = True
-
-    def host_signal(self, signal) -> None:
-        if (
-            not self.gate.has_pending_events
-            and self.gate.active_local_identifier is None
-        ):
-            return
-        had_local = self.gate.active_local_identifier
-        snap = self._read_snapshot() if self.has_appeared else None
-        self._record_drop(self.gate.note_host_change(signal, snapshot=snap))
-        if (
-            had_local is not None
-            and self.gate.active_local_identifier is None
-            and self.focused_document_identifier == had_local
-        ):
-            self._cpp_focus_out(had_local)
-            self.focused_document_identifier = None
-            self.has_marked_text = False
 
     def view_will_disappear(self) -> None:
         self.appearance_generation += 1
         self.is_awaiting_appearance = False
         self.has_appeared = False
         self.accepts_fcitx_commands = False
-        self.keys_ready = False
+        self._reset_readiness()
         self._clear_in_flight_suggestion()
         self._record_drop(self.gate.will_disappear(self.appearance_generation))
         if self.focused_document_identifier is not None:
@@ -600,7 +553,7 @@ class AsyncKeyboardModel:
             if (
                 outcome.dropped is not None
                 and outcome.dropped.reason == DropReason.UNCERTAIN_SENSITIVE_KEY
-            ):
+            ) or not self.gate.has_pending_events:
                 self._complete_clipboard_suggestion(inserted=False)
             else:
                 self._queued_suggestion_text = self._active_suggestion_text
@@ -618,12 +571,10 @@ class AsyncKeyboardModel:
             if self._active_suggestion_text is not None:
                 self._complete_clipboard_suggestion(inserted=False)
             return True
-        raw_id = self._read_identifier()
-        self._end_real_document_association_if_needed(raw_id)
-        doc_id = self._resolve_effective_identifier(
-            raw_id, allow_local_mint=self.keys_ready
-        )
+        doc_id = self._read_identifier()
         self.last_checked_document_identifier = doc_id
+        if not doc_id and self._acts_directly_without_identifier(event):
+            return False
         if (
             not self.gate.has_pending_events
             and not self.gate.blocks_new_input(doc_id)
@@ -633,14 +584,9 @@ class AsyncKeyboardModel:
             )
         ):
             return False
-        needs_ctx = self.gate.needs_context(doc_id)
-        snapshot = DocumentSnapshot(
-            identifier=doc_id,
-            context=self._read_context() if needs_ctx else EMPTY_CONTEXT,
-        )
         outcome = self.gate.enqueue(
             event,
-            snapshot=snapshot,
+            snapshot=DocumentSnapshot(identifier=doc_id, context=EMPTY_CONTEXT),
             focused_document_identifier=self.focused_document_identifier,
         )
         handled, should_resolve = self._finish_enqueue(outcome, after_appear=True)
@@ -697,9 +643,11 @@ class AsyncKeyboardModel:
                 self._cpp_commit_candidates_then_insert(ev.code, ev.key)
                 dispatched_async = True
         if dispatched_async:
-            replay_id = self.gate.begin_replay(replay.document_identifier)
-            self._cpp_finish_queued_replay(replay_id)
+            self._track_engine_work(replay.document_identifier)
         return (len(replay.events), 0)
+
+    def _track_engine_work(self, doc_id: str) -> None:
+        self._cpp_finish_queued_replay(self.gate.begin_replay(doc_id))
 
     def update_input_document(self, doc_id: str | None = None) -> tuple[int, int]:
         if not self.accepts_fcitx_commands:
@@ -707,49 +655,53 @@ class AsyncKeyboardModel:
         if doc_id is None:
             doc_id = self._read_identifier()
         if not doc_id:
-            self._end_real_document_association_if_needed("")
-        effective_id = self._resolve_effective_identifier(
-            doc_id, allow_local_mint=False
-        )
-        if (
-            not (effective_id and self.focused_document_identifier is None)
-            and not self.gate.has_pending_events
-        ):
-            return (0, 0)
-        needs_ctx = self.gate.has_pending_events and self.gate.needs_context(
-            effective_id
-        )
-        ctx = self._read_context() if needs_ctx else EMPTY_CONTEXT
-        snap = DocumentSnapshot(identifier=effective_id, context=ctx)
-        res = self.gate.resolve(
-            snapshot=snap,
-            focused_document_identifier=self.focused_document_identifier,
-            confirm=lambda: self._confirm_snapshot(needs_context=needs_ctx),
-        )
-        applied = self._apply(res)
-        if self.focused_document_identifier is not None and not self.is_awaiting_appearance:
-            self.keys_ready = True
-        return applied
+            return (0, self._hold_keys_for_unidentified_field())
+        result = (0, 0)
+        if self.focused_document_identifier is None or self.gate.has_pending_events:
+            res = self.gate.resolve(
+                snapshot=DocumentSnapshot(identifier=doc_id, context=EMPTY_CONTEXT),
+                focused_document_identifier=self.focused_document_identifier,
+                confirm=self._confirm_snapshot,
+            )
+            result = self._apply(res)
+        self._note_document_ready()
+        return result
 
     def poll(self) -> tuple[int, int]:
         if not self.has_appeared or not self.accepts_fcitx_commands:
             return (0, 0)
-        raw_id = self._read_identifier()
-        self._end_real_document_association_if_needed(raw_id)
         snap = self._read_document_state()
-        result = (0, 0)
-        if snap.identifier or self.gate.has_pending_events:
-            result = self.update_input_document(snap.identifier)
+        result = self.update_input_document(snap.identifier)
         if not snap.identifier:
             return result
-        if snap.identifier != self.document_state_identifier:
-            self.document_state_identifier = snap.identifier
+        if (
+            self.document_state is None
+            or snap.identifier != self.document_state.identifier
+        ):
+            self.is_sliding_backspace = False
+            self.has_marked_text = False
+            self._undo_stack.clear()
+            self._redo_stack.clear()
+            self.document_state = snap
             if (
                 not self.gate.has_pending_events
                 and self.focused_document_identifier != snap.identifier
             ):
                 self._focus_input_context(snap.identifier)
         return result
+
+    def host_signal(self, signal: HostChangeSignal) -> None:
+        """Mirrors handleHostChangeSignal, then textDidChange / selectionDidChange."""
+        if self.gate.has_pending_events:
+            snap = self._read_snapshot() if self.has_appeared else None
+            self._record_drop(self.gate.note_host_change(signal, snapshot=snap))
+        if (
+            signal
+            in (HostChangeSignal.TEXT_DID_CHANGE, HostChangeSignal.SELECTION_DID_CHANGE)
+            and self.has_appeared
+            and not self.is_awaiting_appearance
+        ):
+            self.update_input_document()
 
     def _submit_key(
         self,
@@ -763,7 +715,10 @@ class AsyncKeyboardModel:
         doc_id = self._read_document_state().identifier
         if not doc_id:
             return
-        if expected_document_identifier not in (None, doc_id):
+        expected = expected_document_identifier
+        if expected is None:
+            expected = self.last_checked_document_identifier
+        if doc_id != expected:
             self._record_drop(QueuedInputDrop(1, DropReason.DOCUMENT_CHANGED))
             return
         self.focused_document_identifier = doc_id
@@ -771,26 +726,27 @@ class AsyncKeyboardModel:
         self.dispatched_events.append((doc_id, ev))
         self._cpp_process_key(doc_id, key, code)
         self.gate.note_dispatched_event(doc_id, ev)
+        if expected_document_identifier is None:
+            self._track_engine_work(doc_id)
 
     def key_pressed(self, key: str, code: str = "", modifiers: int = 0) -> None:
         if self._enqueue_input_event(
             QueuedInputEvent.key_pressed(key, code, modifiers)
         ):
             return
+        if self.unidentified_field_ready and not self.last_checked_document_identifier:
+            self._perform_forwarded_key(key, code)
+            return
         self._submit_key(key, code, modifiers)
 
     def _perform_forwarded_key(self, key: str, code: str) -> None:
         if code == "Backspace":
-            self.document_state = self._read_document_state()
+            self._observe_document_state()
             self._undo_stack.append(self.active_field.text)
             self._redo_stack.clear()
-            self._is_applying_own_proxy_edit = True
-            try:
-                self.active_field.delete_backward()
-                self.document_state = self._read_document_state()
-                self._record_own_document_context()
-            finally:
-                self._is_applying_own_proxy_edit = False
+            self.active_field.delete_backward()
+            self._observe_document_state()
+            self._record_own_document_context()
             self.proxy_reads += 3  # updateTextIsEmpty()
         elif code == "Enter":
             self.commit_string("\n")
@@ -850,33 +806,26 @@ class AsyncKeyboardModel:
     def commit_candidates_then_insert(self, input_context: str, text: str) -> None:
         if not input_context or not text:
             return
-        if (
-            self.is_awaiting_appearance
-            or self.gate.has_pending_events
-            or self.gate.has_in_flight_replay
-        ) and self._enqueue_input_event(
+        if self._enqueue_input_event(
             QueuedInputEvent.commit_candidates_then_insert(input_context, text)
         ):
             return
         if not self.accepts_fcitx_commands or not self.has_appeared:
             return
         self._cpp_commit_candidates_then_insert(input_context, text)
+        self._track_engine_work(self.last_checked_document_identifier)
 
     def commit_string(self, text: str) -> None:
         if not self.accepts_fcitx_commands or not self.has_appeared:
             return
         if not self.has_marked_text:
-            self.document_state = self._read_document_state()
+            self._observe_document_state()
         self._undo_stack.append(self.active_field.text)
         self._redo_stack.clear()
-        self._is_applying_own_proxy_edit = True
-        try:
-            self.active_field.insert_text(text)
-            self.has_marked_text = False
-            self.document_state = self._read_document_state()
-            self._record_own_document_context()
-        finally:
-            self._is_applying_own_proxy_edit = False
+        self.active_field.insert_text(text)
+        self.has_marked_text = False
+        self._observe_document_state()
+        self._record_own_document_context()
         self.proxy_reads += 3  # updateTextIsEmpty()
 
     def set_preedit(self, preedit: str) -> None:
@@ -885,16 +834,12 @@ class AsyncKeyboardModel:
         if preedit and not self.has_marked_text:
             self.document_state = self._read_document_state()
             self.has_marked_text = True
-        self._is_applying_own_proxy_edit = True
-        try:
-            self.active_field.set_marked_text(preedit)
+        self.active_field.set_marked_text(preedit)
+        self.document_state = self._read_document_state()
+        if not preedit:
+            self.has_marked_text = False
             self.document_state = self._read_document_state()
-            if not preedit:
-                self.has_marked_text = False
-                self.document_state = self._read_document_state()
-            self._record_own_document_context()
-        finally:
-            self._is_applying_own_proxy_edit = False
+        self._record_own_document_context()
 
     def reset_input(self) -> None:
         if (
@@ -903,7 +848,7 @@ class AsyncKeyboardModel:
             or self.gate.has_in_flight_replay
         ):
             return
-        self._cpp_reset_input(self._resolve_effective_identifier(allow_local_mint=False))
+        self._cpp_reset_input(self._read_identifier())
 
     def tap_symbol(self, symbol: str) -> None:
         self.reset_input()
@@ -1084,13 +1029,11 @@ def _case05_symbol_normal_and_queued_drop() -> str:
     m.view_did_appear()
     m.tap_symbol("★")
     sync_text = field_a.text
-    m.hide_uuid = True
-    m.key_pressed("n")
     m.reset_calls.clear()
+    m.key_pressed("n")
     m.tap_symbol("☆")
     premature_resets = len(m.reset_calls)
     m.active_field = field_b
-    m.hide_uuid = False
     m.poll()
     m.drain_all()
     return f"a={sync_text!r} b={field_b.text!r} premature_resets={premature_resets}"
@@ -1098,10 +1041,7 @@ def _case05_symbol_normal_and_queued_drop() -> str:
 
 def _case06_symbol_while_pinyin_composing() -> str:
     field_a = AsyncFakeField("doc-A")
-    field_b = AsyncFakeField("doc-B")
-    m = AsyncKeyboardModel(
-        {"doc-A": field_a, "doc-B": field_b}, field_a, pinyin_mode=True
-    )
+    m = AsyncKeyboardModel({"doc-A": field_a}, field_a, pinyin_mode=True)
     m.view_will_appear()
     m.view_did_appear()
     m.key_pressed("n")
@@ -1109,18 +1049,12 @@ def _case06_symbol_while_pinyin_composing() -> str:
     m.tap_number_layer_symbol("1")
     m.drain_all()
     normal_res = field_a.text
-    # On unidentified B, pinyin key 'n' starts under local ID and 123-layer '2' queues behind it;
-    # when B reveals its ID, both replay in order into B.
-    m.active_field = field_b
-    m.hide_uuid = True
     m.key_pressed("n")
-    while not m.main_queue and m.step_engine():
-        pass  # focus_out(A), focus_in(L1), reset_input(L1), process_key(L1, 'n')
     m.tap_number_layer_symbol("2")
-    m.hide_uuid = False
+    assert m.gate.has_pending_events
     m.poll()
     m.drain_all()
-    return f"normal={normal_res!r} queued={field_a.text + field_b.text!r}"
+    return f"normal={normal_res!r} queued={field_a.text!r}"
 
 
 def _case07a_multiline_clipboard_and_suggestion_flicker() -> str:
@@ -1142,17 +1076,13 @@ def _case07b_clipboard_suggestion_survives_dropped_queue() -> str:
     m.view_will_appear()
     m.view_did_appear()
     m.show_clipboard_suggestion("clip")
-    # Unidentified B -> x -> tap suggestion -> return to earlier A drops queue & restores banner.
-    m.active_field = field_b
-    m.hide_uuid = True
     m.key_pressed("x")
     m.tap_clipboard_suggestion()
-    m.active_field = field_a
-    m.hide_uuid = False
+    assert m.gate.has_pending_events
+    m.active_field = field_b
     m.poll()
     m.drain_all()
     banner_after_drop = m.suggestion_banner
-    m.active_field = field_b
     m.tap_clipboard_suggestion()
     return (
         f"a={field_a.text!r} after_drop={banner_after_drop!r}"
@@ -1233,25 +1163,21 @@ def _case10_no_id_host() -> str:
 
 def _case11_engine_forward_key_async_while_queue_nonempty() -> str:
     field_a = AsyncFakeField("doc-A")
-    field_b = AsyncFakeField("doc-B")
-    m = AsyncKeyboardModel(
-        {"doc-A": field_a, "doc-B": field_b}, field_a, pinyin_mode=True
-    )
+    m = AsyncKeyboardModel({"doc-A": field_a}, field_a, pinyin_mode=True)
     m.view_will_appear()
     m.view_did_appear()
     m.drain_all()
-    m.active_field = field_b
-    m.key_pressed("1")  # switches to B -> replay in flight for doc-B
-    while not m.main_queue and m.step_engine():
-        pass
+    m.key_pressed("1")
+    assert m.step_engine()
     assert len(m.main_queue) == 1
-    m.key_pressed("n")  # queues behind in-flight replay of '1' on doc-B
+    m.key_pressed("n")
     assert m.gate.has_pending_events
-    assert m.step_main_async()  # forwardKeyAsync('1') delivers directly without re-entering queue
+    assert m.step_main_async()
+    m.poll()
     m.drain_all()
     one_records = sum(1 for ev in m.gate._recent_earlier_events if ev.key == "1")
     preedit = m._current_ic.preedit if m._current_ic else ""
-    return f"text={field_b.text!r} preedit={preedit!r} one_records={one_records}"
+    return f"text={field_a.text!r} preedit={preedit!r} one_records={one_records}"
 
 
 SCENARIOS: tuple[ScenarioRow, ...] = (
@@ -1423,41 +1349,39 @@ def test_clipboard_suggestion_banner_preserved_on_every_drop_path() -> None:
     assert field_a.text == ""
     assert m.suggestion_banner == "hello"
 
-    # 2. Queued behind earlier key in unidentified B + multi-line suggestion: immediate drop, banner stays.
+    # 2. The engine is busy with a key and the UUID disappears: the suggestion is refused at once,
+    #    banner stays.
     m.show_clipboard_suggestion("a\nb")
-    m.active_field = field_b
-    m.hide_uuid = True
     m.key_pressed("x")
+    m.hide_uuid = True
     m.tap_clipboard_suggestion()
     assert m.suggestion_banner == "a\nb"
     m.hide_uuid = False
     m.poll()
     m.drain_all()
-    assert field_a.text == ""
-    assert field_b.text == "x"
+    assert field_a.text == "x"
 
-    # 3. Mid-replay field switch: suggestion scheduled on C++ queue behind 'y' on doc-C, then switch to A
+    # 3. Mid-replay field switch: suggestion scheduled on C++ queue behind 'z', then switch to B
     #    before callback lands -> isCurrentDocument rejects it -> finishQueuedReplay restores banner.
-    field_c = AsyncFakeField("doc-C")
-    m.fields["doc-C"] = field_c
     m.show_clipboard_suggestion("clip")
-    m.active_field = field_c
     m.key_pressed("y")
+    m.key_pressed("z")
     m.tap_clipboard_suggestion()
+    while m.gate.has_pending_events:
+        assert m.step_engine() or m.step_main_async()
     assert m.gate.has_in_flight_replay
-    m.active_field = field_a
+    m.active_field = field_b
     m.drain_all()
-    assert field_a.text == ""
+    assert field_b.text == ""
     assert m.suggestion_banner == "clip"
     m.tap_clipboard_suggestion()
-    assert field_a.text == "clip"
+    assert field_b.text == "clip"
     assert m.suggestion_banner is None
 
 
 def test_rule6_cut_undo_redo_slide_backspace_never_overtake_queued_keys() -> None:
     field_a = AsyncFakeField("doc-A", text="hello")
-    field_b = AsyncFakeField("doc-B", text="hello")
-    m = AsyncKeyboardModel({"doc-A": field_a, "doc-B": field_b}, field_a)
+    m = AsyncKeyboardModel({"doc-A": field_a}, field_a)
     m.view_will_appear()
     m.view_did_appear()
     m.drain_all()
@@ -1473,29 +1397,30 @@ def test_rule6_cut_undo_redo_slide_backspace_never_overtake_queued_keys() -> Non
     assert field_a.text == "hello"
     assert m.slide_backspace(0)
 
-    # While a key is in flight on unidentified B, none of them may overtake it.
-    field_b.selection = (0, 2)
-    m.active_field = field_b
-    m.hide_uuid = True
+    # While a key is queued behind another, none of them may overtake it.
+    field_a.selection = (0, 2)
     m.key_pressed("x")
+    m.key_pressed("y")
+    assert m.gate.has_pending_events
     assert not m.cut()
     assert not m.undo()
     assert not m.redo()
     assert not m.slide_backspace(-1)
     # Release cleanup (step == 0) is still allowed.
     assert m.slide_backspace(0)
-    assert field_b.text == "hello"
+    assert field_a.text == "hello"
 
-    # After doc-B adopts the local identity (while replay is still in flight), still cannot overtake.
-    m.hide_uuid = False
-    m.poll()
+    # Once the first key is done and the second is in flight, still cannot overtake.
+    while m.gate.has_pending_events:
+        assert m.step_engine() or m.step_main_async()
+    assert field_a.text == "xllo"
     assert m.gate.has_in_flight_replay
     assert not m.cut()
     assert not m.undo()
     assert not m.redo()
     assert not m.slide_backspace(-1)
     m.drain_all()
-    assert field_b.text == "xllo"
+    assert field_a.text == "xyllo"
 
 
 def _two_fields() -> tuple[AsyncKeyboardModel, AsyncFakeField, AsyncFakeField]:
@@ -1526,15 +1451,12 @@ def test_replayed_key_is_dropped_when_the_field_changes_after_the_last_check() -
 
 
 def test_suggestion_dropped_by_the_next_key_can_be_tapped_again() -> None:
-    m, field_a, field_b = _two_fields()
+    m, _, field_b = _two_fields()
     m.show_clipboard_suggestion("clip")
-    m.active_field = field_b
-    m.hide_uuid = True
     m.key_pressed("x")
     m.tap_clipboard_suggestion()
-    m.active_field = field_a
-    m.hide_uuid = False
-    m.key_pressed("y")  # Before the poll: enqueue drops the old batch itself on return to A.
+    m.active_field = field_b
+    m.key_pressed("y")  # Before the poll: enqueue drops the old batch itself.
     assert m.drops
     assert m.suggestion_banner == "clip"
 

@@ -1,5 +1,5 @@
-"""KB22 host tests: local identity for unidentified fields, early 0.3 s touch, single-action
-long-press, and iOS 16.3-17 Shift cancellation."""
+"""KB22/KB23 host tests: exclusive access to the input gate, refused touches without feedback,
+single-action long-press, iOS 16.3-17 Shift cancellation, and the keyboard-switch key."""
 
 from __future__ import annotations
 
@@ -18,60 +18,212 @@ def read_ui(name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Item 1 & Item 2: Local identity, no previous-field inheritance, Pinyin on unidentified fields
+# Exclusive access: nothing a mutating gate method calls may touch the gate
 # ---------------------------------------------------------------------------
 
 
-def test_gate_never_inherits_previous_focused_field_and_tracks_local_identity() -> None:
+def block(source: str, start: int, opening: str = "{", closing: str = "}") -> str:
+    """The balanced block whose first `opening` is at or after `start`."""
+    begin = source.index(opening, start)
+    depth = 0
+    for index in range(begin, len(source)):
+        depth += {opening: 1, closing: -1}.get(source[index], 0)
+        if depth == 0:
+            return source[begin : index + 1]
+    raise AssertionError("unbalanced block")
+
+
+def members(source: str) -> dict[str, str]:
+    """Bodies of the controller's functions and computed properties, by name."""
+    found: dict[str, str] = {}
+    pattern = r"^  [^\n/]*\b(?:func (\w+)[(<]|var (\w+): [^\n={]+\{)"
+    for match in re.finditer(pattern, source, re.MULTILINE):
+        start = match.end() - 1
+        if match.group(1):
+            start = source.index(block(source, start, "(", ")"), start)
+            start += len(block(source, start, "(", ")"))
+        name = match.group(1) or match.group(2)
+        found[name] = found.get(name, "") + block(source, start)
+    return found
+
+
+def closures_passed_to_the_gate(source: str, gate: str) -> list[tuple[str, str]]:
+    mutating = set(re.findall(r"mutating func (\w+)", gate))
+    found = []
+    for match in re.finditer(r"\binputQueue\.(\w+)\(", source):
+        if match.group(1) not in mutating:
+            continue
+        arguments = block(source, match.end() - 1, "(", ")")
+        end = match.end() - 1 + len(arguments)
+        closures = arguments[arguments.index("{") :] if "{" in arguments else ""
+        if re.match(r" *\{", source[end:]) and not re.search(
+            r"\b(if|guard|while|switch)\b[^\n]*$", source[: match.start()]
+        ):
+            closures += block(source, end)
+        if closures:
+            found.append((match.group(1), closures))
+    return found
+
+
+def reachable(source: str, closure: str) -> dict[str, str]:
+    """The closure and every controller member it can run, directly or through another."""
+    known = members(source)
+    seen = {"closure": closure}
+    todo = [closure]
+    while todo:
+        for name in re.findall(r"\b[A-Za-z_]\w*\b", todo.pop()):
+            if name in known and name not in seen:
+                seen[name] = known[name]
+                todo.append(known[name])
+    return seen
+
+
+def test_no_closure_given_to_a_mutating_gate_method_touches_the_gate() -> None:
+    """Swift ends the process on overlapping access: FX22 Critical 1."""
     gate = without_comments(GATE.read_text(encoding="utf-8"))
-    assert "case anchoredToFocused" not in gate
-    assert "activeLocalIdentifier" in gate
-    assert "resolveDocumentIdentifier(" in gate
-    assert "seenRealIdentifiers" in gate
-    assert "adoptedLocalByReal" in gate
-
-
-def test_unidentified_field_uses_engine_local_identity_not_raw_letter_fallback() -> None:
     ctrl = without_comments(controller())
-    assert "unidentifiedFieldReady" not in ctrl
-    key_pressed = swift_function(ctrl, "  public func keyPressed(")
-    assert "performForwardedKey(" not in key_pressed
+    takes_closure = {
+        name
+        for name in re.findall(r"mutating func (\w+)", gate)
+        if "->" in block(gate, gate.index(f"func {name}("), "(", ")")
+    }
+    assert takes_closure == {"didAppear", "resolve"}
+    passed = closures_passed_to_the_gate(ctrl, gate)
+    assert sorted(name for name, _ in passed) == ["didAppear", "resolve"]
+    for method, closure in passed:
+        for name, body in reachable(ctrl, closure).items():
+            assert "inputQueue" not in body, f"{method}: {name}"
 
-    fallback = swift_function(ctrl, "  private func scheduleKeysReadyFallback(")
-    assert "allowLocalMint: true" in fallback
-    assert "focusInputContext(" in fallback
-    assert "setKeysReady(true)" in fallback
-    assert "Self.keysFallbackReadyDelay" in fallback
+    # The check sees through helpers, which is where the crash was hidden.
+    host_read = "return hostRead(TinyPYSafeDocumentIdentifier("
+    assert ctrl.count(host_read) == 1
+    broken = ctrl.replace(host_read, "_ = inputQueue.phase\n    " + host_read)
+    for _, closure in closures_passed_to_the_gate(broken, gate):
+        assert any("inputQueue" in body for body in reachable(broken, closure).values())
+
+
+def test_gate_binds_a_press_only_to_the_identifier_read_when_it_was_pressed() -> None:
+    gate = without_comments(GATE.read_text(encoding="utf-8"))
+    ownership = block(gate, gate.index("enum Ownership"))
+    assert re.findall(r"case (\w+)", ownership) == [
+        "none",
+        "unprovedBeforeAppear",
+        "owned",
+    ]
+    assert re.findall(r"ownership = \.owned\(([^)]*)\)", gate) == [
+        "snapshot.identifier"
+    ]
+    enqueue = swift_function(gate, "  mutating func enqueue(")
+    assert enqueue.index("if snapshot.identifier.isEmpty {") < enqueue.index(
+        "ownership = .owned("
+    )
+    # No identity of our own making.
+    for source in (gate, without_comments(controller())):
+        assert not re.search(r"local(Identi|Mint)|LocalIdenti|LocalEdit", source)
 
 
 # ---------------------------------------------------------------------------
-# Item 3: First 0.3 s touch probes readiness; provable press delivers, unprovable gives no feedback
+# A touch that will be refused gives no feedback; asking changes nothing
 # ---------------------------------------------------------------------------
 
 
-def test_early_touch_probes_readiness_and_suppresses_unprovable_feedback() -> None:
+def test_touch_while_not_ready_asks_without_side_effects_and_before_feedback() -> None:
     ctrl = without_comments(controller())
-    probe = swift_function(ctrl, "  private func tryPrepareForTouch(")
-    assert "acceptsFcitxCommands" in probe
-    assert "hasAppearedForCurrentAppearance" in probe
-    assert "currentDocumentIdentifier()" in probe
-    assert "updateInputDocument(" in probe
+    check = members(ctrl)["canAcceptTouch"]
+    for condition in (
+        "acceptsFcitxCommands",
+        "hasAppearedForCurrentAppearance",
+        "!isAwaitingAppearance",
+        "!currentDocumentIdentifier().isEmpty",
+    ):
+        assert condition in check
+    assert set(re.findall(r"(\w+)\(", check)) == {"currentDocumentIdentifier"}
+    assert not re.search(r"[^=!<>]=[^=]", check)
 
     vk = read_ui("VirtualKeyboard.swift")
-    assert "public var tryPrepareForTouch: (@MainActor () -> Bool)?" in vk
+    assert "public var canAcceptTouch: (@MainActor () -> Bool)?" in vk
 
     mod = read_ui("KeyModifier.swift")
     start = swift_function(mod, "  private func onTouchStart(")
-    assert "vm.tryPrepareForTouch?()" in start
-    assert start.index("vm.tryPrepareForTouch?()") < start.index("isTouchAccepted = true")
+    assert start.index("vm.canAcceptTouch?()") < start.index("isTouchAccepted = true")
     assert start.index("isTouchAccepted = true") < start.index("vm.keyTouchDown()")
     assert start.index("isTouchAccepted = true") < start.index("isPressed = true")
     assert start.index("isTouchAccepted = true") < start.index("vm.setBubble(")
-    # Keys must remain hit-testable so a touch right after viewDidAppear can prove ownership
-    # before the 200 ms poll tick runs; unprovable touches return before press feedback.
+    # Keys must remain hit-testable so a touch right after the identifier appears is accepted
+    # before the 200 ms poll tick runs; refused touches return before press feedback.
     body = swift_function(mod, "  func body(content: Content) -> some View")
     assert ".allowsHitTesting(isReady)" not in body
     assert ".opacity(isDimmed ? 0.45 : 1)" in body
+
+
+# ---------------------------------------------------------------------------
+# The keyboard-switch key belongs to the controller on screen
+# ---------------------------------------------------------------------------
+
+
+def test_switch_key_is_wired_to_the_controller_that_is_appearing() -> None:
+    """Build 5601: after switching away and back once, 0 of 20 taps on the globe key worked.
+    The button was wired only when it was made, while the global still named the old controller."""
+    ctrl = without_comments(controller())
+    appear = swift_function(ctrl, "  override func viewWillAppear(")
+    assert appear.count("inputModeSwitchController = self") == 1
+    assert appear.index("inputModeSwitchController = self") < appear.index(
+        "installHostingController()"
+    )
+    assert "installHostingController()" not in members(ctrl)["viewDidLoad"]
+
+    keys = read_ui("Key.swift")
+    assert "public weak var inputModeSwitchController: UIInputViewController?" in keys
+    button = swift_function(
+        keys, "private struct InputModeSwitchButton: UIViewRepresentable"
+    )
+    for signature in ("func makeUIView(", "func updateUIView("):
+        wired = block(button, button.index(signature))
+        assert "button.syncTarget(inputModeSwitchController)" in wired, signature
+    sync = block(button, button.index("func syncTarget("))
+    assert button.count("addTarget(") == sync.count("addTarget(") == 1
+    assert (
+        sync.index("guard wiredController !== controller")
+        < sync.index("removeTarget(")
+        < sync.index("wiredController = controller")
+        < sync.index("addTarget(")
+    )
+
+
+def test_a_controller_that_disappears_late_leaves_its_successor_alone() -> None:
+    ctrl = without_comments(controller())
+    disappear = members(ctrl)["viewWillDisappear"]
+
+    # Switch key: nothing on the way out names it, and the two places that set it need a view
+    # that is appearing or on screen.
+    leaving = reachable(ctrl, disappear)
+    leaving["deinit"] = block(ctrl, ctrl.index("  deinit {"))
+    for name, body in leaving.items():
+        assert "inputModeSwitchController" not in body, name
+    setters = {
+        name
+        for name, body in members(ctrl).items()
+        if re.search(r"inputModeSwitchController\s*=[^=]", body)
+    }
+    assert setters == {"viewWillAppear", "refreshNextKeyboardKey"}
+    refresh = members(ctrl)["refreshNextKeyboardKey"]
+    assert refresh.index(
+        "guard hasAppearedForCurrentAppearance, hostingController != nil"
+    ) < refresh.index("inputModeSwitchController = self")
+    assert disappear.index("hasAppearedForCurrentAppearance = false") < disappear.index(
+        "super.viewWillDisappear("
+    )
+
+    # The view model is shared too: only the last controller to appear may turn its keys off.
+    assert "Self.keysOwner = self" in members(ctrl)["viewWillAppear"]
+    assert len(re.findall(r"keysOwner = ", ctrl)) == 1
+    guarded = block(disappear, disappear.index("if Self.keysOwner === self"))
+    assert "vm.canAcceptTouch = nil" in guarded
+    assert disappear.count("vm.canAcceptTouch") == 1
+    ready = members(ctrl)["setKeysReady"]
+    assert ready.index("guard Self.keysOwner === self else { return }") < ready.index(
+        "vm.setKeysReady("
+    )
 
 
 # ---------------------------------------------------------------------------
