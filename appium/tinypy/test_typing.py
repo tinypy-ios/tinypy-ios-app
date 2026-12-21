@@ -1685,6 +1685,12 @@ def session(
         options.set_capability("language", "en")
         options.set_capability("locale", "en_US")
         options.set_capability("forceSimulatorSoftwareKeyboardPresence", True)
+        # No simulator window: with one, Appium shuts the booted simulator down and
+        # restarts it under Xcode 27's DeviceHub. On the free 3-core Macs CoreSimulator
+        # froze or lost the device right after that (runs 50824850974 and 50872154754).
+        options.set_capability(
+            "isHeadless", os.environ.get("TINYPY_E2E_HEADLESS", "1") != "0"
+        )
         options.set_capability("waitForIdleTimeout", 1)
         options.set_capability("showXcodeLog", True)
         if os.environ.get("TINYPY_E2E_SCREEN_ROLE"):
