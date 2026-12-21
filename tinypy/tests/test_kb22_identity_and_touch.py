@@ -208,7 +208,7 @@ def test_a_controller_that_disappears_late_leaves_its_successor_alone() -> None:
     assert setters == {"viewWillAppear", "refreshNextKeyboardKey"}
     refresh = members(ctrl)["refreshNextKeyboardKey"]
     assert refresh.index(
-        "guard hasAppearedForCurrentAppearance, hostingController != nil"
+        "guard Self.keysOwner === self, hasAppearedForCurrentAppearance, hostingController"
     ) < refresh.index("inputModeSwitchController = self")
     assert disappear.index("hasAppearedForCurrentAppearance = false") < disappear.index(
         "super.viewWillDisappear("
