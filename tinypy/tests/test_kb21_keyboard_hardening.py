@@ -27,7 +27,7 @@ def read_ui(name: str) -> str:
 
 
 class ReadinessClockModel:
-    """Faithful model of KeyboardViewController's readiness, dimming and fallback timers."""
+    """Faithful model of KeyboardViewController's readiness, dimming, local-ID fallback, and early touch."""
 
     DIM_DELAY = 0.3
     FALLBACK_DELAY = 0.6
@@ -35,17 +35,19 @@ class ReadinessClockModel:
     def __init__(self) -> None:
         self.now = 0.0
         self.generation = 0
+        self.local_seq = 0
         self.is_awaiting_appearance = False
         self.has_appeared = False
         self.accepts_fcitx = False
         self.focused_doc: str | None = None
+        self.active_local_doc: str | None = None
+        self.seen_real_docs: set[str] = set()
+        self.adopted_local_by_real: dict[str, str] = {}
         self.host_doc = ""
         self.keys_ready = True
         self.keys_dimmed = False
-        self.unidentified_ready = False
         self.dim_timer: tuple[float, int] | None = None
         self.fallback_timer: tuple[float, int] | None = None
-        self.visible_field_text = ""
         self.fcitx_events: list[tuple[str, str]] = []
 
     def _cancel_timers(self) -> None:
@@ -62,12 +64,39 @@ class ReadinessClockModel:
         if self.is_awaiting_appearance:
             self.dim_timer = (self.now + self.DIM_DELAY, self.generation)
 
+    def _resolve_doc(self, *, allow_local_mint: bool = False) -> str:
+        if not self.has_appeared:
+            return ""
+        if not self.host_doc:
+            if self.active_local_doc is not None:
+                return self.active_local_doc
+            if not allow_local_mint:
+                return ""
+            self.local_seq += 1
+            self.active_local_doc = f"tinypy-local:{self.generation}:{self.local_seq}"
+            return self.active_local_doc
+        if self.host_doc in self.adopted_local_by_real:
+            self.active_local_doc = None
+            return self.adopted_local_by_real[self.host_doc]
+        if self.active_local_doc is not None:
+            local = self.active_local_doc
+            self.active_local_doc = None
+            if self.host_doc not in self.seen_real_docs:
+                self.seen_real_docs.add(self.host_doc)
+                self.adopted_local_by_real[self.host_doc] = local
+                return local
+            return self.host_doc
+        self.seen_real_docs.add(self.host_doc)
+        return self.host_doc
+
     def view_will_appear(self) -> None:
         self.generation += 1
         self.is_awaiting_appearance = True
         self.has_appeared = False
         self.accepts_fcitx = False
-        self.unidentified_ready = False
+        self.active_local_doc = None
+        self.seen_real_docs.clear()
+        self.adopted_local_by_real.clear()
         self._set_keys_ready(False)
 
     def view_did_appear(self, *, config_sync: bool = False) -> None:
@@ -77,20 +106,35 @@ class ReadinessClockModel:
         self.accepts_fcitx = not config_sync
         self.is_awaiting_appearance = False
         if self.accepts_fcitx and self.host_doc:
-            self.focused_doc = self.host_doc
+            self.focused_doc = self._resolve_doc()
         if not self.accepts_fcitx or self.focused_doc is not None:
-            self.unidentified_ready = False
             self._set_keys_ready(True)
         else:
             self.fallback_timer = (self.now + self.FALLBACK_DELAY, self.generation)
 
     def update_input_document(self) -> None:
-        if not self.accepts_fcitx or not self.host_doc:
+        if not self.accepts_fcitx:
             return
-        self.focused_doc = self.host_doc
+        doc = self._resolve_doc()
+        if not doc:
+            return
+        self.focused_doc = doc
         if not self.is_awaiting_appearance:
-            self.unidentified_ready = False
             self._set_keys_ready(True)
+
+    def try_prepare_for_touch(self) -> bool:
+        if (
+            not self.accepts_fcitx
+            or not self.has_appeared
+            or self.is_awaiting_appearance
+        ):
+            return False
+        if self.keys_ready:
+            return True
+        if not self.host_doc:
+            return False
+        self.update_input_document()
+        return self.keys_ready
 
     def view_will_disappear(self) -> None:
         self.generation += 1
@@ -98,7 +142,9 @@ class ReadinessClockModel:
         self.has_appeared = False
         self.accepts_fcitx = False
         self.focused_doc = None
-        self.unidentified_ready = False
+        self.active_local_doc = None
+        self.seen_real_docs.clear()
+        self.adopted_local_by_real.clear()
         self._set_keys_ready(False)
 
     def advance(self, seconds: float) -> None:
@@ -126,25 +172,18 @@ class ReadinessClockModel:
                     if self.host_doc:
                         self.update_input_document()
                     else:
-                        self.unidentified_ready = True
+                        local = self._resolve_doc(allow_local_mint=True)
+                        self.focused_doc = local
                         self._set_keys_ready(True)
         self.now = target
 
     def key_pressed(self, key: str) -> str:
-        if not self.keys_ready:
-            return "blocked"
-        if (
-            self.accepts_fcitx
-            and self.has_appeared
-            and self.unidentified_ready
-            and self.focused_doc is None
-            and not self.host_doc
-        ):
-            self.visible_field_text += key
-            return "direct"
-        if self.host_doc:
-            self.update_input_document()
-            self.fcitx_events.append((self.host_doc, key))
+        if not self.keys_ready and not self.try_prepare_for_touch():
+            return "no-feedback"
+        doc = self._resolve_doc(allow_local_mint=self.keys_ready)
+        if doc:
+            self.focused_doc = doc
+            self.fcitx_events.append((doc, key))
             return "engine"
         return "queued"
 
@@ -152,11 +191,12 @@ class ReadinessClockModel:
 def test_normal_opening_never_dims_and_unidentified_host_recovers_within_bound() -> (
     None
 ):
-    # 1. Normal opening (~0.2 s): never visibly dimmed.
+    # 1. Normal opening (~0.2 s): never visibly dimmed; pre-appear press gives no feedback.
     m = ReadinessClockModel()
     m.host_doc = "doc-A"
     m.view_will_appear()
     assert not m.keys_ready and not m.keys_dimmed
+    assert m.key_pressed("x") == "no-feedback"
     m.advance(0.2)
     assert not m.keys_dimmed
     m.view_did_appear()
@@ -164,27 +204,44 @@ def test_normal_opening_never_dims_and_unidentified_host_recovers_within_bound()
     m.advance(1.0)
     assert m.keys_ready and not m.keys_dimmed
 
-    # 2. Unidentified host: no dim at 0.2 s, dims at 0.3 s, usable at viewDidAppear + 0.6 s.
+    # 1b. Round 14 m1: during the first 0.3 s after viewDidAppear, if the host supplies an ID
+    #     before the 200 ms poll tick, a touch proves ownership immediately and delivers in order.
+    e = ReadinessClockModel()
+    e.view_will_appear()
+    e.advance(0.05)
+    e.view_did_appear()  # host_doc still "" at viewDidAppear
+    assert not e.keys_ready and not e.keys_dimmed
+    assert e.key_pressed("z") == "no-feedback"  # unprovable -> no feedback
+    e.advance(0.05)  # t = 0.10 s (< 0.3 s dim delay)
+    e.host_doc = "doc-early"  # ID arrives before next poll tick
+    assert e.key_pressed("n") == "engine"
+    assert e.key_pressed("i") == "engine"
+    assert e.keys_ready and not e.keys_dimmed
+    assert e.fcitx_events == [("doc-early", "n"), ("doc-early", "i")]
+
+    # 2. Unidentified host: no dim at 0.2 s, dims at 0.3 s, usable at viewDidAppear + 0.6 s
+    #    with a local identity routed through the Fcitx engine (pinyin + candidates, not raw).
     u = ReadinessClockModel()
     u.view_will_appear()
     u.advance(0.1)
     u.view_did_appear()
     assert not u.keys_ready and not u.keys_dimmed
-    assert u.key_pressed("a") == "blocked"
+    assert u.key_pressed("a") == "no-feedback"
     u.advance(0.2)  # t = 0.3 s
     assert not u.keys_ready and u.keys_dimmed
     u.advance(0.4)  # t = 0.7 s == viewDidAppear + 0.6 s
-    assert u.keys_ready and not u.keys_dimmed and u.unidentified_ready
-    assert u.key_pressed("h") == "direct"
-    assert u.key_pressed("i") == "direct"
-    assert u.visible_field_text == "hi"
-    assert u.fcitx_events == []
-
-    # If a real field later supplies an identifier, engine takes over cleanly.
-    u.host_doc = "doc-B"
+    assert u.keys_ready and not u.keys_dimmed and u.active_local_doc is not None
+    local_id = u.active_local_doc
     assert u.key_pressed("n") == "engine"
-    assert not u.unidentified_ready
-    assert u.fcitx_events == [("doc-B", "n")]
+    assert u.key_pressed("i") == "engine"
+    assert u.fcitx_events == [(local_id, "n"), (local_id, "i")]
+
+    # When the same field later supplies its real identifier with no host-change signal,
+    # the local identity adopts it so composition continues on the same engine context.
+    u.host_doc = "doc-B"
+    assert u.key_pressed(" ") == "engine"
+    assert u.active_local_doc is None
+    assert u.fcitx_events[-1] == (local_id, " ")
 
     # 3. Disappearing before timers fire cancels them cleanly.
     d = ReadinessClockModel()
@@ -193,7 +250,7 @@ def test_normal_opening_never_dims_and_unidentified_host_recovers_within_bound()
     d.view_did_appear()
     d.view_will_disappear()
     d.advance(1.0)
-    assert not d.keys_ready and not d.keys_dimmed and not d.unidentified_ready
+    assert not d.keys_ready and not d.keys_dimmed and d.active_local_doc is None
 
 
 def test_controller_and_views_implement_delayed_dim_fallback_and_switch_key() -> None:
@@ -211,7 +268,8 @@ def test_controller_and_views_implement_delayed_dim_fallback_and_switch_key() ->
     fallback = swift_function(ctrl, "  private func scheduleKeysReadyFallback(")
     assert "self.appearanceGeneration == generation" in fallback
     assert "self.hasAppearedForCurrentAppearance" in fallback
-    assert "self.unidentifiedFieldReady = true" in fallback
+    assert "allowLocalMint: true" in fallback
+    assert "self.focusInputContext(localIdentifier)" in fallback
     assert "self.setKeysReady(true)" in fallback
     assert "Self.keysFallbackReadyDelay" in fallback
 
@@ -227,8 +285,8 @@ def test_controller_and_views_implement_delayed_dim_fallback_and_switch_key() ->
     )
 
     key_pressed = swift_function(ctrl, "  public func keyPressed(")
-    assert "unidentifiedFieldReady" in key_pressed
-    assert "performForwardedKey(key, code)" in key_pressed
+    assert "unidentifiedFieldReady" not in ctrl
+    assert "performForwardedKey(" not in key_pressed
 
     # Keyboard-switch keys stay ready and full alpha from the very first frame.
     keys = read_ui("Key.swift")
@@ -248,7 +306,7 @@ def test_controller_and_views_implement_delayed_dim_fallback_and_switch_key() ->
     assert "private var isReady: Bool { alwaysReady || keysReady }" in mod
     assert "private var isDimmed: Bool { !alwaysReady && keysDimmed }" in mod
     assert ".opacity(isDimmed ? 0.45 : 1)" in mod
-    assert ".allowsHitTesting(isReady)" in mod
+    assert "vm.tryPrepareForTouch?()" in mod
     assert ".accessibilityHidden(!isReady)" in mod
 
 
@@ -262,7 +320,10 @@ def test_slow_space_and_long_press_keys_recover_quick_taps_and_keep_holds() -> N
     finish = swift_function(mod, "  private func finishTouch(")
     short_branch = finish[finish.index("if didMoveFarEnough {") :]
     assert "isShortTouch(dx, dy, eventTime)" in short_branch
-    assert "action.onHoldEnd == nil && action.onTap != nil" in short_branch
+    assert (
+        "action.onLongPress == nil && action.onHoldEnd == nil && action.onTap != nil"
+        in short_branch
+    )
     assert short_branch.index("isShortTouch(dx, dy, eventTime)") < short_branch.index(
         "action.onHoldEnd?()"
     )
@@ -306,7 +367,7 @@ def test_slow_space_and_long_press_keys_recover_quick_taps_and_keep_holds() -> N
             return "none" if timer_fired else "swipe"
         if not timer_fired:
             return "tap"
-        if not has_hold_end and has_tap and short:
+        if not has_long_press and not has_hold_end and has_tap and short:
             return "late-tap"
         return "hold" if has_long_press else "none"
 
@@ -315,8 +376,8 @@ def test_slow_space_and_long_press_keys_recover_quick_taps_and_keep_holds() -> N
     assert decide(down_t=1.0, last_t=1.0, up_t=1.50) == "none"
     assert decide(down_t=1.0, last_t=1.0, up_t=1.0) == "none"  # repeated timestamp
     assert decide(down_t=1.0, last_t=1.05, up_t=1.15, slide_activated=True) == "slide"
-    # 中／英: quick tap under stall recovers tap; genuine hold keeps menu.
-    assert decide(down_t=1.0, last_t=1.0, up_t=1.09, has_long_press=True) == "late-tap"
+    # 中／英, Globe, 123/#+= (browser): onTimer already performed onLongPress -> NEVER also fire onTap.
+    assert decide(down_t=1.0, last_t=1.0, up_t=1.09, has_long_press=True) == "hold"
     assert decide(down_t=1.0, last_t=1.0, up_t=1.45, has_long_press=True) == "hold"
     # Backspace: uses onHoldEnd (never double-fires).
     assert (

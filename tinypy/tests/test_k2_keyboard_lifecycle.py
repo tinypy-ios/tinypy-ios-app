@@ -56,9 +56,13 @@ def test_callbacks_check_lifecycle_before_they_read_the_host() -> None:
             "textDocumentProxy"
         ), name
 
+    effective = swift_function(source, "  private func resolveEffectiveDocumentIdentifier(")
+    assert effective.index("guard hasAppearedForCurrentAppearance") < effective.index(
+        "currentDocumentIdentifier()"
+    )
     reset = swift_function(source, "  public func resetInput(")
     assert reset.index("guard acceptsFcitxCommands") < reset.index(
-        "currentDocumentIdentifier()"
+        "resolveEffectiveDocumentIdentifier("
     )
     poll = swift_function(source, "  private func startDocumentPolling(")
     assert poll.index("self.hasAppearedForCurrentAppearance") < poll.index(
@@ -67,7 +71,7 @@ def test_callbacks_check_lifecycle_before_they_read_the_host() -> None:
     movement = swift_function(source, "  private func scheduleForCurrentDocument(")
     callback = movement[movement.index("let execute:") :]
     assert callback.index("self.appearanceGeneration == generation") < callback.index(
-        "self.currentDocumentIdentifier()"
+        "self.resolveEffectiveDocumentIdentifier("
     )
 
 
@@ -105,8 +109,11 @@ def test_opening_keys_delegate_to_queued_input_gate_and_host_signals() -> None:
         "snapshot: nil, focusedDocumentIdentifier: focusedDocumentIdentifier"
     )
     after_appear = enqueue[
-        enqueue.index("let documentIdentifier = currentDocumentIdentifier()") :
+        enqueue.index("let rawIdentifier = currentDocumentIdentifier()") :
     ]
+    assert after_appear.index("resolveEffectiveDocumentIdentifier(") < after_appear.index(
+        "QueuedDocumentSnapshot("
+    )
     assert after_appear.index("QueuedDocumentSnapshot(") < after_appear.index(
         "inputQueue.enqueue("
     )
@@ -154,7 +161,9 @@ def test_replay_drains_once_and_dispatches_the_original_key_in_order() -> None:
     callback = swift_function(source, "  public func isCurrentDocument(")
     assert (
         callback.index("guard isCurrentProgram(program), !documentIdentifier.isEmpty")
-        < callback.index("let currentIdentifier = currentDocumentIdentifier()")
+        < callback.index(
+            "let currentIdentifier = resolveEffectiveDocumentIdentifier(allowLocalMint: false)"
+        )
         < callback.index("documentIdentifier != currentIdentifier")
         < callback.index('logLatency("host_callback_document_changed")')
         < callback.index("return currentIdentifier == documentIdentifier")
@@ -172,8 +181,8 @@ def test_visible_notifications_retry_pending_keys() -> None:
     poll = swift_function(source, "  private func startDocumentPolling(")
     assert "self.updateInputDocument(currentDocumentState.identifier)" in poll
     update = swift_function(source, "  private func updateInputDocument(")
-    assert update.index("refreshInputTraits(for: documentIdentifier)") < update.index(
-        "replayQueuedInputEvents(for: documentIdentifier)"
+    assert update.index("refreshInputTraits(for: effectiveIdentifier)") < update.index(
+        "replayQueuedInputEvents(for: effectiveIdentifier)"
     )
 
 

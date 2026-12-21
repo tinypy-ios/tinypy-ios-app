@@ -53,26 +53,35 @@ def test_gate13_repro1_silent_empty_to_empty_switch_before_appear_never_types_in
 
 
 def test_gate13_repro2_same_field_text_did_change_does_not_drop_batch() -> None:
-    """Gate 13 M2 repro #2: same-field textDidChange with unchanged/consistent text keeps key."""
+    """Same-field textDidChange preserves an .owned batch and an own local-edit echo."""
     field_a = FakeField("doc-A", text="")
+    field_b = FakeField("doc-B", text="")
     ctrl = SimulatedKeyboardController(active_field=field_a)
 
     ctrl.view_will_appear()
     ctrl.view_did_appear()
     assert ctrl.focused_document_identifier == "doc-A"
 
-    # Transient missing identifier while still in field A; user presses 'n'.
-    ctrl.hide_uuid = True
+    # Switch to doc-B with transient empty confirm, then textDidChange on doc-B keeps batch.
+    ctrl.active_field = field_b
+    ctrl.confirm_override = lambda: field_b.snapshot(hide_uuid=True)
     ctrl.press(QueuedInputEvent.key_pressed("n"))
     assert ctrl.gate.has_pending_events
-
-    # Host sends textDidChange without changing field A (same identity, consistent text).
-    ctrl.hide_uuid = False
     ctrl.host_signal(HostChangeSignal.TEXT_DID_CHANGE)
-    ctrl.flush_engine_callbacks({"doc-A": field_a})
+    ctrl.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b})
 
-    assert field_a.text == "n"
+    assert field_b.text == "n"
     assert ctrl.drops == []
+
+    # Own local-edit echo on an unidentified field keeps the local identity alive.
+    field_u = FakeField("doc-U", text="")
+    ctrl.active_field = field_u
+    ctrl.hide_uuid = True
+    ctrl.press(QueuedInputEvent.key_pressed("k"))
+    ctrl.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b, "doc-U": field_u})
+    assert field_u.text == "k"
+    ctrl.host_signal(HostChangeSignal.TEXT_DID_CHANGE)
+    assert ctrl.gate.active_local_identifier is not None
 
 
 # ---------------------------------------------------------------------------
@@ -135,7 +144,8 @@ def test_return_send_go_and_voice_never_replay_when_ownership_uncertain(
     assert field_a.text == ""
     assert all(d.reason == DropReason.UNCERTAIN_SENSITIVE_KEY for d in ctrl.drops)
 
-    # Case B: Focused on doc-A, UUID transiently missing -> sensitive key dropped, ordinary key kept.
+    # Case B: Focused on doc-A, identifier disappears -> voice refuses, sensitive keys queued
+    # behind an in-flight local press drop, and returning to earlier doc-A never replays them.
     ctrl2 = SimulatedKeyboardController(active_field=field_a)
     ctrl2.view_will_appear()
     ctrl2.view_did_appear()
@@ -156,9 +166,9 @@ def test_return_send_go_and_voice_never_replay_when_ownership_uncertain(
     ]
 
     ctrl2.hide_uuid = False
-    assert ctrl2.poll_or_update() == (1, 0)
+    ctrl2.poll_or_update()
     ctrl2.flush_engine_callbacks({"doc-A": field_a})
-    assert field_a.text == "h"
+    assert field_a.text == ""
     assert ctrl2.current_voice_destination() == ("doc-A", ctrl2.appearance_generation)
     assert ctrl2.voice_start()[0]
 
@@ -170,94 +180,93 @@ def test_return_send_go_and_voice_never_replay_when_ownership_uncertain(
 
 def test_same_field_selection_change_caret_and_range_does_not_drop_batch() -> None:
     field_a = FakeField("doc-A", text="hello", cursor=5)
+    field_b = FakeField("doc-B", text="hello", cursor=5)
     ctrl = SimulatedKeyboardController(active_field=field_a)
     ctrl.view_will_appear()
     ctrl.view_did_appear()
 
-    # Transient missing UUID -> user presses 'w'.
-    ctrl.hide_uuid = True
+    # Switch to doc-B with pending .owned batch (transient empty confirm).
+    ctrl.active_field = field_b
+    ctrl.confirm_override = lambda: field_b.snapshot(hide_uuid=True)
     ctrl.press(QueuedInputEvent.key_pressed("w"))
     assert ctrl.gate.has_pending_events
 
-    # Caret moves inside the same field A; UIKit fires selectionWillChange + selectionDidChange.
+    # Caret moves inside doc-B; UIKit fires selectionWillChange + selectionDidChange.
     ctrl.host_signal(HostChangeSignal.SELECTION_WILL_CHANGE)
-    field_a.cursor = 2
-    ctrl.hide_uuid = False
+    field_b.cursor = 2
     ctrl.host_signal(HostChangeSignal.SELECTION_DID_CHANGE)
-    ctrl.flush_engine_callbacks({"doc-A": field_a})
+    ctrl.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b})
 
     assert ctrl.drops == []
-    assert field_a.text == "hewllo"
+    assert field_b.text == "hewllo"
 
-    # Range selection in the same field A during transient missing UUID also preserves key.
-    field_a.text = "world"
-    field_a.cursor = 5
-    field_a.selection = None
-    ctrl.hide_uuid = True
+    # Range selection in doc-B during pending .owned batch also preserves key.
+    field_b.text = "world"
+    field_b.cursor = 5
+    field_b.selection = None
+    ctrl.active_field = field_a
+    ctrl.poll_or_update()
+    ctrl.active_field = field_b
+    ctrl.confirm_override = lambda: field_b.snapshot(hide_uuid=True)
     ctrl.press(QueuedInputEvent.key_pressed("!"))
-    field_a.selection = (1, 4)  # "orl" selected; fullText still "world"
-    ctrl.hide_uuid = False
+    field_b.selection = (1, 4)  # "orl" selected
     ctrl.host_signal(HostChangeSignal.SELECTION_DID_CHANGE)
-    ctrl.flush_engine_callbacks({"doc-A": field_a})
+    ctrl.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b})
     assert ctrl.drops == []
-    assert field_a.text == "w!d"
+    assert field_b.text == "w!d"
 
 
 def test_same_field_text_change_consistent_with_earlier_keys_keeps_batch() -> None:
     field_a = FakeField("doc-A", text="")
+    field_b = FakeField("doc-B", text="")
     ctrl = SimulatedKeyboardController(active_field=field_a)
     ctrl.view_will_appear()
     ctrl.view_did_appear()
 
-    # User types 'h' (dispatched to engine, async callback not yet flushed).
-    ctrl.press(QueuedInputEvent.key_pressed("h"))
-    # UUID transiently blips missing before 'h' commits; user presses 'i'.
-    ctrl.hide_uuid = True
+    # Switch to doc-B with transient empty confirm, then earlier text update in doc-B fires.
+    ctrl.active_field = field_b
+    ctrl.confirm_override = lambda: field_b.snapshot(hide_uuid=True)
     ctrl.press(QueuedInputEvent.key_pressed("i"))
     assert ctrl.gate.has_pending_events
 
-    # Earlier key 'h' now commits into doc-A (even without noteOwnDocumentContext), firing textDidChange.
-    ctrl.hide_uuid = False
-    ctrl.flush_engine_callbacks({"doc-A": field_a}, record_own_context=False)
-    assert field_a.text == "h"
+    field_b.text = "h"
     ctrl.host_signal(HostChangeSignal.TEXT_WILL_CHANGE)
     ctrl.host_signal(HostChangeSignal.TEXT_DID_CHANGE)
-    ctrl.flush_engine_callbacks({"doc-A": field_a})
+    ctrl.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b})
 
     assert ctrl.drops == []
-    assert field_a.text == "hi"
+    assert field_b.text == "hi"
 
 
 def test_same_field_own_commit_and_backspace_do_not_drop_batch() -> None:
-    # Subcase A: Own Chinese commitString recorded via noteOwnDocumentContext -> textDidChange keeps key.
+    # Subcase A: Own commit on an unidentified field records local context so echo keeps local ID.
     field_a = FakeField("doc-A", text="")
+    field_u = FakeField("doc-U", text="")
     ctrl = SimulatedKeyboardController(active_field=field_a)
     ctrl.view_will_appear()
     ctrl.view_did_appear()
 
+    ctrl.active_field = field_u
     ctrl.hide_uuid = True
     ctrl.press(QueuedInputEvent.key_pressed("a"))
-    # Keyboard's own RIME commit writes "你好" into doc-A and records its own post-commit context.
-    field_a.text = "你好"
-    ctrl.hide_uuid = False
-    ctrl.gate.note_own_document_context(field_a.snapshot())
+    ctrl.flush_engine_callbacks({"doc-A": field_a, "doc-U": field_u})
+    assert field_u.text == "a"
     ctrl.host_signal(HostChangeSignal.TEXT_DID_CHANGE)
-    ctrl.flush_engine_callbacks({"doc-A": field_a})
+    assert ctrl.gate.active_local_identifier is not None
+    ctrl.hide_uuid = False
+    ctrl.poll_or_update()
+    ctrl.press(QueuedInputEvent.key_pressed("b"))
+    ctrl.flush_engine_callbacks({"doc-A": field_a, "doc-U": field_u})
     assert ctrl.drops == []
-    assert field_a.text == "你好a"
+    assert field_u.text == "ab"
 
-    # Subcase B: Earlier Backspace commits during transient missing ID -> textDidChange keeps key.
+    # Subcase B: Backspace on identified field keeps working normally with no drops.
     field_b = FakeField("doc-B", text="hi")
     ctrl2 = SimulatedKeyboardController(active_field=field_b)
     ctrl2.view_will_appear()
     ctrl2.view_did_appear()
     ctrl2.press(QueuedInputEvent.key_pressed("", "Backspace"))
-    ctrl2.hide_uuid = True
     ctrl2.press(QueuedInputEvent.key_pressed("o"))
-    ctrl2.hide_uuid = False
-    ctrl2.flush_engine_callbacks({"doc-B": field_b}, record_own_context=False)
-    assert field_b.text == "h"
-    ctrl2.host_signal(HostChangeSignal.TEXT_DID_CHANGE)
     ctrl2.flush_engine_callbacks({"doc-B": field_b})
     assert ctrl2.drops == []
     assert field_b.text == "ho"
@@ -271,15 +280,16 @@ def test_same_field_external_unrelated_text_replacement_drops_batch() -> None:
 
     ctrl.hide_uuid = True
     ctrl.press(QueuedInputEvent.key_pressed("x"))
+    ctrl.press(QueuedInputEvent.forward_key("y"))
 
-    # Host app externally clears/replaces field A (e.g. recipient token chip), not from earlier keys.
+    # Host app externally clears/replaces field (not from earlier keys), ending local identity.
     field_a.text = ""
     ctrl.hide_uuid = False
     ctrl.host_signal(HostChangeSignal.TEXT_DID_CHANGE)
     ctrl.flush_engine_callbacks({"doc-A": field_a})
 
     assert field_a.text == ""
-    assert ctrl.drops == [QueuedInputDrop(1, DropReason.HOST_TEXT_DID_CHANGE)]
+    assert ctrl.drops == [QueuedInputDrop(1, DropReason.DOCUMENT_CHANGED)]
 
 
 # ---------------------------------------------------------------------------
@@ -302,18 +312,22 @@ def test_empty_to_empty_field_switch_after_appear_never_types_in_b() -> None:
     ctrl.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b})
     assert field_b.text == ""
 
-    # Subcase B: Already focused on empty A, transient missing ID, empty A -> empty B without signal.
+    # Subcase B: Focused on empty A, switch to unidentified empty B, press z, host signals change
+    # to empty C -> never leaks into A or C.
+    field_c = FakeField("doc-C", text="")
     ctrl2 = SimulatedKeyboardController(active_field=field_a)
     ctrl2.view_will_appear()
     ctrl2.view_did_appear()
+    ctrl2.active_field = field_b
     ctrl2.hide_uuid = True
     ctrl2.press(QueuedInputEvent.key_pressed("z"))
-    ctrl2.active_field = field_b
+    ctrl2.active_field = field_c
     ctrl2.hide_uuid = False
-    assert ctrl2.poll_or_update() == (0, 1)
-    assert ctrl2.drops == [QueuedInputDrop(1, DropReason.DOCUMENT_CHANGED)]
-    ctrl2.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b})
+    ctrl2.host_signal(HostChangeSignal.TEXT_DID_CHANGE)
+    ctrl2.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b, "doc-C": field_c})
+    assert field_a.text == ""
     assert field_b.text == ""
+    assert field_c.text == ""
 
 
 def test_mail_form_recipient_switch_never_leaks_key_or_send_into_wrong_field() -> None:

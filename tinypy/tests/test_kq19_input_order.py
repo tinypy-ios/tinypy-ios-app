@@ -138,6 +138,87 @@ def test_recipient_change_during_ordinary_work():
     assert b.text == "b"
 
 
+def test_unidentified_b_press_and_paste_never_replays_back_into_a():
+    """FX21 Critical 1 repro 1: A -> unidentified B -> x -> paste private -> back to A."""
+    m, a, b = ready()
+    m.active_field = b
+    m.hide_uuid = True
+    m.key_pressed("x")
+    m.paste("private")
+    m.active_field = a
+    m.hide_uuid = False
+    m.poll()
+    m.drain_all()
+    assert a.text == ""
+    assert b.text == ""
+
+
+def test_unidentified_b_press_adopts_b_identifier_and_delivers_y_to_b():
+    """FX21 Critical 1 repro 2: A -> unidentified B -> y -> B gets its identifier."""
+    m, a, b = ready()
+    m.active_field = b
+    m.hide_uuid = True
+    m.key_pressed("y")
+    m.hide_uuid = False
+    m.poll()
+    m.drain_all()
+    assert a.text == ""
+    assert b.text == "y"
+
+
+def test_unidentified_b_pinyin_keeps_composition_when_b_gets_identifier():
+    """Pinyin started on unidentified B continues seamlessly when B reveals its ID."""
+    m, a, b = ready(pinyin=True)
+    m.active_field = b
+    m.hide_uuid = True
+    m.key_pressed("n")
+    m.drain_all()
+    assert b.visible_text() == "n"
+    m.hide_uuid = False
+    m.poll()
+    m.key_pressed("i")
+    m.key_pressed(" ")
+    m.drain_all()
+    assert a.text == ""
+    assert b.text == "你"
+
+
+def test_permanently_unidentified_field_gets_pinyin_after_fallback():
+    """Major 5: a field that never gives an identifier still runs pinyin via local identity."""
+    u = AsyncFakeField("")
+    m = Keyboard({"": u}, u, hide_uuid=True, pinyin_mode=True)
+    m.view_will_appear()
+    m.view_did_appear()
+    assert not m.keys_ready
+    m.fire_fallback_ready()
+    assert m.keys_ready
+    m.key_pressed("n")
+    m.key_pressed("i")
+    m.key_pressed(" ")
+    m.drain_all()
+    assert u.text == "你"
+
+
+def test_host_change_signal_blocks_local_identity_from_adopting_next_field():
+    """A host-change signal between an unidentified press and a new field ID drops the press."""
+    from test_kb4_queued_input import HostChangeSignal
+
+    m, a, b = ready()
+    c = AsyncFakeField("C")
+    m.fields["C"] = c
+    m.active_field = b
+    m.hide_uuid = True
+    m.key_pressed("y")
+    m.active_field = c
+    m.hide_uuid = False
+    m.host_signal(HostChangeSignal.SELECTION_DID_CHANGE)
+    m.poll()
+    m.drain_all()
+    assert a.text == ""
+    assert b.text == ""
+    assert c.text == ""
+
+
 @pytest.mark.parametrize("same_editor", [True, False])
 def test_switch_keyboard_and_reopen_editor(same_editor):
     m, a, b = ready()

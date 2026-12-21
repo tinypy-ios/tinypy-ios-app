@@ -175,6 +175,7 @@ public class ViewModel: ObservableObject {
   @Published private(set) var nextKeyboardKeyShown = false
   @Published public private(set) var keysReady = true
   @Published public private(set) var keysDimmed = false
+  public var tryPrepareForTouch: (@MainActor () -> Bool)?
 
   var hasPreedit: Bool { !preedit.isEmpty || hasClientPreedit }
   var spaceLabel: String { asciiMode ? "TinyPY English" : "TinyPY 拼音" }
@@ -720,6 +721,17 @@ public class ViewModel: ObservableObject {
     }
   }
 
+  public func clearActiveTouches() {
+    let hadShiftPress = !shiftPresses.isEmpty
+    orderedKeyPresses.removeAll()
+    orderedKeyPressOrder.removeAll()
+    shiftPresses.removeAll()
+    if hadShiftPress && !lock {
+      layer = "default"
+    }
+    setBubble(0, 0, 0, 0, .clear, .light, .clear, nil, [], 0, 0, nil)
+  }
+
   func showContextMenu(_ frame: CGRect, _ items: [MenuItem]) {
     self.frame = frame
     menuItems = items
@@ -897,6 +909,7 @@ public struct VirtualKeyboardView: View {
         }
       }.onDisappear {
         // Otherwise switch to another IM and switch back, it's still there.
+        viewModel.clearActiveTouches()
         viewModel.showMenu = false
         viewModel.showOpenURLFullAccessDialog = false
         viewModel.dismissCandidateActionNotice()

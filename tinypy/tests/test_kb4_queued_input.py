@@ -148,7 +148,7 @@ class Resolution:
 
 @dataclass(frozen=True)
 class Ownership:
-    # "none", "unprovedBeforeAppear", "unprovedAfterAppear", "anchoredToFocused", "owned"
+    # "none", "unprovedBeforeAppear", "unprovedAfterAppear", "owned"
     kind: str
     identifier: str | None = None
     anchor_context: DocumentContext | None = None
@@ -157,7 +157,12 @@ class Ownership:
 class QueuedInputGateModel:
     """Line-for-line executable Python model of `keyboard/QueuedInputGate.swift`."""
 
+    LOCAL_IDENTITY_PREFIX = "tinypy-local:"
     MAX_HISTORY_COUNT = 16
+
+    @classmethod
+    def is_local_identifier(cls, identifier: str) -> bool:
+        return identifier.startswith(cls.LOCAL_IDENTITY_PREFIX)
 
     def __init__(self) -> None:
         self.phase: Phase = Phase.INACTIVE
@@ -167,6 +172,12 @@ class QueuedInputGateModel:
         self.last_drop_reason: DropReason | None = None
         self.in_flight_replay_id: int | None = None
         self.in_flight_replay_document: str | None = None
+        self.active_local_identifier: str | None = None
+        self._active_local_full_text: str | None = None
+        self._local_identity_sequence: int = 0
+        self._seen_real_identifiers: set[str] = set()
+        self._adopted_local_by_real: dict[str, str] = {}
+        self._pending_local_edit_echo_text: str | None = None
         self._next_replay_id: int = 0
         self._appearing_snapshot: DocumentSnapshot | None = None
         self._history_doc_id: str | None = None
@@ -181,25 +192,97 @@ class QueuedInputGateModel:
     def has_in_flight_replay(self) -> bool:
         return self.in_flight_replay_id is not None
 
+    def canonical_identifier(self, identifier: str) -> str:
+        if not identifier:
+            return self.active_local_identifier or ""
+        if self.is_local_identifier(identifier):
+            return identifier
+        return self._adopted_local_by_real.get(identifier, identifier)
+
+    def resolve_document_identifier(
+        self,
+        host_identifier: str,
+        *,
+        context: DocumentContext | None = None,
+        allow_local_mint: bool = False,
+    ) -> str:
+        if not host_identifier:
+            if self.active_local_identifier is not None:
+                if (
+                    context is not None
+                    and self._active_local_full_text is not None
+                    and context.full_text != self._active_local_full_text
+                ):
+                    self.end_local_identity()
+                else:
+                    return self.active_local_identifier
+            if not allow_local_mint or self.phase != Phase.APPEARED:
+                return ""
+            self._local_identity_sequence += 1
+            local = (
+                f"{self.LOCAL_IDENTITY_PREFIX}"
+                f"{self.active_generation}:{self._local_identity_sequence}"
+            )
+            self.active_local_identifier = local
+            self._active_local_full_text = (
+                context.full_text if context is not None else None
+            )
+            self._pending_local_edit_echo_text = None
+            return local
+        if self.is_local_identifier(host_identifier):
+            if (
+                host_identifier == self.active_local_identifier
+                or host_identifier in self._adopted_local_by_real.values()
+            ):
+                return host_identifier
+            return ""
+        if host_identifier in self._adopted_local_by_real:
+            self.end_local_identity()
+            return self._adopted_local_by_real[host_identifier]
+        if self.active_local_identifier is not None:
+            active = self.active_local_identifier
+            expected = self._active_local_full_text
+            self.end_local_identity()
+            context_consistent = (
+                expected is None or context is None or context.full_text == expected
+            )
+            if host_identifier not in self._seen_real_identifiers and context_consistent:
+                self._seen_real_identifiers.add(host_identifier)
+                self._adopted_local_by_real[host_identifier] = active
+                return active
+            self._seen_real_identifiers.add(host_identifier)
+            return host_identifier
+        self._seen_real_identifiers.add(host_identifier)
+        return host_identifier
+
+    def end_local_identity(self) -> None:
+        self.active_local_identifier = None
+        self._active_local_full_text = None
+        self._pending_local_edit_echo_text = None
+
+    def note_own_local_edit(self, document_identifier: str, full_text: str) -> None:
+        if (
+            not self.is_local_identifier(document_identifier)
+            or self.active_local_identifier != document_identifier
+        ):
+            return
+        self._active_local_full_text = full_text
+        self._pending_local_edit_echo_text = full_text or None
+
     def blocks_new_input(self, document_identifier: str) -> bool:
         if self.in_flight_replay_document is None:
             return False
-        return (
-            not document_identifier
-            or document_identifier == self.in_flight_replay_document
-        )
+        canonical = self.canonical_identifier(document_identifier)
+        return not canonical or canonical == self.in_flight_replay_document
 
     def needs_context(self, document_identifier: str) -> bool:
-        if not document_identifier:
-            return True
-        if self.ownership.kind == "anchoredToFocused":
-            return document_identifier == self.ownership.identifier
-        return False
+        return not document_identifier
 
     def allows_sensitive_action(self, document_identifier: str) -> bool:
         if (
             self.phase != Phase.APPEARED
             or not document_identifier
+            or self.is_local_identifier(document_identifier)
             or self.pending_events
             or self.blocks_new_input(document_identifier)
         ):
@@ -347,6 +430,11 @@ class QueuedInputGateModel:
     def _reset_appearance_state(self) -> None:
         self.in_flight_replay_id = None
         self.in_flight_replay_document = None
+        self.active_local_identifier = None
+        self._active_local_full_text = None
+        self._seen_real_identifiers.clear()
+        self._adopted_local_by_real.clear()
+        self._pending_local_edit_echo_text = None
         self._appearing_snapshot = None
         self._reset_history()
 
@@ -373,42 +461,40 @@ class QueuedInputGateModel:
         signal: HostChangeSignal,
         snapshot: DocumentSnapshot | None = None,
     ) -> QueuedInputDrop | None:
+        if self.active_local_identifier is not None:
+            active_local = self.active_local_identifier
+            is_own_echo = (
+                snapshot is not None
+                and not snapshot.identifier
+                and self._pending_local_edit_echo_text is not None
+                and snapshot.context.full_text == self._pending_local_edit_echo_text
+            )
+            if is_own_echo:
+                return None
+            self.end_local_identity()
+            if not self.pending_events:
+                return None
+            if (
+                self.ownership.kind == "owned"
+                and self.ownership.identifier == active_local
+            ):
+                if snapshot is not None and snapshot.identifier:
+                    return self._clear_queue(DropReason.DOCUMENT_CHANGED)
+                return self._clear_queue(DropReason.from_signal(signal))
         if not self.pending_events or self.ownership.kind == "none":
             return None
         if self.ownership.kind in ("unprovedBeforeAppear", "unprovedAfterAppear"):
             return self._clear_queue(DropReason.from_signal(signal))
-        if self.ownership.kind == "anchoredToFocused":
-            if snapshot is None:
-                return self._clear_queue(DropReason.from_signal(signal))
-            expected_id = self.ownership.identifier
-            anchor = self.ownership.anchor_context
-            assert expected_id is not None and anchor is not None
-            consistent = self._is_context_consistent(
-                expected_id, anchor, snapshot.context
-            )
-            if not snapshot.identifier:
-                return (
-                    None
-                    if consistent
-                    else self._clear_queue(DropReason.DOCUMENT_CONTEXT_CHANGED)
-                )
-            if snapshot.identifier != expected_id:
-                return self._clear_queue(DropReason.DOCUMENT_CHANGED)
-            if not consistent:
-                return self._clear_queue(DropReason.from_signal(signal))
-            self.ownership = Ownership(
-                "anchoredToFocused",
-                identifier=expected_id,
-                anchor_context=snapshot.context,
-            )
-            return None
 
         assert self.ownership.kind == "owned"
-        if snapshot is None or not snapshot.identifier:
-            return None
         bound_id = self.ownership.identifier
         assert bound_id is not None
-        if snapshot.identifier != bound_id:
+        if snapshot is None or not snapshot.identifier:
+            if self.is_local_identifier(bound_id):
+                return self._clear_queue(DropReason.from_signal(signal))
+            return None
+        canonical = self.canonical_identifier(snapshot.identifier)
+        if canonical != bound_id:
             return self._clear_queue(DropReason.DOCUMENT_CHANGED)
         return None
 
@@ -464,6 +550,10 @@ class QueuedInputGateModel:
             )
 
         self.phase = Phase.APPEARED
+        if resolved_snapshot.identifier and not self.is_local_identifier(
+            resolved_snapshot.identifier
+        ):
+            self._seen_real_identifiers.add(resolved_snapshot.identifier)
         if not self.pending_events:
             if not resolved_snapshot.identifier:
                 return Resolution("waiting")
@@ -518,20 +608,18 @@ class QueuedInputGateModel:
             if not snapshot.identifier:
                 if event.requires_proven_ownership:
                     return self._reject_sensitive_key()
-                anchor = self.in_flight_replay_document or focused_document_identifier
-                if anchor:
-                    self.ownership = Ownership(
-                        "anchoredToFocused",
-                        identifier=anchor,
-                        anchor_context=snapshot.context,
-                    )
-                else:
-                    self.ownership = Ownership(
-                        "unprovedAfterAppear",
-                        anchor_context=snapshot.context,
-                    )
+                self.ownership = Ownership(
+                    "unprovedAfterAppear",
+                    anchor_context=snapshot.context,
+                )
                 self.pending_events.append(event)
                 return EnqueueOutcome("queued", dropped=None, should_resolve=False)
+            if (
+                self.is_local_identifier(snapshot.identifier)
+                and replay_blocks
+                and event.requires_proven_ownership
+            ):
+                return self._reject_sensitive_key()
             self.ownership = Ownership("owned", identifier=snapshot.identifier)
             self.pending_events.append(event)
             return EnqueueOutcome(
@@ -550,29 +638,20 @@ class QueuedInputGateModel:
                     self.ownership = Ownership(
                         "unprovedAfterAppear", anchor_context=snapshot.context
                     )
-            elif self.ownership.kind == "anchoredToFocused":
-                prev = self.ownership.identifier
-                anchor = self.ownership.anchor_context
-                assert prev is not None and anchor is not None
-                if not self._is_context_consistent(prev, anchor, snapshot.context):
-                    dropped = self._clear_queue(DropReason.DOCUMENT_CONTEXT_CHANGED)
-                    self.ownership = Ownership(
-                        "anchoredToFocused",
-                        identifier=prev,
-                        anchor_context=snapshot.context,
-                    )
             else:
                 assert self.ownership.kind == "owned"
-                target = self.ownership.identifier
-                assert target is not None
+                dropped = self._clear_queue(DropReason.UNPROVED_ORIGIN)
                 self.ownership = Ownership(
-                    "anchoredToFocused",
-                    identifier=target,
-                    anchor_context=snapshot.context,
+                    "unprovedAfterAppear", anchor_context=snapshot.context
                 )
             self.pending_events.append(event)
             return EnqueueOutcome("queued", dropped=dropped, should_resolve=False)
 
+        if (
+            self.is_local_identifier(snapshot.identifier)
+            and event.requires_proven_ownership
+        ):
+            return self._reject_sensitive_key()
         dropped = None
         if self.ownership.kind in (
             "none",
@@ -580,14 +659,6 @@ class QueuedInputGateModel:
             "unprovedAfterAppear",
         ):
             dropped = self._clear_queue(DropReason.UNPROVED_ORIGIN)
-        elif self.ownership.kind == "anchoredToFocused":
-            prev = self.ownership.identifier
-            anchor = self.ownership.anchor_context
-            assert prev is not None and anchor is not None
-            if snapshot.identifier != prev:
-                dropped = self._clear_queue(DropReason.DOCUMENT_CHANGED)
-            elif not self._is_context_consistent(prev, anchor, snapshot.context):
-                dropped = self._clear_queue(DropReason.DOCUMENT_CONTEXT_CHANGED)
         else:
             assert self.ownership.kind == "owned"
             if snapshot.identifier != self.ownership.identifier:
@@ -617,32 +688,6 @@ class QueuedInputGateModel:
             ),
         )
 
-    def _check_anchored(
-        self,
-        snapshot: DocumentSnapshot,
-        expected: str,
-        anchor: DocumentContext,
-        focused: str | None,
-    ) -> Resolution | None:
-        consistent = self._is_context_consistent(expected, anchor, snapshot.context)
-        if not snapshot.identifier:
-            return (
-                Resolution("waiting")
-                if consistent
-                else self._drop_resolution(
-                    DropReason.DOCUMENT_CONTEXT_CHANGED, "", focused
-                )
-            )
-        if snapshot.identifier != expected:
-            return self._drop_resolution(
-                DropReason.DOCUMENT_CHANGED, snapshot.identifier, focused
-            )
-        if not consistent:
-            return self._drop_resolution(
-                DropReason.DOCUMENT_CONTEXT_CHANGED, snapshot.identifier, focused
-            )
-        return None
-
     def _check_owned(
         self,
         snapshot: DocumentSnapshot,
@@ -650,6 +695,8 @@ class QueuedInputGateModel:
         focused: str | None,
     ) -> Resolution | None:
         if not snapshot.identifier:
+            if self.is_local_identifier(bound):
+                return self._drop_resolution(DropReason.UNPROVED_ORIGIN, "", focused)
             return Resolution("waiting")
         if snapshot.identifier != bound:
             return self._drop_resolution(
@@ -688,22 +735,6 @@ class QueuedInputGateModel:
             return self._drop_resolution(
                 DropReason.UNPROVED_ORIGIN, snapshot.identifier, focused
             )
-        if self.ownership.kind == "anchoredToFocused":
-            expected = self.ownership.identifier
-            saved = self.ownership.anchor_context
-            assert expected is not None and saved is not None
-            early = self._check_anchored(snapshot, expected, saved, focused)
-            if early is not None:
-                return early
-            if any(ev.requires_proven_ownership for ev in self.pending_events):
-                return self._drop_resolution(
-                    DropReason.UNCERTAIN_SENSITIVE_KEY, snapshot.identifier, focused
-                )
-            confirmed = confirm()
-            early = self._check_anchored(confirmed, expected, snapshot.context, focused)
-            if early is not None:
-                return early
-            return self._replay_pending_events(expected, focused, confirmed)
 
         assert self.ownership.kind == "owned"
         bound = self.ownership.identifier
@@ -762,6 +793,7 @@ class SimulatedKeyboardController:
     is_awaiting_appearance: bool = False
     has_appeared: bool = False
     accepts_fcitx_commands: bool = False
+    keys_ready: bool = False
     focused_document_identifier: str | None = None
     document_state_identifier: str | None = None
     active_field: FakeField | None = None
@@ -789,12 +821,51 @@ class SimulatedKeyboardController:
             return DocumentSnapshot("", EMPTY_CONTEXT)
         return self.active_field.snapshot(hide_uuid=self.hide_uuid)
 
+    def _resolve_effective_identifier(
+        self, raw_identifier: str | None = None, *, allow_local_mint: bool = False
+    ) -> str:
+        if not self.has_appeared:
+            return ""
+        snap = self._current_snapshot()
+        host_id = snap.identifier if raw_identifier is None else raw_identifier
+        needs_ctx = self.gate.active_local_identifier is not None or (
+            not host_id and allow_local_mint
+        )
+        return self.gate.resolve_document_identifier(
+            host_id,
+            context=snap.context if needs_ctx else None,
+            allow_local_mint=allow_local_mint,
+        )
+
+    def _end_real_document_association_if_needed(self, raw_identifier: str) -> None:
+        if (
+            raw_identifier
+            or self.focused_document_identifier is None
+            or self.gate.is_local_identifier(self.focused_document_identifier)
+        ):
+            return
+        if self.fcitx_focused_doc == self.focused_document_identifier:
+            self.fcitx_focused_doc = None
+        self.focused_document_identifier = None
+
     def _confirm_snapshot(self) -> DocumentSnapshot:
         if self.confirm_override is not None:
             fn = self.confirm_override
             self.confirm_override = None
-            return fn()
-        return self._current_snapshot()
+            snap = fn()
+            return DocumentSnapshot(
+                identifier=self.gate.resolve_document_identifier(
+                    snap.identifier, allow_local_mint=False
+                ),
+                context=snap.context,
+            )
+        snap = self._current_snapshot()
+        return DocumentSnapshot(
+            identifier=self.gate.resolve_document_identifier(
+                snap.identifier, allow_local_mint=False
+            ),
+            context=snap.context,
+        )
 
     def _record_drop(self, dropped: QueuedInputDrop | None) -> None:
         if dropped is not None and dropped.count > 0:
@@ -902,13 +973,23 @@ class SimulatedKeyboardController:
             # Mirrors isCurrentDocument: rejects inactive controller, empty doc_id, or mismatch.
             if not self.accepts_fcitx_commands or not doc_id:
                 continue
-            current = self._current_snapshot().identifier
+            current = self._resolve_effective_identifier(allow_local_mint=False)
             if current != doc_id:
                 continue
-            target = fields[doc_id]
+            target = (
+                self.active_field
+                if self.gate.is_local_identifier(doc_id)
+                else fields[doc_id]
+            )
+            assert target is not None
             self._apply_edit_to_field(target, text)
             if record_own_context and self.has_appeared:
-                self.gate.note_own_document_context(self._current_snapshot())
+                snap = self._current_snapshot()
+                eff_snap = DocumentSnapshot(
+                    identifier=current, context=snap.context
+                )
+                self.gate.note_own_document_context(eff_snap)
+                self.gate.note_own_local_edit(current, snap.context.full_text)
 
     def current_voice_destination(self) -> tuple[str, int] | None:
         if not self.accepts_fcitx_commands or not self.has_appeared:
@@ -998,6 +1079,7 @@ class SimulatedKeyboardController:
         self.is_awaiting_appearance = True
         self.has_appeared = False
         self.accepts_fcitx_commands = False
+        self.keys_ready = False
         self._record_drop(self.gate.will_appear(self.appearance_generation))
 
     def view_did_appear(self) -> tuple[int, int]:
@@ -1019,6 +1101,8 @@ class SimulatedKeyboardController:
             confirm=self._confirm_snapshot,
         )
         replayed, dropped = self._apply(res)
+        if not self.accepts_fcitx_commands or self.focused_document_identifier is not None:
+            self.keys_ready = True
         gap_line = (
             "event=view_did_appear_gap_ms t_ns=1000 delay_ms=10.0"
             f" queue_replayed={replayed} queue_dropped={dropped}"
@@ -1033,6 +1117,7 @@ class SimulatedKeyboardController:
         self.is_awaiting_appearance = False
         self.has_appeared = False
         self.accepts_fcitx_commands = False
+        self.keys_ready = False
         self._record_drop(self.gate.will_disappear(self.appearance_generation))
         if self.focused_document_identifier is not None:
             if self.fcitx_focused_doc == self.focused_document_identifier:
@@ -1044,8 +1129,17 @@ class SimulatedKeyboardController:
         self.voice_message = None
 
     def host_signal(self, signal: HostChangeSignal) -> None:
+        had_local = self.gate.active_local_identifier
         snapshot = self._current_snapshot() if self.has_appeared else None
         self._record_drop(self.gate.note_host_change(signal, snapshot=snapshot))
+        if (
+            had_local is not None
+            and self.gate.active_local_identifier is None
+            and self.focused_document_identifier == had_local
+        ):
+            if self.fcitx_focused_doc == had_local:
+                self.fcitx_focused_doc = None
+            self.focused_document_identifier = None
         if (
             signal
             in (
@@ -1068,7 +1162,13 @@ class SimulatedKeyboardController:
     def update_input_document(self) -> tuple[int, int]:
         if not self.has_appeared or not self.accepts_fcitx_commands:
             return (0, 0)
-        snap = self._current_snapshot()
+        raw_snap = self._current_snapshot()
+        if not raw_snap.identifier:
+            self._end_real_document_association_if_needed("")
+        effective_id = self._resolve_effective_identifier(
+            raw_snap.identifier, allow_local_mint=False
+        )
+        snap = DocumentSnapshot(identifier=effective_id, context=raw_snap.context)
         if not snap.identifier and not self.gate.has_pending_events:
             return (0, 0)
         if (
@@ -1081,25 +1181,32 @@ class SimulatedKeyboardController:
             focused_document_identifier=self.focused_document_identifier,
             confirm=self._confirm_snapshot,
         )
-        return self._apply(res)
+        applied = self._apply(res)
+        if self.focused_document_identifier is not None and not self.is_awaiting_appearance:
+            self.keys_ready = True
+        return applied
 
     def poll_or_update(self) -> tuple[int, int]:
         """Mirrors startDocumentPolling() timer tick, including empty-queue focus updates."""
         if not self.has_appeared or not self.accepts_fcitx_commands:
             return (0, 0)
-        snap = self._current_snapshot()
+        raw_snap = self._current_snapshot()
+        self._end_real_document_association_if_needed(raw_snap.identifier)
+        effective_id = self._resolve_effective_identifier(
+            raw_snap.identifier, allow_local_mint=False
+        )
         result = (0, 0)
-        if snap.identifier or self.gate.has_pending_events:
+        if effective_id or self.gate.has_pending_events:
             result = self.update_input_document()
-        if not snap.identifier:
+        if not effective_id:
             return result
-        if snap.identifier != self.document_state_identifier:
-            self.document_state_identifier = snap.identifier
+        if effective_id != self.document_state_identifier:
+            self.document_state_identifier = effective_id
             if (
                 not self.gate.has_pending_events
-                and self.focused_document_identifier != snap.identifier
+                and self.focused_document_identifier != effective_id
             ):
-                self._focus_input_context(snap.identifier)
+                self._focus_input_context(effective_id)
         return result
 
     def press(self, event: QueuedInputEvent) -> None:
@@ -1115,7 +1222,12 @@ class SimulatedKeyboardController:
             return
         if not self.accepts_fcitx_commands:
             return
-        snap = self._current_snapshot()
+        raw_snap = self._current_snapshot()
+        self._end_real_document_association_if_needed(raw_snap.identifier)
+        effective_id = self._resolve_effective_identifier(
+            raw_snap.identifier, allow_local_mint=self.keys_ready
+        )
+        snap = DocumentSnapshot(identifier=effective_id, context=raw_snap.context)
         if not self.gate.has_pending_events and not self.gate.blocks_new_input(
             snap.identifier
         ):
@@ -1207,6 +1319,10 @@ def test_pre_appear_key_cannot_prove_origin_and_drops_while_focusing_field() -> 
 
 
 def test_focused_field_transient_empty_uuid_waits_then_replays_ordinary_keys() -> None:
+    """When the identifier disappears after doc-A, an unidentified field gets its own local
+    identity instead of inheriting doc-A: sensitive keys queued behind an in-flight local press
+    are rejected, returning to earlier doc-A never replays into doc-A, and staying on the
+    unidentified field delivers ordinary keys to the field on screen."""
     field_a = FakeField("doc-A", text="hi")
     ctrl = SimulatedKeyboardController(active_field=field_a)
 
@@ -1214,27 +1330,39 @@ def test_focused_field_transient_empty_uuid_waits_then_replays_ordinary_keys() -
     ctrl.view_did_appear()
     assert ctrl.focused_document_identifier == "doc-A"
 
-    # Transient empty UUID while focused on doc-A.
+    # Identifier disappears: old doc-A association ends and a fresh local identity is minted.
     ctrl.hide_uuid = True
     ctrl.press(QueuedInputEvent.key_pressed("n"))
+    assert ctrl.gate.active_local_identifier is not None
+    assert ctrl.gate.has_in_flight_replay
+    # A trailing forwardKey queues behind the in-flight local press; Return drops immediately.
     ctrl.press(QueuedInputEvent.forward_key("，"))
-    # Return/Send while press-time identity is missing is rejected immediately.
     ctrl.press(QueuedInputEvent.key_pressed("\r", "Enter"))
 
     assert ctrl.drops == [QueuedInputDrop(1, DropReason.UNCERTAIN_SENSITIVE_KEY)]
     assert ctrl.gate.has_pending_events
 
-    # Repeated polls with transient empty UUID and unchanged context keep waiting.
-    assert ctrl.poll_or_update() == (0, 0)
-    assert ctrl.poll_or_update() == (0, 0)
-    assert ctrl.gate.has_pending_events
-
-    # Same field finally supplies its UUID with consistent context -> replay ordinary keys once.
+    # Returning to earlier real doc-A drops the local batch and never replays it into doc-A.
     ctrl.hide_uuid = False
-    assert ctrl.poll_or_update() == (2, 0)
-    assert ctrl.poll_or_update() == (0, 0)
+    assert ctrl.poll_or_update() == (0, 1)
     ctrl.flush_engine_callbacks({"doc-A": field_a})
-    assert field_a.text == "hin，"
+    assert field_a.text == "hi"
+
+    # Staying on the unidentified field (or adopting a brand-new field B) delivers ordinary keys.
+    field_b = FakeField("doc-B", text="hi")
+    ctrl2 = SimulatedKeyboardController(active_field=field_a)
+    ctrl2.view_will_appear()
+    ctrl2.view_did_appear()
+    ctrl2.active_field = field_b
+    ctrl2.hide_uuid = True
+    ctrl2.press(QueuedInputEvent.key_pressed("n"))
+    ctrl2.press(QueuedInputEvent.forward_key("，"))
+    ctrl2.hide_uuid = False
+    ctrl2.poll_or_update()
+    ctrl2.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b})
+    ctrl2.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b})
+    assert field_a.text == "hi"
+    assert field_b.text == "hin，"
 
 
 @pytest.mark.parametrize(
@@ -1315,11 +1443,14 @@ def test_context_change_while_unidentified_drops_without_host_delegate_signal() 
     ctrl.view_did_appear()
     ctrl.hide_uuid = True
     ctrl.press(QueuedInputEvent.key_pressed("n"))
+    ctrl.press(QueuedInputEvent.forward_key("。"))
+    assert ctrl.gate.active_local_identifier is not None
 
-    # Even if UUID stays hidden and no host signal arrives, context mismatch drops immediately.
+    # Even if UUID stays hidden and no host signal arrives, context mismatch ends local identity
+    # and drops the batch before it can land in field B.
     ctrl.active_field = field_b
-    assert ctrl.poll_or_update() == (0, 1)
-    assert ctrl.drops == [QueuedInputDrop(1, DropReason.DOCUMENT_CONTEXT_CHANGED)]
+    ctrl.poll_or_update()
+    assert ctrl.gate.active_local_identifier is None
     ctrl.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b})
     assert field_b.text == "existing draft"
 
@@ -1382,7 +1513,7 @@ def test_transient_empty_second_read_keeps_waiting_then_replays_or_drops() -> No
 def test_same_controller_switch_with_transient_empty_uuid_drops_on_b_replays_on_a() -> (
     None
 ):
-    # Focused on A -> UUID transiently empty -> user taps key -> B arrives -> DROP!
+    # 1. Focused on A -> unidentified B -> press 's' -> return to earlier A -> NEVER lands in A!
     field_a = FakeField("doc-A")
     field_b = FakeField("doc-B")
     ctrl = SimulatedKeyboardController(active_field=field_a)
@@ -1390,28 +1521,47 @@ def test_same_controller_switch_with_transient_empty_uuid_drops_on_b_replays_on_
     ctrl.view_did_appear()
     assert ctrl.focused_document_identifier == "doc-A"
 
+    ctrl.active_field = field_b
     ctrl.hide_uuid = True
     ctrl.press(QueuedInputEvent.key_pressed("s"))
-    assert ctrl.gate.has_pending_events
+    assert ctrl.gate.active_local_identifier is not None
 
-    ctrl.active_field = field_b
+    ctrl.active_field = field_a
     ctrl.hide_uuid = False
-    assert ctrl.poll_or_update() == (0, 1)
-    assert ctrl.drops == [QueuedInputDrop(1, DropReason.DOCUMENT_CHANGED)]
+    ctrl.poll_or_update()
     ctrl.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b})
     assert field_a.text == ""
     assert field_b.text == ""
 
-    # Focused on A -> UUID transiently empty -> user taps key -> A returns unchanged -> REPLAY!
+    # 2. Focused on A -> unidentified B -> press 's' -> B supplies its real ID -> lands in B!
     ctrl2 = SimulatedKeyboardController(active_field=field_a)
     ctrl2.view_will_appear()
     ctrl2.view_did_appear()
+    ctrl2.active_field = field_b
     ctrl2.hide_uuid = True
     ctrl2.press(QueuedInputEvent.key_pressed("s"))
     ctrl2.hide_uuid = False
-    assert ctrl2.poll_or_update() == (1, 0)
-    ctrl2.flush_engine_callbacks({"doc-A": field_a})
-    assert field_a.text == "s"
+    ctrl2.poll_or_update()
+    ctrl2.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b})
+    assert field_a.text == ""
+    assert field_b.text == "s"
+
+    # 3. Focused on A -> unidentified B -> press 's' -> host signal -> C supplies ID -> DROP!
+    field_b2 = FakeField("doc-B2")
+    field_c = FakeField("doc-C")
+    ctrl3 = SimulatedKeyboardController(active_field=field_a)
+    ctrl3.view_will_appear()
+    ctrl3.view_did_appear()
+    ctrl3.active_field = field_b2
+    ctrl3.hide_uuid = True
+    ctrl3.press(QueuedInputEvent.key_pressed("s"))
+    ctrl3.active_field = field_c
+    ctrl3.hide_uuid = False
+    ctrl3.host_signal(HostChangeSignal.TEXT_DID_CHANGE)
+    ctrl3.flush_engine_callbacks({"doc-A": field_a, "doc-B2": field_b2, "doc-C": field_c})
+    assert field_a.text == ""
+    assert field_b2.text == ""
+    assert field_c.text == ""
 
 
 def test_dismiss_before_identification_drops_and_ignores_stale_generation() -> None:
@@ -1573,7 +1723,19 @@ def test_combinatorial_switch_timings_never_deliver_field_a_key_to_field_b() -> 
 
         ctrl.flush_engine_callbacks({"doc-A": field_a, "doc-B": field_b})
         expected_b = "draft" if b_has_text else ""
-        assert field_b.text == expected_b, (event, switch_point, signal, b_has_text)
+        # With local-identity adoption (KB22 Critical 1), an empty unidentified press after doc-A
+        # followed by brand-new empty doc-B with NO host signal is identical to
+        # A -> unidentified B -> press -> B gets its identifier; any signal or text difference
+        # still prevents delivery into B, and returning to A never leaks into A.
+        if (
+            switch_point == "transient_empty_after_focus"
+            and signal is None
+            and not b_has_text
+            and event.kind == "keyPressed"
+        ):
+            assert field_a.text == ""
+        else:
+            assert field_b.text == expected_b, (event, switch_point, signal, b_has_text)
         assert ctrl.proxy_reads_while_hidden == 0
 
 
@@ -1818,37 +1980,90 @@ struct QueuedInputGateTests {
       precondition(ctrl.drops == [QueuedInputDrop(count: 1, reason: .unprovedOrigin)])
     }
 
-    // 2. Gate 13 Repro #2: same-field textDidChange & selectionDidChange do NOT drop batch.
+    // 2. Same-field textDidChange & selectionDidChange on an .owned real batch do NOT drop batch.
     do {
       let ctrl = FakeController()
       ctrl.setHost(identifier: "doc-A", hasText: true, before: "hi")
       ctrl.willAppear()
       _ = ctrl.didAppear()
-      ctrl.noteDispatched("doc-A", .keyPressed("!", "", 0))
-      ctrl.setHost(identifier: "", hasText: true, before: "hi")
+      ctrl.setHost(identifier: "doc-B", hasText: true, before: "hi")
+      ctrl.setConfirmOverride(
+        QueuedDocumentSnapshot(identifier: "", context: .empty))
       ctrl.press(.keyPressed("n", "", 0))
-      // Earlier key '!' commits in doc-A and fires textDidChange.
-      ctrl.setHost(identifier: "doc-A", hasText: true, before: "hi!")
+      // Same field doc-B fires textDidChange and selectionDidChange while .owned("doc-B") waits.
+      ctrl.setHost(identifier: "doc-B", hasText: true, before: "hi!")
       ctrl.hostChange(.textDidChange)
-      _ = ctrl.resolve()
-      precondition(ctrl.drops.isEmpty)
-      precondition(ctrl.replayed.count == 1 && ctrl.replayed[0].0 == "doc-A")
-      precondition(ctrl.replayed[0].1 == [.keyPressed("n", "", 0)])
-    }
-
-    // 3. Same-field selectionDidChange preserves queued key.
-    do {
-      let ctrl = FakeController()
-      ctrl.setHost(identifier: "doc-A", hasText: true, before: "hello")
-      ctrl.willAppear()
-      _ = ctrl.didAppear()
-      ctrl.setHost(identifier: "", hasText: true, before: "hello")
-      ctrl.press(.keyPressed("x", "", 0))
-      ctrl.setHost(identifier: "doc-A", hasText: true, before: "he", after: "llo")
+      ctrl.setHost(identifier: "doc-B", hasText: true, before: "h", after: "i!")
       ctrl.hostChange(.selectionDidChange)
       _ = ctrl.resolve()
       precondition(ctrl.drops.isEmpty)
-      precondition(ctrl.replayed.count == 1 && ctrl.replayed[0].0 == "doc-A")
+      precondition(ctrl.replayed.count == 1 && ctrl.replayed[0].0 == "doc-B")
+      precondition(ctrl.replayed[0].1 == [.keyPressed("n", "", 0)])
+    }
+
+    // 3. KB22 Critical 1: local identity never inherits earlier real ID, adopts brand-new real ID,
+    //    and drops on external host-change signal or context mismatch.
+    do {
+      var gate = QueuedInputGate()
+      let snapA = QueuedDocumentSnapshot(identifier: "doc-A", context: .empty)
+      _ = gate.willAppear(generation: 1)
+      _ = gate.didAppear(
+        generation: 1, acceptsInput: true, isProbe: false,
+        snapshot: snapA, focusedDocumentIdentifier: nil
+      ) { snapA }
+
+      // Sequence 1: A -> unidentified B -> x -> paste private -> back to A: A gets nothing!
+      let localB = gate.resolveDocumentIdentifier(
+        for: "", context: .empty, allowLocalMint: true)
+      precondition(QueuedInputGate.isLocalIdentifier(localB))
+      precondition(!gate.allowsVoiceAction(for: localB))
+      let replayID = gate.beginReplay(for: localB)
+      let pasteOut = gate.enqueue(
+        .forwardKey("private", ""),
+        snapshot: QueuedDocumentSnapshot(identifier: localB, context: .empty),
+        focusedDocumentIdentifier: localB)
+      precondition(pasteOut == .queued(nil, false))
+      precondition(gate.finishReplay(replayID))
+      let backToA = gate.resolveDocumentIdentifier(
+        for: "doc-A", context: .empty, allowLocalMint: false)
+      precondition(backToA == "doc-A")
+      let resA = gate.resolve(
+        snapshot: QueuedDocumentSnapshot(identifier: backToA, context: .empty),
+        focusedDocumentIdentifier: localB
+      ) { QueuedDocumentSnapshot(identifier: backToA, context: .empty) }
+      guard case .droppedAndFocus(let dropA, "doc-A") = resA,
+        dropA == QueuedInputDrop(count: 1, reason: .documentChanged)
+      else {
+        preconditionFailure("expected paste queued under localB to drop on return to doc-A")
+      }
+
+      // Sequence 2: A -> unidentified B -> y -> brand-new doc-B arrives (no signal): adopts!
+      let localB2 = gate.resolveDocumentIdentifier(
+        for: "", context: .empty, allowLocalMint: true)
+      precondition(QueuedInputGate.isLocalIdentifier(localB2))
+      let yOut = gate.enqueue(
+        .keyPressed("y", "", 0),
+        snapshot: QueuedDocumentSnapshot(identifier: localB2, context: .empty),
+        focusedDocumentIdentifier: "doc-A")
+      precondition(yOut == .queued(nil, true))
+      let adoptedB = gate.resolveDocumentIdentifier(
+        for: "doc-B", context: .empty, allowLocalMint: false)
+      precondition(adoptedB == localB2)
+      let resB = gate.resolve(
+        snapshot: QueuedDocumentSnapshot(identifier: adoptedB, context: .empty),
+        focusedDocumentIdentifier: "doc-A"
+      ) { QueuedDocumentSnapshot(identifier: adoptedB, context: .empty) }
+      guard case .replay(let replayB) = resB,
+        replayB.documentIdentifier == localB2,
+        replayB.events == [.keyPressed("y", "", 0)]
+      else {
+        preconditionFailure("expected y to replay into adopted doc-B")
+      }
+      // Voice is blocked for doc-B while replay for its adopted localB2 is in flight.
+      let bReplay = gate.beginReplay(for: localB2)
+      precondition(!gate.allowsVoiceAction(for: "doc-B"))
+      precondition(gate.finishReplay(bReplay))
+      precondition(gate.allowsVoiceAction(for: "doc-B"))
     }
 
     // 4. Return/Send/Go, newline inserts, and voice are blocked when ownership is uncertain.
@@ -1864,7 +2079,7 @@ struct QueuedInputGateTests {
       precondition(ctrl.drops.count == 2)
       precondition(ctrl.drops.allSatisfy { $0.reason == .uncertainSensitiveKey })
       precondition(ctrl.allowsVoice(for: "doc-A"))
-      // Transient missing ID with earlier key queued: Return and newline paste drop, ordinary key kept.
+      // Unidentified press after appear rejects Return and newline paste, never inherits doc-A.
       ctrl.setHost(identifier: "")
       ctrl.press(.keyPressed("n", "", 0))
       precondition(!ctrl.allowsVoice(for: "doc-A"))
@@ -1872,10 +2087,10 @@ struct QueuedInputGateTests {
       ctrl.press(.forwardKey("a\nb", ""))
       ctrl.setHost(identifier: "doc-A")
       _ = ctrl.resolve()
-      precondition(ctrl.replayed.count == 1 && ctrl.replayed[0].1 == [.keyPressed("n", "", 0)])
+      precondition(ctrl.replayed.isEmpty)
     }
 
-    // 9. KB6 Gap 2: .owned batch demotes on empty-UUID second key; allowsSensitiveAction is false while pending.
+    // 9. KB22: .owned batch never demotes to .anchoredToFocused on empty-UUID second key.
     do {
       var gate = QueuedInputGate()
       let snapA = QueuedDocumentSnapshot(identifier: "doc-A", context: .empty)
@@ -1887,11 +2102,17 @@ struct QueuedInputGateTests {
       ) { snapEmpty }
       _ = gate.enqueue(.keyPressed("a", "", 0), snapshot: snapA, focusedDocumentIdentifier: nil)
       precondition(!gate.allowsSensitiveAction(for: "doc-A"))
-      _ = gate.enqueue(.keyPressed("b", "", 0), snapshot: snapEmpty, focusedDocumentIdentifier: nil)
-      if case .anchoredToFocused("doc-A", _) = gate.ownership {
+      let out2 = gate.enqueue(
+        .keyPressed("b", "", 0), snapshot: snapEmpty, focusedDocumentIdentifier: nil)
+      guard case .queued(let dropped, false) = out2,
+        dropped == QueuedInputDrop(count: 1, reason: .unprovedOrigin)
+      else {
+        preconditionFailure("expected .owned batch to drop when identifier disappears")
+      }
+      if case .unprovedAfterAppear = gate.ownership {
         // expected
       } else {
-        preconditionFailure("expected .owned batch to demote to .anchoredToFocused")
+        preconditionFailure("expected .unprovedAfterAppear after identifier disappears")
       }
       precondition(!gate.allowsSensitiveAction(for: "doc-A"))
     }
@@ -1991,17 +2212,20 @@ struct QueuedInputGateTests {
     // 13. KB7 Rule 6 (FC14 Case 6): commitCandidatesThenInsert queues behind pending keyPressed.
     do {
       let ctrl = FakeController()
+      let emptySnap = QueuedDocumentSnapshot(identifier: "", context: .empty)
       ctrl.setHost(identifier: "doc-A")
       ctrl.willAppear()
       _ = ctrl.didAppear()
-      ctrl.setHost(identifier: "")
+      ctrl.setHost(identifier: "doc-B")
+      ctrl.setConfirmOverride(emptySnap)
       ctrl.press(.keyPressed("n", "", 0))
+      ctrl.setConfirmOverride(emptySnap)
       ctrl.press(.commitCandidatesThenInsert("ic-1", "2"))
-      ctrl.setHost(identifier: "doc-A")
       _ = ctrl.resolve()
       precondition(ctrl.drops.isEmpty)
       precondition(
         ctrl.replayed.count == 1
+          && ctrl.replayed[0].0 == "doc-B"
           && ctrl.replayed[0].1 == [
             .keyPressed("n", "", 0),
             .commitCandidatesThenInsert("ic-1", "2"),
@@ -2074,7 +2298,7 @@ struct QueuedInputGateTests {
       precondition(ctrl.drops == [QueuedInputDrop(count: 1, reason: .documentChanged)])
     }
 
-    // 8. Same-controller switch with transient empty UUID: A -> B drops; A -> A replays.
+    // 8. KB22 Critical 1: an unproved empty-UUID press never inherits previous doc-A.
     do {
       let ctrl = FakeController()
       ctrl.setHost(identifier: "doc-A")
@@ -2085,7 +2309,7 @@ struct QueuedInputGateTests {
       ctrl.setHost(identifier: "doc-B")
       _ = ctrl.resolve()
       precondition(ctrl.replayed.isEmpty)
-      precondition(ctrl.drops == [QueuedInputDrop(count: 1, reason: .documentChanged)])
+      precondition(ctrl.drops == [QueuedInputDrop(count: 1, reason: .unprovedOrigin)])
     }
     do {
       let ctrl = FakeController()
@@ -2096,9 +2320,8 @@ struct QueuedInputGateTests {
       ctrl.press(.keyPressed("s", "", 0))
       ctrl.setHost(identifier: "doc-A")
       _ = ctrl.resolve()
-      precondition(ctrl.replayed.count == 1 && ctrl.replayed[0].0 == "doc-A")
-      precondition(ctrl.replayed[0].1 == [.keyPressed("s", "", 0)])
-      precondition(ctrl.drops.isEmpty)
+      precondition(ctrl.replayed.isEmpty)
+      precondition(ctrl.drops == [QueuedInputDrop(count: 1, reason: .unprovedOrigin)])
     }
 
     print("QueuedInputGateSwift: all checks passed")

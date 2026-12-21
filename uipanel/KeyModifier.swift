@@ -73,6 +73,7 @@ struct KeyModifier: ViewModifier {
   @State private var lastTouchEventTime: Date?
   @State private var touchStartUptime: UInt64 = 0
   @State private var timerFiredDuringTouch = false
+  @GestureState private var isDragGestureActive = false
 
   let x: CGFloat
   let y: CGFloat
@@ -172,7 +173,7 @@ struct KeyModifier: ViewModifier {
       isTouchAccepted = false
       return
     }
-    if !isReady {
+    if !isReady && !(vm.tryPrepareForTouch?() ?? false) {
       isTouchAccepted = false
       return
     }
@@ -382,11 +383,12 @@ struct KeyModifier: ViewModifier {
         return action.onTap != nil || action.onPress != nil ? "tap" : "none"
       }
     }
-    // Space and long-press menu/layer keys have no bubble cells, so onTimer fired when the
-    // main thread stalled past longPressDelay. If the real touch was a quick tap without a
-    // slide, keep its tap; a genuine hold still falls through to onHoldEnd or types nothing.
+    // Space has no bubble cells and no immediate onLongPress action, so onTimer fired when the
+    // main thread stalled past longPressDelay without having performed anything yet. If the real
+    // touch was a quick tap without a slide, keep its tap; keys whose onLongPress already ran
+    // in onTimer must not also fire onTap (one touch, one action).
     if didTriggerLongPress && !didMoveFarEnough && !slideActivated
-      && action.onHoldEnd == nil && action.onTap != nil
+      && action.onLongPress == nil && action.onHoldEnd == nil && action.onTap != nil
       && isShortTouch(dx, dy, eventTime)
     {
       action.onTap?()
@@ -457,6 +459,9 @@ struct KeyModifier: ViewModifier {
     } else {
       target.gesture(
         DragGesture(minimumDistance: 0)
+          .updating($isDragGestureActive) { _, state, _ in
+            state = true
+          }
           .onChanged { value in
             if !isPressed {
               onTouchStart(value.startLocation, value.time)
@@ -469,6 +474,11 @@ struct KeyModifier: ViewModifier {
             onTouchEnd(value.location, value.time)
           }
       )
+      .onChange(of: isDragGestureActive) { active in
+        if !active && isTouchStarted {
+          onTouchCancel()
+        }
+      }
     }
   }
 
@@ -502,8 +512,12 @@ struct KeyModifier: ViewModifier {
       .frame(width: width, height: height)
     return touchGesture(on: key).position(x: x + width / 2, y: y + height / 2)
       .opacity(isDimmed ? 0.45 : 1)
-      .allowsHitTesting(isReady)
       .accessibilityHidden(!isReady)
+      .onDisappear {
+        if isTouchStarted {
+          onTouchCancel()
+        }
+      }
   }
 }
 

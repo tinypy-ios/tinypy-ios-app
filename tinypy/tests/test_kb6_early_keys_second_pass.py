@@ -105,35 +105,43 @@ def test_gap1_direct_inserts_respect_gate_order_and_unproved_fields(path: str) -
         QueuedInputDrop(1, DropReason.UNCERTAIN_SENSITIVE_KEY),
     ]
 
-    # 3. Queued older keys + transient empty ID: direct insert keeps order after queued keys,
-    #    never lands in field B on switch, and replays in order on field A.
+    # 3. Queued direct insert behind earlier key on unidentified B:
+    #    - When B reveals its identifier, both replay in order into B (never A).
+    #    - When returning to earlier A, both drop and never land in A.
     field_a2 = FakeField("doc-A", text="")
     field_b2 = FakeField("doc-B", text="")
     ctrl2 = SimulatedKeyboardController(active_field=field_a2)
     ctrl2.view_will_appear()
     ctrl2.view_did_appear()
+    ctrl2.active_field = field_b2
     ctrl2.hide_uuid = True
     ctrl2.press(QueuedInputEvent.key_pressed("n"))
     trigger(ctrl2, "。")
     assert field_a2.text == ""
-    ctrl2.hide_uuid = False
-    assert ctrl2.poll_or_update() == (2, 0)
-    ctrl2.flush_engine_callbacks({"doc-A": field_a2, "doc-B": field_b2})
-    assert field_a2.text == "n。"
     assert field_b2.text == ""
+    ctrl2.hide_uuid = False
+    ctrl2.poll_or_update()
+    ctrl2.flush_engine_callbacks({"doc-A": field_a2, "doc-B": field_b2})
+    ctrl2.flush_engine_callbacks({"doc-A": field_a2, "doc-B": field_b2})
+    assert field_a2.text == ""
+    assert field_b2.text == "n。"
 
-    # Field switch while queued drops both older key and direct insert.
-    ctrl3 = SimulatedKeyboardController(active_field=field_a2)
+    # Returning to earlier A drops both older key and direct insert (never lands in A).
+    field_a3 = FakeField("doc-A", text="")
+    field_b3 = FakeField("doc-B", text="")
+    ctrl3 = SimulatedKeyboardController(active_field=field_a3)
     ctrl3.view_will_appear()
     ctrl3.view_did_appear()
+    ctrl3.active_field = field_b3
     ctrl3.hide_uuid = True
     ctrl3.press(QueuedInputEvent.key_pressed("x"))
     trigger(ctrl3, "★")
-    ctrl3.active_field = field_b2
+    ctrl3.active_field = field_a3
     ctrl3.hide_uuid = False
-    assert ctrl3.poll_or_update() == (0, 2)
-    ctrl3.flush_engine_callbacks({"doc-A": field_a2, "doc-B": field_b2})
-    assert field_b2.text == ""
+    assert ctrl3.poll_or_update() == (0, 1)
+    ctrl3.flush_engine_callbacks({"doc-A": field_a3, "doc-B": field_b3})
+    assert field_a3.text == ""
+    assert field_b3.text == ""
 
 
 # ---------------------------------------------------------------------------
@@ -144,8 +152,8 @@ def test_gap1_direct_inserts_respect_gate_order_and_unproved_fields(path: str) -
 def test_gap2_owned_batch_demotes_on_empty_uuid_and_return_follows_queued_keys() -> (
     None
 ):
-    # 1. Gate unit test: .owned batch demotes to .anchoredToFocused on an empty-UUID second key,
-    #    and allowsSensitiveAction is False while any events are pending.
+    # 1. Gate unit test: .owned batch never inherits/demotes to .anchoredToFocused on an empty-UUID
+    #    second key; it drops the old batch as unproved_origin and keeps allowsSensitiveAction False.
     gate = QueuedInputGateModel()
     gate.will_appear(1)
     snap_a = DocumentSnapshot("doc-A", DocumentContext(has_text=False))
@@ -168,19 +176,19 @@ def test_gap2_owned_batch_demotes_on_empty_uuid_and_return_follows_queued_keys()
     assert gate.ownership.kind == "owned"
     assert not gate.allows_sensitive_action("doc-A")
 
-    # Press 'b' while UUID is briefly empty -> must demote to anchoredToFocused.
+    # Press 'b' while UUID is empty -> drops old .owned batch rather than inheriting doc-A.
     outcome2 = gate.enqueue(
         QueuedInputEvent.key_pressed("b"),
         snapshot=snap_empty,
         focused_document_identifier=None,
     )
     assert outcome2.kind == "queued"
-    assert gate.ownership.kind == "anchoredToFocused"
+    assert outcome2.dropped == QueuedInputDrop(1, DropReason.UNPROVED_ORIGIN)
+    assert gate.ownership.kind == "unprovedAfterAppear"
     assert not gate.allows_sensitive_action("doc-A")
 
-    # 2. Full controller test: 'a' owned (waiting for confirm), 'b' pressed with empty UUID,
-    #    then doc-A returns and user long-presses Return -> Return MUST follow ['a', 'b'],
-    #    never commit ahead of them!
+    # 2. Full controller test: 'a' owned (waiting for confirm), then user long-presses Return
+    #    on doc-A BEFORE poll drains ['a'] -> Return MUST follow ['a'], never commit ahead of it!
     field_a = FakeField("doc-A", text="")
     ctrl = SimulatedKeyboardController(active_field=field_a, hide_uuid=True)
     ctrl.view_will_appear()
@@ -190,15 +198,9 @@ def test_gap2_owned_batch_demotes_on_empty_uuid_and_return_follows_queued_keys()
     ctrl.press(QueuedInputEvent.key_pressed("a"))
     assert ctrl.gate.has_pending_events
 
-    ctrl.hide_uuid = True
-    ctrl.press(QueuedInputEvent.key_pressed("b"))
-    assert ctrl.gate.ownership.kind == "anchoredToFocused"
-
-    # doc-A returns; user long-presses Return BEFORE poll drains ['a', 'b'].
-    ctrl.hide_uuid = False
     assert ctrl.carriage_return()
     ctrl.flush_engine_callbacks({"doc-A": field_a})
-    assert field_a.text == "ab\r"
+    assert field_a.text == "a\r"
     assert ctrl.drops == []
 
     # 3. Swift source check: carriageReturn routes through forwardKey("\r", ""), not bare commitString.

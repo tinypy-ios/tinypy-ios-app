@@ -179,10 +179,13 @@ def test_keys_use_the_recognizer_from_ios_18_and_drag_gesture_before() -> None:
     assert available < helper.index("KeyTouchGesture(") < fallback
     assert modifier.count("KeyTouchGesture(") == 1
     assert modifier.count("#available(") == 1
-    # The fallback is the gesture the keys had, untouched.
+    # The iOS 16.3-17 DragGesture fallback tracks cancellation via @GestureState.
     assert (
         "      target.gesture(\n"
         "        DragGesture(minimumDistance: 0)\n"
+        "          .updating($isDragGestureActive) { _, state, _ in\n"
+        "            state = true\n"
+        "          }\n"
         "          .onChanged { value in\n"
         "            if !isPressed {\n"
         "              onTouchStart(value.startLocation, value.time)\n"
@@ -195,6 +198,11 @@ def test_keys_use_the_recognizer_from_ios_18_and_drag_gesture_before() -> None:
         "            onTouchEnd(value.location, value.time)\n"
         "          }\n"
         "      )\n"
+        "      .onChange(of: isDragGestureActive) { active in\n"
+        "        if !active && isTouchStarted {\n"
+        "          onTouchCancel()\n"
+        "        }\n"
+        "      }\n"
     ) in helper[fallback:]
     assert modifier.count("DragGesture(minimumDistance: 0)") == 1
     # The key is placed after the gesture is attached, as before.

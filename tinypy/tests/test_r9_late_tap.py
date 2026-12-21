@@ -91,16 +91,32 @@ def test_every_long_press_action_in_key_swift_is_accounted_for() -> None:
     """A new key with a closure that can do nothing would bring the held-key loss back."""
     source = KEY.read_text(encoding="utf-8")
     views = re.findall(r"^struct (\w+): View \{", source, re.MULTILINE)
-    long_press = {
-        name: re.search(r"onLongPress: ([^\n]*)", view(source, name)) for name in views
-    }
 
-    assert {name: found.group(1) for name, found in long_press.items() if found} == {
+    def long_press_summary(view_source: str) -> str | None:
+        match = re.search(r"onLongPress:\s*", view_source)
+        if not match:
+            return None
+        rest = view_source[match.end() :]
+        if rest.startswith("{"):
+            depth = 0
+            for idx, ch in enumerate(rest):
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        body = re.sub(r"\s+", " ", rest[: idx + 1])
+                        return body if len(body) <= 60 else "{ _ in"
+        return rest.splitlines()[0].rstrip("),").strip()
+
+    long_press = {name: long_press_summary(view(source, name)) for name in views}
+
+    assert {name: expr for name, expr in long_press.items() if expr} == {
         "KeyView": "!longPressCells.isEmpty",
         # Always do something: repeat, the input-method menu, the language menu.
-        "BackspaceView": "{ _ in",
+        "BackspaceView": "{ _ in startDelete() }",
         "GlobeView": "{ _ in",
-        "LanguageKeyView": "{ _ in vm.showLanguageMenu(x, y, width, height) }))",
+        "LanguageKeyView": "{ _ in vm.showLanguageMenu(x, y, width, height) }",
         # Only with something to show.
         "EnterView": "hasReturnLongPress",
         "SymbolsKeyView": "longPressShowsBrowser",
