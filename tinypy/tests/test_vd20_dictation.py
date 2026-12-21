@@ -26,13 +26,9 @@ def ordered(code, *steps):
 
 
 def test_default_route_opens_registered_app_before_relay_permission():
-    assert (
-        'guard let value = read("voice_enabled.txt") else { return appGroupAvailable }'
-        in SHARED
-    )
-    assert (
-        'VoiceRelayConfig.isConfigured && read("voice_route.txt") == "relay"' in SHARED
-    )
+    assert 'guard let value = read("voice_enabled.txt") else { return false }' in SHARED
+    assert "guard VoiceRelayConfig.isConfigured else { return false }" in SHARED
+    assert 'return value != "apple"' in SHARED
     assert "TinyPYVoice.useRelay = value" in source("src/Voice/VoiceSettingsView.swift")
     ordered(
         CAPTURE.split("  func start()")[1],
@@ -80,7 +76,7 @@ def test_apple_speech_uses_hotwords_and_cannot_resume_cancelled_recording():
         "request.contextualStrings = TinyPyVoiceHotwords(raw, table: table).rules.vocabularyTerms",
         "service.recognitionTask",
         "self.presenting?.id == generation",
-        "self.endSpeech(text)",
+        "self.endSpeech(value)",
     )
     ordered(RECORDER, "transcriptionTask?.cancel()", "endSpeech()", "recorder?.stop()")
     ordered(
@@ -143,8 +139,8 @@ def test_undo_requires_verified_suffix_and_unchanged_document():
             f"VoiceRuntime.shared.clearUndo()\n    handleHostChangeSignal(.{event})"
             in KEYBOARD
         )
-    ordered(CAPTURE, 'Button("撤销语音"', "voice.clearUndo()", "undo()")
-    ordered(CAPTURE, "public func disappear", "clearUndo()", "cancelDirectRequest()")
+    ordered(CAPTURE, 'Button("撤销语音"', "voice.forceClearUndo()", "undo()")
+    ordered(CAPTURE, "public func disappear", "forceClearUndo()", "cancelDirectRequest()")
 
 
 @pytest.mark.parametrize(
@@ -153,7 +149,8 @@ def test_undo_requires_verified_suffix_and_unchanged_document():
 def test_pipeline_failure_or_blank_keeps_raw(output, expected):
     ordered(
         RECORDER,
-        "let raw = try await self.recognize",
+        "raw = try await VoiceRelayClient.transcribe(",
+        "raw = try await self.recognize",
         "let processed = await VoiceTextPipeline.process(raw)",
         "let empty = processed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty",
         "result = .success(empty ? raw : processed)",

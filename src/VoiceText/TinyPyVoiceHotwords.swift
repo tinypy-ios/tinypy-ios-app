@@ -1,31 +1,31 @@
 import Foundation
 
-struct TinyPyVoiceHotwords: Sendable {
-  static let fileName = "voice_hotwords.txt"
+public struct TinyPyVoiceHotwords: Sendable {
+  public static let fileName = "voice_hotwords.txt"
 
-  struct DirectedRule: Equatable, Sendable {
-    let wrong: String
-    let right: String
+  public struct DirectedRule: Equatable, Sendable {
+    public let wrong: String
+    public let right: String
   }
 
-  struct CjkPhoneticRule: Equatable, Sendable {
-    let source: String
-    let target: String
-    let sourceSyllables: [[String]]
-    let fromDirected: Bool
+  public struct CjkPhoneticRule: Equatable, Sendable {
+    public let source: String
+    public let target: String
+    public let sourceSyllables: [[String]]
+    public let fromDirected: Bool
   }
 
-  struct EnglishHotword: Equatable, Sendable {
-    let target: String
-    let lower: String
+  public struct EnglishHotword: Equatable, Sendable {
+    public let target: String
+    public let lower: String
   }
 
-  struct CompiledRules: Equatable, Sendable {
-    var directed: [DirectedRule] = []
-    var cjkPhonetic: [CjkPhoneticRule] = []
-    var english: [EnglishHotword] = []
+  public struct CompiledRules: Equatable, Sendable {
+    public var directed: [DirectedRule] = []
+    public var cjkPhonetic: [CjkPhoneticRule] = []
+    public var english: [EnglishHotword] = []
 
-    var vocabularyTerms: [String] {
+    public var vocabularyTerms: [String] {
       var seen = Set<String>()
       let terms = english.map(\.target) + cjkPhonetic.map(\.target) + directed.map(\.right)
       return Array(
@@ -35,36 +35,43 @@ struct TinyPyVoiceHotwords: Sendable {
     }
   }
 
-  typealias Table = [Character: [String]]
-  let table: Table
-  let rules: CompiledRules
+  public typealias Table = [Character: [String]]
+  public let table: Table
+  public let rules: CompiledRules
 
-  static func loadTable(_ url: URL) throws -> Table {
+  public static func loadTable(_ url: URL) throws -> Table {
+    try loadTable(url, for: nil)
+  }
+
+  public static func loadTable(_ url: URL, for characters: Set<Character>?) throws -> Table {
     var result: Table = [:]
     let data = try String(contentsOf: url, encoding: .utf8)
+    var hasEntries = false
     for row in data.split(whereSeparator: \.isNewline) {
       let fields = row.split(separator: "\t")
       guard fields.count >= 2, let ch = fields[0].first else { continue }
+      hasEntries = true
+      if let characters, !characters.contains(ch) { continue }
       result[ch] = fields[1].lowercased().split { ", /".contains($0) }.map(String.init)
     }
-    guard !result.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+    guard hasEntries else { throw CocoaError(.fileReadCorruptFile) }
     return result
   }
 
-  static func normalizeLines(_ text: String) -> String {
+  public static func normalizeLines(_ text: String) -> String {
     var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
     while lines.last?.isEmpty == true { lines.removeLast() }
     return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
   }
 
-  private static func chinese(_ ch: Character) -> Bool {
+  public static func isChinese(_ ch: Character) -> Bool {
     guard ch.unicodeScalars.count == 1, let code = ch.unicodeScalars.first?.value else {
       return false
     }
     return (0x3400...0x4DBF).contains(code) || (0x4E00...0x9FFF).contains(code)
   }
 
-  init(_ raw: String, table: Table) {
+  public init(_ raw: String, table: Table) {
     self.table = table
     var parsed = CompiledRules()
     for row in raw.split(whereSeparator: \.isNewline) {
@@ -78,7 +85,7 @@ struct TinyPyVoiceHotwords: Sendable {
         guard !source.isEmpty, !target.isEmpty, source != target else { continue }
         parsed.directed.append(DirectedRule(wrong: source, right: target))
       }
-      if source.count >= 2 && source.allSatisfy(Self.chinese) {
+      if source.count >= 2 && source.allSatisfy(Self.isChinese) {
         let syllables = source.compactMap { table[$0] }
         guard syllables.count == source.count else { continue }
         parsed.cjkPhonetic.append(
@@ -119,7 +126,7 @@ struct TinyPyVoiceHotwords: Sendable {
         let count = rule.sourceSyllables.count
         guard index + count <= chars.count else { return false }
         let span = chars[index..<(index + count)]
-        guard span.allSatisfy(Self.chinese) else { return false }
+        guard span.allSatisfy(Self.isChinese) else { return false }
         if span.elementsEqual(rule.target) { return true }
         return zip(span, rule.sourceSyllables).allSatisfy { ch, expected in
           guard let actual = table[ch] else { return false }
@@ -135,7 +142,7 @@ struct TinyPyVoiceHotwords: Sendable {
     return result
   }
 
-  func apply(_ text: String) throws -> String {
+  public func apply(_ text: String) throws -> String {
     var output = text
     func replaceWord(_ pattern: String, with target: String) throws {
       let regex = try NSRegularExpression(

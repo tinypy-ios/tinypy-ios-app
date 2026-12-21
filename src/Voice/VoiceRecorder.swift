@@ -26,20 +26,23 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
   private var submitted = false
   private var recognizer: SFSpeechRecognizer?
   private var recognition: SFSpeechRecognitionTask?
-  private var speechResult: CheckedContinuation<String?, Never>?
+  private var speechResult: CheckedContinuation<Result<String, Error>, Never>?
 
-  private func endSpeech(_ text: String? = nil) {
-    if text == nil { recognition?.cancel() }
+  private func endSpeech(_ outcome: Result<String, Error>? = nil) {
+    if outcome == nil { recognition?.cancel() }
     recognition = nil
     recognizer = nil
-    speechResult?.resume(returning: text)
+    speechResult?.resume(returning: outcome ?? .failure(CancellationError()))
     speechResult = nil
   }
 
   private func recognize(_ url: URL, generation: UInt64) async throws -> String {
+    guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+      throw AppleSpeechError.permissionDenied
+    }
     guard let service = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
       service.isAvailable
-    else { throw VoiceRelayError.unavailable }
+    else { throw AppleSpeechError.serviceUnavailable }
     recognizer = service
     let request = SFSpeechURLRecognitionRequest(url: url)
     request.shouldReportPartialResults = false
@@ -50,23 +53,42 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
       let table = url.flatMap { try? TinyPyVoiceHotwords.loadTable($0) } ?? [:]
       request.contextualStrings = TinyPyVoiceHotwords(raw, table: table).rules.vocabularyTerms
     }
-    let transcript: String? = await withCheckedContinuation { continuation in
+    let outcome: Result<String, Error> = await withCheckedContinuation { continuation in
       speechResult = continuation
       recognition = service.recognitionTask(with: request) { @Sendable [weak self] result, error in
         guard error != nil || result?.isFinal == true else { return }
-        let text = result?.bestTranscription.formattedString
+        let value: Result<String, Error>
+        if let result, result.isFinal,
+          !result.bestTranscription.formattedString
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+          value = .success(result.bestTranscription.formattedString)
+        } else if let error {
+          let nsError = error as NSError
+          value = .failure(
+            AppleSpeechError.recognitionFailed(
+              domain: nsError.domain,
+              code: nsError.code,
+              description: nsError.localizedDescription
+            )
+          )
+        } else {
+          value = .failure(AppleSpeechError.nothingHeard)
+        }
         Task { @MainActor [weak self] in
           guard let self, self.presenting?.id == generation else { return }
-          self.endSpeech(text)
+          self.endSpeech(value)
         }
       }
       DispatchQueue.main.asyncAfter(deadline: .now() + 75) { [weak self] in
         guard let self, self.presenting?.id == generation else { return }
-        self.endSpeech()
+        self.recognition?.cancel()
+        self.endSpeech(.failure(AppleSpeechError.serviceUnavailable))
       }
     }
-    guard let transcript, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    else { throw VoiceRelayError.emptyTranscript }
+    let transcript = try outcome.get()
+    guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { throw AppleSpeechError.nothingHeard }
     return transcript
   }
 
@@ -350,15 +372,19 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
         }
         let result: Result<String, Error>
         do {
+          let raw: String
           if presentation.relay {
-            result = .success(try await VoiceRelayClient.transcribe(audio: Data(contentsOf: url)))
+            let hints = VoiceTextPipeline.recognitionHints()
+            raw = try await VoiceRelayClient.transcribe(
+              audio: Data(contentsOf: url), keywords: hints
+            )
           } else {
-            let raw = try await self.recognize(url, generation: presentation.id)
-            guard !Task.isCancelled, self.presenting?.id == presentation.id else { return }
-            let processed = await VoiceTextPipeline.process(raw)
-            let empty = processed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            result = .success(empty ? raw : processed)
+            raw = try await self.recognize(url, generation: presentation.id)
           }
+          guard !Task.isCancelled, self.presenting?.id == presentation.id else { return }
+          let processed = await VoiceTextPipeline.process(raw)
+          let empty = processed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          result = .success(empty ? raw : processed)
         } catch {
           result = .failure(error)
         }
@@ -377,7 +403,8 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
           TinyPYVoice.writeState(
             "error",
             message: presentation.relay
-              ? VoiceRelayClient.errorMessage(for: error) : "未识别到普通话，请检查语音识别设置后重试",
+              ? VoiceRelayClient.errorMessage(for: error)
+              : AppleSpeechError.errorMessage(for: error),
             requestID: requestID
           )
         }

@@ -3,35 +3,60 @@ import Foundation
   import FoundationNetworking
 #endif
 
-struct PrivatePolish: Sendable {
-  let url: URL
-  let model: String
-  let key: String
+public struct PrivatePolish: Sendable {
+  public let url: URL
+  public let model: String
+  public let key: String
 
-  static func endpoint(_ input: String) -> URL? {
+  public init(url: URL, model: String, key: String) {
+    self.url = url
+    self.model = model
+    self.key = key
+  }
+
+  public static func endpoint(_ input: String) -> URL? {
     let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
     let raw = value.contains("://") ? value : "http://" + value
     // Validate the original authority too. URL parsers may canonicalize octal,
     // abbreviated IPv4, percent escapes or Unicode dots before exposing the host.
     guard !raw.contains("\\"), !raw.unicodeScalars.contains(where: { $0.value < 33 }),
       let separator = raw.range(of: "://"),
-      ["http", "https"].contains(raw[..<separator.lowerBound].lowercased()),
       var parts = URLComponents(string: raw), let host = parts.host,
       parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
       (1...65535).contains(parts.port ?? 80)
     else { return nil }
+    let scheme = raw[..<separator.lowerBound].lowercased()
+    guard ["http", "https"].contains(scheme) else { return nil }
     let authority = raw[separator.upperBound...].prefix { $0 != "/" }
     let port = parts.port.map { ":\($0)" } ?? ""
-    guard authority.allSatisfy(\.isASCII), authority.lowercased() == host.lowercased() + port,
-      allowed(host.lowercased())
+    let lowerHost = host.lowercased()
+    guard authority.allSatisfy(\.isASCII), authority.lowercased() == lowerHost + port,
+      allowed(lowerHost),
+      !(lowerHost.hasSuffix(".ts.net") && scheme != "https")
     else { return nil }
     switch parts.path {
     case "", "/": parts.path = "/v1/chat/completions"
     case "/v1", "/v1/": parts.path = "/v1/chat/completions"
     default: break
     }
-    guard let url = parts.url, url.host?.lowercased() == host.lowercased() else { return nil }
+    guard let url = parts.url, url.host?.lowercased() == lowerHost else { return nil }
     return url
+  }
+
+  public static func needsHTTPS(_ input: String) -> Bool {
+    let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !value.isEmpty, endpoint(value) == nil else { return false }
+    let rest: String
+    if let separator = value.range(of: "://") {
+      guard value[..<separator.lowerBound].lowercased() == "http" else { return false }
+      rest = String(value[separator.upperBound...])
+    } else {
+      rest = value
+    }
+    guard let upgraded = endpoint("https://" + rest),
+      let host = upgraded.host?.lowercased()
+    else { return false }
+    return host.hasSuffix(".ts.net")
   }
 
   private static func allowed(_ host: String) -> Bool {
@@ -64,7 +89,7 @@ struct PrivatePolish: Sendable {
     }
   }
 
-  func request(_ text: String, vocabulary: [String]) throws -> URLRequest {
+  public func request(_ text: String, vocabulary: [String]) throws -> URLRequest {
     var prompt = TinyPyVoicePolish.polishSystemPrompt
     if !vocabulary.isEmpty {
       prompt += "\n专有词表（同音或近音优先采用）：" + vocabulary.joined(separator: "、")
@@ -88,7 +113,7 @@ struct PrivatePolish: Sendable {
     return request
   }
 
-  static func candidate(_ data: Data) throws -> String {
+  public static func candidate(_ data: Data) throws -> String {
     guard data.count <= TinyPyVoicePolish.maxResponseBytes,
       let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
       let choices = root["choices"] as? [[String: Any]],
@@ -101,8 +126,13 @@ struct PrivatePolish: Sendable {
     return TinyPyVoicePolish.extractCleanedText(stripped)
   }
 
-  func send(_ text: String, vocabulary: [String]) async throws -> String {
-    let request = try self.request(text, vocabulary: vocabulary)
+  public func send(
+    _ text: String, vocabulary: [String], maxTimeout: TimeInterval? = nil
+  ) async throws -> String {
+    var request = try self.request(text, vocabulary: vocabulary)
+    if let maxTimeout {
+      request.timeoutInterval = min(request.timeoutInterval, maxTimeout)
+    }
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = request.timeoutInterval
     config.timeoutIntervalForResource = request.timeoutInterval + 3

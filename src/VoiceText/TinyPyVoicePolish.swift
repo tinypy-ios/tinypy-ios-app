@@ -1,10 +1,10 @@
 import Foundation
 
-enum TinyPyVoicePolish {
-  static let minPolishChars = 5
-  static let maxResponseBytes = 256 * 1024
-  static let defaultReadTimeoutSec: TimeInterval = 5.0
-  static let dynamicReadTimeoutCapSec: TimeInterval = 20.0
+public enum TinyPyVoicePolish {
+  public static let minPolishChars = 5
+  public static let maxResponseBytes = 256 * 1024
+  public static let defaultReadTimeoutSec: TimeInterval = 5.0
+  public static let dynamicReadTimeoutCapSec: TimeInterval = 20.0
 
   private static let fillerChars = Set("呃嗯啊哦嘛呢吧啦呀哇唉")
   private static let questionMarkers = [
@@ -22,7 +22,7 @@ enum TinyPyVoicePolish {
     ] + refusalPrefixes
   private static let selfCorrectionMarkers = ["不对", "不是", "算了", "重说", "改成", "改为", "错了", "更正"]
 
-  static let polishSystemPrompt = """
+  public static let polishSystemPrompt = """
     你是纯语音听写文本清洗器，绝不是对话助手。
     你的唯一工作是清洗 <transcript> 标签内的口语原稿，并严格以 JSON 对象 {"cleaned_text": "..."} 返回结果。
     硬性禁令：
@@ -36,14 +36,14 @@ enum TinyPyVoicePolish {
     7. 补全恰当标点，理顺杂乱语序，严格忠于原意。
     """
 
-  static func computeDynamicReadTimeoutSec(charCount: Int) -> TimeInterval {
+  public static func computeDynamicReadTimeoutSec(charCount: Int) -> TimeInterval {
     let scaled = 5.0 + Double(max(0, charCount)) * 0.015
     return min(dynamicReadTimeoutCapSec, max(defaultReadTimeoutSec, scaled))
   }
 
   // MARK: - Tier 1: Deterministic Local Filler Cleaner
 
-  static func cleanSpokenFillers(_ raw: String) -> String {
+  public static func cleanSpokenFillers(_ raw: String) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.count <= 3 { return trimmed }
     if trimmed.contains("呃逆") || trimmed.contains("嗯哼") { return trimmed }
@@ -96,7 +96,7 @@ enum TinyPyVoicePolish {
 
   // MARK: - Anti-Hijack & Token-Overlap Fidelity Guard
 
-  static func extractCleanedText(_ rawModelOutput: String) -> String {
+  public static func extractCleanedText(_ rawModelOutput: String) -> String {
     var text = rawModelOutput.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.isEmpty { return "" }
     if text.hasPrefix("```"), let nl = text.firstIndex(of: "\n") {
@@ -168,7 +168,7 @@ enum TinyPyVoicePolish {
     return out
   }
 
-  static func isSanePolish(rawText: String, polishedText: String) -> Bool {
+  public static func isSanePolish(rawText: String, polishedText: String) -> Bool {
     if polishedText.isEmpty { return false }
     let maxLen = max(Int(Double(rawText.count) * 2.2) + 40, 120)
     if polishedText.count > maxLen { return false }

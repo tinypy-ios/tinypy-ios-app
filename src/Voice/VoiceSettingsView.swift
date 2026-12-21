@@ -8,10 +8,10 @@ struct VoiceSettingsView: View {
     Form {
       Section {
         Picker("识别方式", selection: $relay) {
-          Text("苹果听写").tag(false)
           if VoiceRelayConfig.isConfigured {
             Text("Google 云端识别").tag(true)
           }
+          Text("苹果听写").tag(false)
         }
         .pickerStyle(.inline)
         .onChange(of: relay) { value in TinyPYVoice.useRelay = value }
@@ -24,5 +24,6 @@ struct VoiceSettingsView: View {
       }
     }
     .navigationTitle("语音识别")
+    .onAppear { relay = TinyPYVoice.useRelay }
   }
 }

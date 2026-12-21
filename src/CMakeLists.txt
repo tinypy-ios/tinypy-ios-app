@@ -39,11 +39,6 @@ add_executable(${BUNDLE_NAME} MACOSX_BUNDLE
     Voice/VoiceRecorder.swift
     Voice/VoiceSettingsView.swift
     VoiceTextSettingsView.swift
-    VoiceText/PrivatePolish.swift
-    VoiceText/TinyPyVoiceHotwords.swift
-    VoiceText/TinyPyVoicePolish.swift
-    VoiceText/VoiceTextPipeline.swift
-    VoiceText/VoiceTextStore.swift
     ${CONFIG_UI_FILES}
 )
 set_target_properties(${BUNDLE_NAME} PROPERTIES XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")

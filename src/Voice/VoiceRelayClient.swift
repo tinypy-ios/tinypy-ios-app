@@ -96,11 +96,11 @@ public enum VoiceRelayClient {
     return result
   }
 
-  public static func transcribe(audio: Data) async throws -> String {
+  public static func transcribe(audio: Data, keywords: [String] = []) async throws -> String {
     guard VoiceRelayConfig.isConfigured else { throw VoiceRelayError.unavailable }
     try Task.checkCancellation()
     let token = try await VoiceRelaySession.shared.token()
-    let payload = body(audio: audio)
+    let payload = body(audio: audio, keywords: keywords)
     do {
       return try await upload(payload, token: token)
     } catch VoiceRelayError.refused(_, 401, _) {

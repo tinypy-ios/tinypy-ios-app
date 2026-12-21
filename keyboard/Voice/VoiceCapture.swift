@@ -1,15 +1,25 @@
 import AVFoundation
 import FcitxIpc
+import FcitxProtocol
 import Foundation
 import SwiftUI
 import SwiftUtil
 import WebKit
+
+struct VoiceUndoSnapshot: Equatable, Sendable {
+  let destination: VoiceDestination
+  let before: String
+  let after: String?
+  let insertedText: String
+}
 
 @MainActor
 public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate,
   WKScriptMessageHandler
 {
   public static let shared = VoiceRuntime()
+  // Keep keyboard-extension AI polish bounded so a slow server never stalls insertion.
+  static let keyboardPolishTimeout: TimeInterval = 3.0
   @Published private(set) var status = "idle"
   @Published private(set) var message: String?
   @Published private(set) var pendingInsertText: String?
@@ -19,12 +29,72 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   // every keyboard appearance cost about 5 MiB before any typing (e2e 47731383621).
   @Published private(set) var webView: WKWebView?
   @Published fileprivate var undoInsertion: (@MainActor () -> Void)?
+  private var undoSnapshot: VoiceUndoSnapshot?
+  private var committingVoiceText: String?
+
+  static func shouldPreserveUndo(
+    snapshot: VoiceUndoSnapshot,
+    currentDestination: VoiceDestination?,
+    currentBefore: String?,
+    currentAfter: String?,
+    currentSelected: String?
+  ) -> Bool {
+    guard let currentDestination, currentDestination == snapshot.destination else {
+      return false
+    }
+    guard currentSelected?.isEmpty != false else { return false }
+    guard let currentBefore, currentBefore == snapshot.before else { return false }
+    if !snapshot.insertedText.isEmpty && !currentBefore.hasSuffix(snapshot.insertedText) {
+      return false
+    }
+    guard currentAfter == snapshot.after else { return false }
+    return true
+  }
 
   public func offerUndo(_ action: @escaping @MainActor () -> Void) {
     undoInsertion = action
+    if let destination = destinationProvider?(),
+      let info = client?.currentDocumentInfo(),
+      let before = info.documentContextBeforeInput,
+      info.selectedText?.isEmpty != false
+    {
+      let inserted = committingVoiceText ?? ""
+      if inserted.isEmpty || before.hasSuffix(inserted) {
+        undoSnapshot = VoiceUndoSnapshot(
+          destination: destination,
+          before: before,
+          after: info.documentContextAfterInput,
+          insertedText: inserted
+        )
+      } else {
+        undoSnapshot = nil
+      }
+    } else {
+      undoSnapshot = nil
+    }
   }
 
+  // Host textDidChange/selectionDidChange callbacks also fire for our own voice insertion.
+  // Keep undo while the host document still matches the exact post-insertion snapshot.
   public func clearUndo() {
+    guard undoInsertion != nil else { return }
+    if let snapshot = undoSnapshot,
+      let info = client?.currentDocumentInfo(),
+      Self.shouldPreserveUndo(
+        snapshot: snapshot,
+        currentDestination: destinationProvider?(),
+        currentBefore: info.documentContextBeforeInput,
+        currentAfter: info.documentContextAfterInput,
+        currentSelected: info.selectedText
+      )
+    {
+      return
+    }
+    forceClearUndo()
+  }
+
+  func forceClearUndo() {
+    undoSnapshot = nil
     if undoInsertion != nil { undoInsertion = nil }
   }
 
@@ -56,7 +126,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     currentDestination: @escaping @MainActor () -> VoiceDestination?,
     commit: @escaping @MainActor (String, VoiceDestination?, Bool) -> Bool
   ) {
-    if activeHostID != ownerID { clearUndo() }
+    if activeHostID != ownerID { forceClearUndo() }
     activeHostID = ownerID
     destinationProvider = currentDestination
     voiceCommitter = commit
@@ -103,7 +173,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
   var statusShown: Bool { status != "idle" && status != "done" }
 
   public func dismissTransientStatus() {
-    clearUndo()
+    forceClearUndo()
     if status == "error" || status == "pendingInsert" {
       reset()
     } else if status == "fallback", TinyPYVoice.state().status == "fallback" {
@@ -114,7 +184,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
 
   // A setting change can arrive while recognition or an app fallback is in flight.
   public func clearStatus() {
-    clearUndo()
+    forceClearUndo()
     fallbackTimer?.invalidate()
     fallbackTimer = nil
     cancelDirectRequest()
@@ -152,7 +222,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
 
   public func disappear(ownerID: String? = nil) {
     if let ownerID, let activeHostID, ownerID != activeHostID { return }
-    clearUndo()
+    forceClearUndo()
     fallbackTimer?.invalidate()
     fallbackTimer = nil
     cancelDirectRequest()
@@ -200,7 +270,7 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
       showError("输入框还没准备好，请稍后再试")
       return
     }
-    clearUndo()
+    forceClearUndo()
     cancelDirectRequest()
     clearFallbackRequest()
     pendingInsertText = nil
@@ -478,9 +548,15 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
         if !Task.isCancelled { recognitionTask = nil }
       }
       do {
-        let text = try await VoiceRelayClient.transcribe(audio: audio)
+        let hints = VoiceTextPipeline.recognitionHints()
+        let raw = try await VoiceRelayClient.transcribe(audio: audio, keywords: hints)
         guard !Task.isCancelled else { return }
-        deliverResult(text, for: request)
+        let processed = await VoiceTextPipeline.process(
+          raw, polishTimeout: Self.keyboardPolishTimeout
+        )
+        guard !Task.isCancelled else { return }
+        let empty = processed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        deliverResult(empty ? raw : processed, for: request)
       } catch {
         guard !Task.isCancelled, vm.voiceKeyShown,
           activeDirectRequest?.requestID == request.requestID
@@ -508,7 +584,9 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
     }
     switch decision {
     case .insert:
+      committingVoiceText = text
       let inserted = voiceCommitter?(text, request.destination, !request.isFallback) ?? false
+      committingVoiceText = nil
       if inserted {
         reset()
       } else if vm.voiceKeyShown, destinationProvider?() != nil {
@@ -633,7 +711,9 @@ public final class VoiceRuntime: NSObject, ObservableObject, WKNavigationDelegat
 
   func insertPendingResult() {
     guard status == "pendingInsert", let text = pendingInsertText else { return }
+    committingVoiceText = text
     let inserted = voiceCommitter?(text, nil, false) ?? false
+    committingVoiceText = nil
     if inserted {
       reset()
     }
@@ -934,12 +1014,12 @@ struct VoiceBarSlot<Bar: View>: View {
     } else if hasBar, let undo = voice.undoInsertion {
       HStack {
         Button("撤销语音", role: .destructive) {
-          voice.clearUndo()
+          voice.forceClearUndo()
           undo()
         }
         .accessibilityIdentifier("TinyPYVoiceUndo")
         Spacer()
-        Button("保留") { voice.clearUndo() }
+        Button("保留") { voice.forceClearUndo() }
       }
       .padding(.horizontal, 16)
       .frame(height: getBarHeight(totalHeight))
