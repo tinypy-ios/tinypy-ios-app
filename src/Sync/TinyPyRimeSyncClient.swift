@@ -172,9 +172,15 @@ struct TinyPyRimeSyncClient {
     return list
   }
 
-  private func snapshot(_ raw: String) throws -> String {
+  private enum LocalUploadError {
+    case tooLarge, failed
+  }
+
+  private func snapshot(
+    _ raw: String, limit: Int = SyncProtocol.dictionaryLimit
+  ) throws -> String {
     let text = SyncProtocol.normalize(raw)
-    guard text.utf8.count <= SyncProtocol.dictionaryLimit else { throw SyncFailure.tooLarge }
+    guard text.utf8.count <= limit else { throw SyncFailure.tooLarge }
     let names = text.split(separator: "\n").filter { $0.hasPrefix("#") && $0.contains("db_name") }
     guard text.hasPrefix("# Rime user dictionary\n"), names == ["#@/db_name\trime_ice"]
     else { throw SyncFailure.invalidData }
@@ -191,24 +197,39 @@ struct TinyPyRimeSyncClient {
 
   private func syncDictionary() async throws -> String {
     let file = SyncProtocol.snapshot
-    let limit = SyncProtocol.dictionaryLimit
+    let localLimit = SyncProtocol.localDictionaryLimit
+    let incomingLimit = SyncProtocol.dictionaryLimit
     let path = SyncProtocol.dictionary
-    let (device, local) = try files.coordinated { () -> (String?, String?) in
+    let (device, local, localReadError) = try files.coordinated {
+      () -> (String?, String?, LocalUploadError?) in
       let id = try files.read(files.queue + "/device", limit: 64)
       try files.write("1\n", to: files.queue + "/requested")
-      guard let id, SyncProtocol.device(id) else { return (nil, nil) }
-      return (id, try files.read("sync/\(id)/\(file)", limit: limit))
+      guard let id, SyncProtocol.device(id) else { return (nil, nil, nil) }
+      do {
+        return (id, try files.read("sync/\(id)/\(file)", limit: localLimit), nil)
+      } catch SyncFailure.tooLarge {
+        return (id, nil, .tooLarge)
+      } catch {
+        return (id, nil, .failed)
+      }
     }
     var uploaded = false
+    var uploadError = localReadError
     if let device, let local {
-      let text = try snapshot(local)
-      let key = "\(path)/\(device)/\(file)"
-      let hash = digest(text)
-      if baseline(key)?.hash != hash {
-        let result = try await transport.send(key, body: text, json: true, limit: 8192)
-        guard result.status == 200 else { throw SyncFailure.unavailable }
-        try remember(key, tag: "", hash: hash)
-        uploaded = true
+      do {
+        let text = try snapshot(local, limit: localLimit)
+        let key = "\(path)/\(device)/\(file)"
+        let hash = digest(text)
+        if baseline(key)?.hash != hash {
+          let result = try await transport.send(key, body: text, json: true, limit: 8192)
+          guard result.status == 200 else { throw SyncFailure.unavailable }
+          try remember(key, tag: "", hash: hash)
+          uploaded = true
+        }
+      } catch SyncFailure.tooLarge {
+        uploadError = .tooLarge
+      } catch {
+        uploadError = .failed
       }
     }
     var staged = 0
@@ -226,10 +247,10 @@ struct TinyPyRimeSyncClient {
       if let saved, saved.tag == peer.etag && !saved.tag.isEmpty { continue }
       let tag = saved?.tag.isEmpty == false ? saved?.tag : nil
       do {
-        let result = try await transport.send(key, tag: tag, limit: limit)
+        let result = try await transport.send(key, tag: tag, limit: incomingLimit)
         if result.status == 304 && tag != nil { continue }
         guard result.status == 200 else { throw SyncFailure.unavailable }
-        let text = try snapshot(result.body)
+        let text = try snapshot(result.body, limit: incomingLimit)
         let hash = digest(text)
         let unchangedQuarantined = try files.coordinated { () -> Bool in
           var results = (try? files.readPeerResults()) ?? [:]
@@ -244,7 +265,7 @@ struct TinyPyRimeSyncClient {
             try files.writePeerResults(results)
           }
           let target = "\(files.queue)/pending/\(peer.id)/\(file)"
-          try files.write(text, to: target, limit: limit)
+          try files.write(text, to: target, limit: incomingLimit)
           try files.write("1\n", to: files.queue + "/requested")
           return false
         }
@@ -264,7 +285,16 @@ struct TinyPyRimeSyncClient {
         downloadErrors += 1
       }
     }
-    let upload = uploaded ? "已上传本机词库快照。" : ""
+    let upload: String
+    if uploaded {
+      upload = "已上传本机词库快照。"
+    } else if uploadError == .tooLarge {
+      upload = "本机词库快照超过 8 MB，未上传。"
+    } else if uploadError != nil {
+      upload = "本机词库快照上传失败。"
+    } else {
+      upload = ""
+    }
     let download = staged > 0 ? "已下载 \(staged) 台设备的词库。" : ""
     let (failed, mergeResult, peerResults) = try files.coordinated {
       (

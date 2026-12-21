@@ -376,7 +376,8 @@ def test_cancellation_on_disappear_and_voice_switch_off() -> None:
 def test_error_and_pending_status_clear_on_next_key_press() -> None:
     capture = without_comments(read_swift(VOICE_CAPTURE))
     dismiss = brace_block(capture, "  public func dismissTransientStatus()")
-    assert 'status == "error" || status == "pendingInsert"' in dismiss
+    assert 'status == "error"' in dismiss
+    assert "pendingInsert" not in dismiss
     assert "reset()" in dismiss
 
     show_error = brace_block(capture, "  private func showError(")

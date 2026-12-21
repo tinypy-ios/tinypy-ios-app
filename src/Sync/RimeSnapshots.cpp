@@ -20,6 +20,7 @@ constexpr char peerResultsFile[] = "peer_results";
 constexpr char quarantineDir[] = "quarantine";
 constexpr int kMaxAttempts = 2;
 constexpr std::uintmax_t kMaxSnapshotBytes = 4 * 1024 * 1024;
+constexpr std::uintmax_t kMaxLocalSnapshotBytes = 8 * 1024 * 1024;
 constexpr std::uintmax_t kMaxMergeBytesPerStart = 4 * 1024 * 1024;
 constexpr std::size_t kMaxPeersPerStart = 4;
 
@@ -193,10 +194,11 @@ bool quarantinePeer(const fs::path &queue, const fs::path &peerPath,
     return !ec;
 }
 
-bool validSnapshot(const fs::path &path) {
+bool validSnapshot(const fs::path &path,
+                   std::uintmax_t maxBytes = kMaxSnapshotBytes) {
     std::error_code ec;
     if (fs::is_symlink(path, ec) || ec || !fs::is_regular_file(path, ec) ||
-        ec || fs::file_size(path, ec) > kMaxSnapshotBytes || ec) {
+        ec || fs::file_size(path, ec) > maxBytes || ec) {
         return false;
     }
     std::ifstream stream(path);
@@ -426,7 +428,8 @@ extern "C" bool tinypy_sync_snapshots(const char *shared, const char *root) {
             fs::remove(queue / "device", ec);
             if (fs::exists(base / "rime_ice.userdb")) {
                 if (!levers->backup_user_dict("rime_ice") ||
-                    !validSnapshot(expected / snapshot)) {
+                    !validSnapshot(expected / snapshot,
+                                   kMaxLocalSnapshotBytes)) {
                     return failAttempt("failed");
                 }
             }

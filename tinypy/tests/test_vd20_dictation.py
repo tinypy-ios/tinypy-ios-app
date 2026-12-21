@@ -180,6 +180,9 @@ def test_swift_actual_undo_with_a_fake_document(tmp_path):
         "voice_undo",
         destination
         + """
+@MainActor var fakeProxyReadFailures: UInt = 0
+@MainActor func TinyPYProxyReadFailures() -> UInt { fakeProxyReadFailures }
+
 @MainActor
 final class VoiceRuntime {
   static let shared = VoiceRuntime()
@@ -200,10 +203,34 @@ final class Host {
   var documentContextAfterInput: String? = "结尾"
   var selectedText: String?
   var hasText = true
+  var failNextBeforeRead = false
+  var failNextAfterRead = false
+  var failNextSelectedRead = false
   func hostHasText() -> Bool? { hasText }
-  func hostTextBefore() -> String? { documentContextBeforeInput }
-  func hostTextAfter() -> String? { documentContextAfterInput }
-  func hostTextSelected() -> String? { selectedText }
+  func hostTextBefore() -> String? {
+    if failNextBeforeRead {
+      failNextBeforeRead = false
+      fakeProxyReadFailures += 1
+      return nil
+    }
+    return documentContextBeforeInput
+  }
+  func hostTextAfter() -> String? {
+    if failNextAfterRead {
+      failNextAfterRead = false
+      fakeProxyReadFailures += 1
+      return nil
+    }
+    return documentContextAfterInput
+  }
+  func hostTextSelected() -> String? {
+    if failNextSelectedRead {
+      failNextSelectedRead = false
+      fakeProxyReadFailures += 1
+      return nil
+    }
+    return selectedText
+  }
   func currentDocumentIdentifier() -> String { document }
   func currentVoiceDestination() -> VoiceDestination? {
     VoiceDestination(documentIdentifier: document, appearanceGeneration: appearanceGeneration)
@@ -330,6 +357,53 @@ emptyField.insert("你好")
 precondition(VoiceRuntime.shared.action != nil)
 VoiceRuntime.shared.action?()
 precondition((emptyField.documentContextBeforeInput ?? "").isEmpty)
+
+// FX22 Critical 3: field X|Y, first before-read fails (nil), host refuses X -> NO undo.
+VoiceRuntime.shared.action = nil
+let failedFirstRead = Host()
+failedFirstRead.documentContextBeforeInput = "X"
+failedFirstRead.documentContextAfterInput = "Y"
+failedFirstRead.hasText = true
+failedFirstRead.failNextBeforeRead = true
+failedFirstRead.onCommit = { _ in }
+failedFirstRead.insert("X")
+precondition(VoiceRuntime.shared.action == nil)
+precondition(failedFirstRead.documentContextBeforeInput == "X")
+
+// Missing initial before-context with non-empty after-context while hasText == true -> NO undo.
+VoiceRuntime.shared.action = nil
+let unknownBeforeWithAfter = Host()
+unknownBeforeWithAfter.documentContextBeforeInput = nil
+unknownBeforeWithAfter.documentContextAfterInput = "Y"
+unknownBeforeWithAfter.hasText = true
+unknownBeforeWithAfter.onCommit = { _ in
+  unknownBeforeWithAfter.documentContextBeforeInput = "X"
+}
+unknownBeforeWithAfter.insert("X")
+precondition(VoiceRuntime.shared.action == nil)
+
+// Failed post-insertion after-read must not offer undo even when before grew cleanly.
+VoiceRuntime.shared.action = nil
+let failedPostRead = Host()
+failedPostRead.documentContextBeforeInput = "原文"
+failedPostRead.documentContextAfterInput = nil
+failedPostRead.onCommit = { text in
+  failedPostRead.documentContextBeforeInput = "原文" + text
+  failedPostRead.failNextAfterRead = true
+}
+failedPostRead.insert("你好")
+precondition(VoiceRuntime.shared.action == nil)
+
+// Failed read during undo stops immediately without deleting.
+VoiceRuntime.shared.action = nil
+let failedUndoRead = Host()
+failedUndoRead.documentContextBeforeInput = "原文"
+failedUndoRead.documentContextAfterInput = nil
+failedUndoRead.insert("你好")
+precondition(VoiceRuntime.shared.action != nil)
+failedUndoRead.failNextAfterRead = true
+VoiceRuntime.shared.action?()
+precondition(failedUndoRead.documentContextBeforeInput == "原文你好")
 """,
     )
 
