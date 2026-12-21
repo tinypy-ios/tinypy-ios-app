@@ -1,13 +1,13 @@
 import Foundation
 
 enum SyncFailure: Error {
-  case address, invalidData, conflict, unavailable
+  case address, invalidData, tooLarge, conflict, unavailable
 }
 
 enum SyncProtocol {
   static let textLimit = 512 * 1024
   static let wordsLimit = 64 * 1024
-  static let dictionaryLimit = 8 * 1024 * 1024
+  static let dictionaryLimit = 4 * 1024 * 1024
   static let deleted = "/api/rime/deleted-phrases"
   static let custom = "/api/rime/custom-phrase"
   static let dictionary = "/api/rime/userdb"

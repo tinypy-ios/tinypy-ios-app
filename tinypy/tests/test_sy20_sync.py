@@ -101,11 +101,34 @@ def test_transport_and_shared_storage_contract():
         and "parts?.host = try" in transport
     )
     assert 'static let wordsFile = "voice_hotwords.txt"' in protocol
+    assert "static let dictionaryLimit = 4 * 1024 * 1024" in protocol
+    assert "case address, invalidData, tooLarge, conflict, unavailable" in protocol
+    assert "response.expectedContentLength <= Int64(limit)" in transport
+    assert "guard data.count < limit else { throw SyncFailure.tooLarge }" in transport
+    assert "func readPeerResults()" in files
+    assert "func writePeerResults(" in files
+    assert "func clearPeerQuarantine(" in files
+    snapshots = (SYNC / "RimeSnapshots.cpp").read_text(encoding="utf-8")
+    assert "constexpr std::uintmax_t kMaxSnapshotBytes = 4 * 1024 * 1024;" in snapshots
+    assert (
+        "constexpr std::uintmax_t kMaxMergeBytesPerStart = 4 * 1024 * 1024;"
+        in snapshots
+    )
     assert 'get: "/" + SyncProtocol.wordsFile' in client
     assert "post: SyncProtocol.hotwords" in client
     assert "files.read(file, limit: limit) == raw" in client
     assert "files.write(current.text, to: files.inbox)" in client
     assert 'files.write(current.text, to: "deleted_phrases.tsv")' not in client
+    peer_loop = client[client.index("for peer in peers {") :]
+    assert "do {" in peer_loop
+    assert peer_loop.index("do {") < peer_loop.index("try await transport.send(")
+    assert "catch SyncFailure.tooLarge {" in peer_loop
+    assert "catch SyncFailure.invalidData {" in peer_loop
+    assert 'recordPeerOutcome(peer.id, status: "oversized")' in peer_loop
+    assert 'recordPeerOutcome(peer.id, status: "failed")' in peer_loop
+    assert "if saved?.hash == hash && quarantined {" in peer_loop
+    assert "files.clearPeerQuarantine(peer.id)" in peer_loop
+    assert "results.removeValue(forKey: peer.id)" in peer_loop
 
 
 def test_swift_wire_protocol(tmp_path):

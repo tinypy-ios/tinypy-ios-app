@@ -112,12 +112,13 @@ struct SyncTransport {
       request.setValue(host + (origin.port.map { ":\($0)" } ?? ""), forHTTPHeaderField: "Host")
     }
     let (bytes, response) = try await session.bytes(for: request)
-    guard let http = response as? HTTPURLResponse, [200, 304, 404, 409].contains(http.statusCode),
-      response.expectedContentLength <= Int64(limit)
+    guard let http = response as? HTTPURLResponse, [200, 304, 404, 409].contains(http.statusCode)
     else { throw SyncFailure.unavailable }
+    guard response.expectedContentLength <= Int64(limit) else { throw SyncFailure.tooLarge }
     var data = Data()
     for try await byte in bytes {
-      guard data.count < limit, byte != 0 else { throw SyncFailure.invalidData }
+      guard data.count < limit else { throw SyncFailure.tooLarge }
+      guard byte != 0 else { throw SyncFailure.invalidData }
       data.append(byte)
     }
     guard let text = String(data: data, encoding: .utf8) else { throw SyncFailure.invalidData }

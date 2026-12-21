@@ -520,8 +520,9 @@ def test_merge_crash_loop_drops_request_keeps_peers_and_bounds_start(
     assert peer_file.exists()
     assert (queue / "merge_result").read_text(encoding="utf-8").strip() == "aborted"
 
-    # 2. Two consecutive soft failures (corrupt snapshot): attempt 1 keeps requested,
-    #    attempt 2 drops requested, keeps peer file, records aborted.
+    # 2. Two consecutive soft failures (corrupt snapshot): attempt 1 keeps requested
+    #    and marks peer retry; attempt 2 quarantines the peer by itself, drops requested,
+    #    records per-peer failed and overall aborted.
     corrupt = tmp_path / "corrupt"
     (corrupt / ".tinypy-sync").mkdir(parents=True)
     assert _run_native(tmp_path, dll, "seed", corrupt)
@@ -535,15 +536,27 @@ def test_merge_crash_loop_drops_request_keeps_peers_and_bounds_start(
 
     assert not _run_native(tmp_path, dll, "sync", corrupt)
     assert (c_queue / "requested").exists()
-    assert (c_queue / "attempts").read_text(encoding="utf-8").strip() == "1"
+    assert (
+        (c_queue / "pending" / "bad_peer" / "attempts")
+        .read_text(encoding="utf-8")
+        .split()[0]
+        == "1"
+    )
     assert (c_queue / "merge_result").read_text(encoding="utf-8").strip() == "failed"
+    assert (c_queue / "peer_results").read_text(encoding="utf-8").strip() == (
+        "bad_peer\tretry"
+    )
     assert bad_peer.exists()
 
     assert not _run_native(tmp_path, dll, "sync", corrupt)
     assert not (c_queue / "requested").exists()
     assert not (c_queue / "attempts").exists()
+    assert not bad_peer.exists()
+    assert (c_queue / "quarantine" / "bad_peer" / SNAPSHOT).exists()
     assert (c_queue / "merge_result").read_text(encoding="utf-8").strip() == "aborted"
-    assert bad_peer.exists()
+    assert (c_queue / "peer_results").read_text(encoding="utf-8").strip() == (
+        "bad_peer\tfailed"
+    )
 
     # 3. Per-start peer count bound (kMaxPeersPerStart = 4): 6 peers split across 2 starts.
     many = tmp_path / "many"
@@ -614,8 +627,139 @@ def test_merge_crash_loop_drops_request_keeps_peers_and_bounds_start(
     assert not _run_native(tmp_path, dll, "sync", sized)
     assert not (s_queue / "requested").exists()
     assert not (s_queue / "attempts").exists()
-    assert huge.exists()
+    assert not huge.exists()
+    assert (s_queue / "quarantine" / "too_big" / SNAPSHOT).exists()
     assert (s_queue / "merge_result").read_text(encoding="utf-8").strip() == "oversized"
+    assert (s_queue / "peer_results").read_text(encoding="utf-8").splitlines() == [
+        "big_1\tok",
+        "big_2\tok",
+        "too_big\toversized",
+    ]
+
+
+def test_one_bad_peer_never_blocks_later_peers_and_retries_on_new_file(
+    tmp_path: Path,
+) -> None:
+    dll, _ = _compile_bridge(tmp_path)
+
+    root = tmp_path / "three_peers"
+    queue = root / ".tinypy-sync"
+    queue.mkdir(parents=True)
+    assert _run_native(tmp_path, dll, "seed", root)
+
+    def peer_results() -> dict[str, str]:
+        text = (queue / "peer_results").read_text(encoding="utf-8")
+        return dict(line.split("\t", 1) for line in text.splitlines() if "\t" in line)
+
+    # Three peers in sorted order: too large first, broken second, good third.
+    huge = queue / "pending" / "01_huge" / SNAPSHOT
+    broken = queue / "pending" / "02_broken" / SNAPSHOT
+    good = queue / "pending" / "03_good" / SNAPSHOT
+    for p in (huge, broken, good):
+        p.parent.mkdir(parents=True, exist_ok=True)
+    huge.write_text(
+        _make_snapshot([("hg", "huge_word")], pad_bytes=4_300_000),
+        encoding="utf-8",
+        newline="\n",
+    )
+    broken.write_text(
+        "# Rime user dictionary\n#@/db_name\t../evil\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    good.write_text(
+        _make_snapshot([("gd", "good_word")]),
+        encoding="utf-8",
+        newline="\n",
+    )
+    (queue / "requested").write_text("1\n", encoding="utf-8")
+
+    # Start 1: 01_huge quarantined immediately, 02_broken kept for one retry, 03_good merged!
+    assert not _run_native(tmp_path, dll, "sync", root)
+    assert not huge.exists()
+    assert (queue / "quarantine" / "01_huge" / SNAPSHOT).exists()
+    assert broken.exists()
+    assert not good.exists()
+    assert (queue / "requested").exists()
+    assert peer_results() == {
+        "01_huge": "oversized",
+        "02_broken": "retry",
+        "03_good": "ok",
+    }
+    device = (queue / "device").read_text(encoding="utf-8").strip()
+    exported = (root / "sync" / device / SNAPSHOT).read_text(encoding="utf-8")
+    assert "good_word" in exported and "huge_word" not in exported
+
+    # Start 2: 02_broken fails its second attempt and is quarantined by itself; queue clears.
+    assert not _run_native(tmp_path, dll, "sync", root)
+    assert not broken.exists()
+    assert (queue / "quarantine" / "02_broken" / SNAPSHOT).exists()
+    assert not (queue / "requested").exists()
+    assert peer_results() == {
+        "01_huge": "oversized",
+        "02_broken": "failed",
+        "03_good": "ok",
+    }
+
+    # Start 3: a different, valid file arrives for both 01_huge and 02_broken -> retried & merged.
+    for peer_name, code, word in (
+        ("01_huge", "hf", "huge_fixed_word"),
+        ("02_broken", "bf", "broken_fixed_word"),
+    ):
+        target = queue / "pending" / peer_name / SNAPSHOT
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            _make_snapshot([(code, word)]),
+            encoding="utf-8",
+            newline="\n",
+        )
+    (queue / "requested").write_text("1\n", encoding="utf-8")
+
+    assert _run_native(tmp_path, dll, "sync", root)
+    assert not (queue / "requested").exists()
+    assert not (queue / "quarantine" / "01_huge" / SNAPSHOT).exists()
+    assert not (queue / "quarantine" / "02_broken" / SNAPSHOT).exists()
+    assert peer_results() == {
+        "01_huge": "ok",
+        "02_broken": "ok",
+        "03_good": "ok",
+    }
+    exported = (root / "sync" / device / SNAPSHOT).read_text(encoding="utf-8")
+    assert (
+        "good_word" in exported
+        and "huge_fixed_word" in exported
+        and "broken_fixed_word" in exported
+    )
+
+    # Start 4: a peer whose per-peer attempts already hit 2 (simulated OOM crash loop) is
+    # quarantined without blocking a healthy peer behind it.
+    crashed = queue / "pending" / "01_crashed" / SNAPSHOT
+    healthy = queue / "pending" / "02_healthy" / SNAPSHOT
+    for p in (crashed, healthy):
+        p.parent.mkdir(parents=True, exist_ok=True)
+    crashed.write_text(
+        _make_snapshot([("cr", "crash_word")]),
+        encoding="utf-8",
+        newline="\n",
+    )
+    (crashed.parent / "attempts").write_text("2\n", encoding="utf-8")
+    healthy.write_text(
+        _make_snapshot([("hl", "healthy_word")]),
+        encoding="utf-8",
+        newline="\n",
+    )
+    (queue / "requested").write_text("1\n", encoding="utf-8")
+
+    assert not _run_native(tmp_path, dll, "sync", root)
+    assert not crashed.exists()
+    assert (queue / "quarantine" / "01_crashed" / SNAPSHOT).exists()
+    assert not healthy.exists()
+    assert not (queue / "requested").exists()
+    results = peer_results()
+    assert results["01_crashed"] == "failed"
+    assert results["02_healthy"] == "ok"
+    exported = (root / "sync" / device / SNAPSHOT).read_text(encoding="utf-8")
+    assert "healthy_word" in exported and "crash_word" not in exported
 
 
 if __name__ == "__main__":

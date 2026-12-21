@@ -174,11 +174,19 @@ struct TinyPyRimeSyncClient {
 
   private func snapshot(_ raw: String) throws -> String {
     let text = SyncProtocol.normalize(raw)
+    guard text.utf8.count <= SyncProtocol.dictionaryLimit else { throw SyncFailure.tooLarge }
     let names = text.split(separator: "\n").filter { $0.hasPrefix("#") && $0.contains("db_name") }
-    guard text.hasPrefix("# Rime user dictionary\n"), names == ["#@/db_name\trime_ice"],
-      text.utf8.count <= SyncProtocol.dictionaryLimit
+    guard text.hasPrefix("# Rime user dictionary\n"), names == ["#@/db_name\trime_ice"]
     else { throw SyncFailure.invalidData }
     return text
+  }
+
+  private func recordPeerOutcome(_ peerID: String, status: String) {
+    try? files.coordinated {
+      var results = (try? files.readPeerResults()) ?? [:]
+      results[peerID] = status
+      try files.writePeerResults(results)
+    }
   }
 
   private func syncDictionary() async throws -> String {
@@ -204,35 +212,88 @@ struct TinyPyRimeSyncClient {
       }
     }
     var staged = 0
+    var downloadErrors = 0
     let peers = try await inventory()
     guard peers.count <= 64 else { throw SyncFailure.invalidData }
     for peer in peers {
-      guard SyncProtocol.device(peer.id) else { throw SyncFailure.invalidData }
+      guard SyncProtocol.device(peer.id) else {
+        downloadErrors += 1
+        continue
+      }
       if peer.id.lowercased() == device?.lowercased() { continue }
       let key = "\(path)/\(peer.id)/\(file)"
       let saved = baseline(key)
       if let saved, saved.tag == peer.etag && !saved.tag.isEmpty { continue }
       let tag = saved?.tag.isEmpty == false ? saved?.tag : nil
-      let result = try await transport.send(key, tag: tag, limit: limit)
-      if result.status == 304 && tag != nil { continue }
-      guard result.status == 200 else { throw SyncFailure.unavailable }
-      let text = try snapshot(result.body)
-      try files.coordinated {
-        let target = "\(files.queue)/pending/\(peer.id)/\(file)"
-        try files.write(text, to: target, limit: limit)
-        try files.write("1\n", to: files.queue + "/requested")
+      do {
+        let result = try await transport.send(key, tag: tag, limit: limit)
+        if result.status == 304 && tag != nil { continue }
+        guard result.status == 200 else { throw SyncFailure.unavailable }
+        let text = try snapshot(result.body)
+        let hash = digest(text)
+        let unchangedQuarantined = try files.coordinated { () -> Bool in
+          var results = (try? files.readPeerResults()) ?? [:]
+          let status = results[peer.id]
+          let hasQuarantine = files.exists("\(files.queue)/quarantine/\(peer.id)/\(file)")
+          let quarantined = hasQuarantine || status == "failed" || status == "oversized"
+          if saved?.hash == hash && quarantined {
+            return true
+          }
+          files.clearPeerQuarantine(peer.id)
+          if results.removeValue(forKey: peer.id) != nil {
+            try files.writePeerResults(results)
+          }
+          let target = "\(files.queue)/pending/\(peer.id)/\(file)"
+          try files.write(text, to: target, limit: limit)
+          try files.write("1\n", to: files.queue + "/requested")
+          return false
+        }
+        try remember(key, tag: result.tag ?? peer.etag ?? "", hash: hash)
+        if !unchangedQuarantined { staged += 1 }
+      } catch SyncFailure.tooLarge {
+        recordPeerOutcome(peer.id, status: "oversized")
+        if let etag = peer.etag, !etag.isEmpty {
+          try? remember(key, tag: etag, hash: "")
+        }
+      } catch SyncFailure.invalidData {
+        recordPeerOutcome(peer.id, status: "failed")
+        if let etag = peer.etag, !etag.isEmpty {
+          try? remember(key, tag: etag, hash: "")
+        }
+      } catch {
+        downloadErrors += 1
       }
-      try remember(key, tag: result.tag ?? peer.etag ?? "", hash: digest(text))
-      staged += 1
     }
     let upload = uploaded ? "已上传本机词库快照。" : ""
     let download = staged > 0 ? "已下载 \(staged) 台设备的词库。" : ""
-    let (failed, mergeResult) = try files.coordinated {
+    let (failed, mergeResult, peerResults) = try files.coordinated {
       (
         try files.read(files.queue + "/failed") != nil,
         try files.read(files.queue + "/merge_result")?
-          .trimmingCharacters(in: .whitespacesAndNewlines)
+          .trimmingCharacters(in: .whitespacesAndNewlines),
+        (try? files.readPeerResults()) ?? [:]
       )
+    }
+    let oversizedPeers = peerResults.values.filter { $0 == "oversized" }.count
+    let failedPeers = peerResults.values.filter { $0 == "failed" }.count
+    var notes = [String]()
+    if downloadErrors > 0 {
+      notes.append("有 \(downloadErrors) 台设备的词库未能下载。")
+    }
+    if oversizedPeers > 0 || failedPeers > 0 {
+      var parts = [String]()
+      if oversizedPeers > 0 { parts.append("\(oversizedPeers) 台超过 4 MB") }
+      if failedPeers > 0 { parts.append("\(failedPeers) 台合并失败") }
+      notes.append("有\(parts.joined(separator: "、"))的词库已单独搁置，不影响其他设备。")
+    }
+    if !notes.isEmpty {
+      let tail: String
+      if staged > 0 || mergeResult == "partial" {
+        tail = "键盘下次启动时会合并其余词库。"
+      } else {
+        tail = "其他设备换新文件后会重新尝试。"
+      }
+      return upload + download + notes.joined() + tail
     }
     if mergeResult == "aborted" {
       return upload + download + "上次合并词库连续 2 次未完成，已停止重试，文件已保留。"

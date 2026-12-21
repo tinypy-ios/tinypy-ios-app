@@ -172,6 +172,147 @@ REQUIRED_REASON_PATTERNS = {
 }
 USER_DEFAULTS_STANDARD_RE = re.compile(r"\bUserDefaults\.standard\b|@AppStorage\b|\bNSUserDefaults\.standard\b")
 USER_DEFAULTS_SUITE_RE = re.compile(r"\b(?:UserDefaults|NSUserDefaults)\s*\(\s*suiteName\s*:")
+BOOT_TIME_ABSOLUTE_DATE_RE = re.compile(
+    r"\bsystemUptime\b.*?\bDate\s*\(|\bDate\s*\([^)]*\bsystemUptime\b",
+    re.DOTALL,
+)
+CMAKE_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(([^()]*)\)", re.DOTALL)
+CMAKE_FIRST_PARTY_LISTS = (
+    "CMakeLists.txt",
+    "common/CMakeLists.txt",
+    "src/CMakeLists.txt",
+    "keyboard/CMakeLists.txt",
+    "uipanel/CMakeLists.txt",
+    "iosfrontend/CMakeLists.txt",
+    "iosnotifications/CMakeLists.txt",
+    "ipc/CMakeLists.txt",
+    "protocol/CMakeLists.txt",
+)
+
+
+def _strip_cmake_comments(text):
+    return "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+
+
+def _tokenize_cmake(args_text):
+    tokens = []
+    for match in re.finditer(r'"([^"]*)"|(\S+)', args_text):
+        tokens.append(match.group(1) if match.group(1) is not None else match.group(2))
+    return tokens
+
+
+def _cmake_target_sources(root=REPO_ROOT):
+    """Resolve the first-party source files CMake puts into app, keyboard, and framework."""
+    direct_sources = {}
+    linked_libs = {}
+    addon_targets = {}
+    var_globs = {}
+
+    def resolve_source(cmake_dir, token):
+        if token in ("STATIC", "SHARED", "MODULE", "OBJECT", "INTERFACE", "MACOSX_BUNDLE", "WIN32", "EXCLUDE_FROM_ALL"):
+            return []
+        if token.startswith("${") and token.endswith("}"):
+            var = token[2:-1]
+            return var_globs.get((cmake_dir, var), [])
+        resolved = token.replace("${PROJECT_SOURCE_DIR}", str(root)).replace(
+            "${CMAKE_CURRENT_SOURCE_DIR}", str(cmake_dir)
+        )
+        if "${" in resolved or "$<" in resolved:
+            return []
+        path = Path(resolved)
+        if not path.is_absolute():
+            path = cmake_dir / path
+        path = path.resolve()
+        if path.suffix not in FIRST_PARTY_SUFFIXES:
+            return []
+        try:
+            rel = path.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            return []
+        return [rel] if path.is_file() else []
+
+    for rel_cmake in CMAKE_FIRST_PARTY_LISTS:
+        cmake_path = root / rel_cmake
+        cmake_dir = cmake_path.parent
+        text = _strip_cmake_comments(cmake_path.read_text(encoding="utf-8"))
+        for match in CMAKE_CALL_RE.finditer(text):
+            cmd = match.group(1).lower()
+            tokens = _tokenize_cmake(match.group(2))
+            if not tokens:
+                continue
+            if cmd == "file" and len(tokens) >= 3 and tokens[0].upper() == "GLOB":
+                var_name = tokens[1]
+                patterns = [t for t in tokens[2:] if t != "CONFIGURE_DEPENDS"]
+                matched = []
+                for pat in patterns:
+                    for p in sorted(cmake_dir.glob(pat)):
+                        if p.is_file() and p.suffix in FIRST_PARTY_SUFFIXES:
+                            matched.append(p.resolve().relative_to(root.resolve()).as_posix())
+                var_globs[(cmake_dir, var_name)] = matched
+            elif cmd in ("add_library", "add_executable", "add_fcitx5_addon"):
+                target = tokens[0]
+                files = []
+                for tok in tokens[1:]:
+                    files.extend(resolve_source(cmake_dir, tok))
+                direct_sources.setdefault(target, []).extend(files)
+            elif cmd == "target_sources" and len(tokens) >= 3:
+                target = tokens[0]
+                for tok in tokens[1:]:
+                    if tok in ("PRIVATE", "PUBLIC", "INTERFACE"):
+                        continue
+                    if tok == "${TINYPY_VOICE_RELAY_SOURCE}":
+                        relay = root / "src/Voice/EmbeddedRelay.swift"
+                        if relay.is_file():
+                            direct_sources.setdefault(target, []).append("src/Voice/EmbeddedRelay.swift")
+                        continue
+                    direct_sources.setdefault(target, []).extend(resolve_source(cmake_dir, tok))
+            elif cmd == "target_link_libraries" and len(tokens) >= 2:
+                target = tokens[0]
+                for tok in tokens[1:]:
+                    if tok in ("PRIVATE", "PUBLIC", "INTERFACE") or tok.startswith("-") or "$<" in tok:
+                        continue
+                    linked_libs.setdefault(target, []).append(tok)
+            elif cmd == "fcitx5_get_addon_targets" and len(tokens) >= 2:
+                addon_targets[tokens[0]] = tokens[1:]
+            elif cmd == "fcitx5_import_addons" and len(tokens) >= 2:
+                target = tokens[0]
+                if "ADDONS" in tokens:
+                    idx = tokens.index("ADDONS")
+                    for tok in tokens[idx + 1:]:
+                        if tok.startswith("${") and tok.endswith("}"):
+                            linked_libs.setdefault(target, []).extend(addon_targets.get(tok[2:-1], []))
+                        else:
+                            linked_libs.setdefault(target, []).append(tok)
+
+    # Map CMake addon directory names (iosnotifications -> notifications) to add_fcitx5_addon names.
+    addon_aliases = {"iosnotifications": "notifications"}
+
+    def collect(root_target, *, follow_shared=False):
+        visited = set()
+        files = set()
+        stack = [root_target]
+        while stack:
+            name = stack.pop()
+            canonical = name if name in direct_sources or name in linked_libs else addon_aliases.get(name, name)
+            if canonical in visited:
+                continue
+            visited.add(canonical)
+            files.update(direct_sources.get(canonical, []))
+            for dep in linked_libs.get(canonical, []):
+                if not follow_shared and dep == "FcitxRuntime":
+                    continue
+                stack.append(dep)
+        return sorted(files)
+
+    targets = {
+        "app": collect("${BUNDLE_NAME}"),
+        "keyboard": collect("${extension}"),
+        "framework": collect("FcitxRuntime"),
+    }
+    return {
+        name: [(rel, (root / rel).read_text(encoding="utf-8", errors="ignore")) for rel in rels]
+        for name, rels in targets.items()
+    }
 
 
 def _detect_required_reason_categories(sources):
@@ -182,6 +323,28 @@ def _detect_required_reason_categories(sources):
             if pattern.search(stripped):
                 used.setdefault(category, []).append(rel)
     return used
+
+
+def _detect_required_reasons(sources):
+    """Detect specific required-reason codes implied by source usage."""
+    reasons = {}
+    for rel, text in sources:
+        stripped = COMMENT_RE.sub("", text)
+        if REQUIRED_REASON_PATTERNS["NSPrivacyAccessedAPICategoryFileTimestamp"].search(stripped):
+            reasons.setdefault("NSPrivacyAccessedAPICategoryFileTimestamp", set()).add("C617.1")
+        if REQUIRED_REASON_PATTERNS["NSPrivacyAccessedAPICategorySystemBootTime"].search(stripped):
+            cat = reasons.setdefault("NSPrivacyAccessedAPICategorySystemBootTime", set())
+            if BOOT_TIME_ABSOLUTE_DATE_RE.search(stripped):
+                cat.add("8FFB.1")
+            else:
+                cat.add("35F9.1")
+        if REQUIRED_REASON_PATTERNS["NSPrivacyAccessedAPICategoryActiveKeyboards"].search(stripped):
+            reasons.setdefault("NSPrivacyAccessedAPICategoryActiveKeyboards", set()).add("3EC4.1")
+        if USER_DEFAULTS_STANDARD_RE.search(stripped):
+            reasons.setdefault("NSPrivacyAccessedAPICategoryUserDefaults", set()).add("CA92.1")
+        if USER_DEFAULTS_SUITE_RE.search(stripped):
+            reasons.setdefault("NSPrivacyAccessedAPICategoryUserDefaults", set()).add("1C8F.1")
+    return reasons
 
 
 def _first_party_sources(root=REPO_ROOT):
@@ -208,6 +371,20 @@ def _undeclared_required_reason_categories(manifest_data, sources):
         if not declared.get(category)
     }
     return missing, declared, used
+
+
+def _undeclared_required_reasons(manifest_data, sources):
+    declared = {
+        item["NSPrivacyAccessedAPIType"]: set(item["NSPrivacyAccessedAPITypeReasons"])
+        for item in manifest_data.get("NSPrivacyAccessedAPITypes", [])
+    }
+    needed = _detect_required_reasons(sources)
+    missing = {}
+    for category, codes in needed.items():
+        absent = codes - declared.get(category, set())
+        if absent:
+            missing[category] = sorted(absent)
+    return missing, declared, needed
 
 
 def test_privacy_manifest_declares_sources_and_can_be_added_to_both_targets(tmp_path):
@@ -242,24 +419,54 @@ def test_privacy_manifest_declares_sources_and_can_be_added_to_both_targets(tmp_
     assert (app / "PrivacyInfo.xcprivacy").read_bytes() == manifest.read_bytes()
     assert (extension / "PrivacyInfo.xcprivacy").read_bytes() == manifest.read_bytes()
     assert (framework / "PrivacyInfo.xcprivacy").read_bytes() == framework_manifest.read_bytes()
+    fw_data = plistlib.loads(framework_manifest.read_bytes())
+    fw_entries = {
+        item["NSPrivacyAccessedAPIType"]: item["NSPrivacyAccessedAPITypeReasons"]
+        for item in fw_data["NSPrivacyAccessedAPITypes"]
+    }
+    assert set(fw_entries["NSPrivacyAccessedAPICategorySystemBootTime"]) == {"35F9.1", "8FFB.1"}
 
 
 def test_privacy_manifest_covers_every_required_reason_api_used_in_first_party_code():
-    manifest_data = plistlib.loads((ROOT / "signing" / "PrivacyInfo.xcprivacy").read_bytes())
-    sources = _first_party_sources()
-    missing, declared, used = _undeclared_required_reason_categories(manifest_data, sources)
-    assert not missing, f"Used required-reason API categories missing from PrivacyInfo.xcprivacy: {missing}"
-    assert set(used) == {
+    app_manifest = plistlib.loads((ROOT / "signing" / "PrivacyInfo.xcprivacy").read_bytes())
+    framework_manifest = plistlib.loads(
+        (ROOT / "signing" / "PrivacyInfo.framework.xcprivacy").read_bytes()
+    )
+    target_sources = _cmake_target_sources()
+    assert target_sources["app"] and target_sources["keyboard"] and target_sources["framework"]
+    framework_paths = {rel for rel, _ in target_sources["framework"]}
+    app_paths = {rel for rel, _ in target_sources["app"]}
+    keyboard_paths = {rel for rel, _ in target_sources["keyboard"]}
+    assert "uipanel/KeyTouchGesture.swift" in framework_paths
+    assert "uipanel/KeyTouchGesture.swift" not in app_paths
+    assert "uipanel/KeyTouchGesture.swift" not in keyboard_paths
+
+    target_manifests = {
+        "app": app_manifest,
+        "keyboard": app_manifest,
+        "framework": framework_manifest,
+    }
+    for target, sources in target_sources.items():
+        manifest_data = target_manifests[target]
+        missing_cats, _, _ = _undeclared_required_reason_categories(manifest_data, sources)
+        assert not missing_cats, (
+            f"Target {target!r} uses undeclared privacy categories: {missing_cats}"
+        )
+        missing_reasons, _, _ = _undeclared_required_reasons(manifest_data, sources)
+        assert not missing_reasons, (
+            f"Target {target!r} uses undeclared privacy reasons: {missing_reasons}"
+        )
+
+    # Confirm the expected per-target categories are actually detected from CMake sources.
+    assert set(_detect_required_reasons(target_sources["app"])) == {
         "NSPrivacyAccessedAPICategoryFileTimestamp",
-        "NSPrivacyAccessedAPICategorySystemBootTime",
         "NSPrivacyAccessedAPICategoryActiveKeyboards",
         "NSPrivacyAccessedAPICategoryUserDefaults",
     }
-    joined = "\n".join(COMMENT_RE.sub("", text) for _, text in sources)
-    if USER_DEFAULTS_STANDARD_RE.search(joined):
-        assert "CA92.1" in declared["NSPrivacyAccessedAPICategoryUserDefaults"]
-    if USER_DEFAULTS_SUITE_RE.search(joined):
-        assert "1C8F.1" in declared["NSPrivacyAccessedAPICategoryUserDefaults"]
+    fw_reasons = _detect_required_reasons(target_sources["framework"])
+    assert "8FFB.1" in fw_reasons["NSPrivacyAccessedAPICategorySystemBootTime"]
+    assert fw_reasons["NSPrivacyAccessedAPICategoryUserDefaults"] == {"CA92.1", "1C8F.1"}
+    assert "C617.1" in fw_reasons["NSPrivacyAccessedAPICategoryFileTimestamp"]
 
 
 def test_required_reason_api_detector_catches_undeclared_categories():
@@ -278,6 +485,28 @@ def test_required_reason_api_detector_catches_undeclared_categories():
     }
     assert "NSPrivacyAccessedAPICategoryUserDefaults" not in missing
 
+    # A target converting systemUptime to Date must declare 8FFB.1, not just 35F9.1.
+    boot_only_35f9 = {
+        "NSPrivacyAccessedAPITypes": [
+            {
+                "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategorySystemBootTime",
+                "NSPrivacyAccessedAPITypeReasons": ["35F9.1"],
+            }
+        ]
+    }
+    missing_reasons, _, _ = _undeclared_required_reasons(
+        boot_only_35f9,
+        [
+            (
+                "uipanel/FakeTouch.swift",
+                "let age = ProcessInfo.processInfo.systemUptime - t\nreturn Date(timeIntervalSinceNow: -age)",
+            )
+        ],
+    )
+    assert missing_reasons == {
+        "NSPrivacyAccessedAPICategorySystemBootTime": ["8FFB.1"]
+    }
+
 
 def test_privacy_copy_permission_texts_and_ui_labels():
     plist = plistlib.loads((REPO_ROOT / "cmake/MacOSXBundleInfo.plist.in").read_bytes())
@@ -287,9 +516,24 @@ def test_privacy_copy_permission_texts_and_ui_labels():
 
     about = (REPO_ROOT / "src/AboutView.swift").read_text(encoding="utf-8")
     assert 'Section("隐私")' in about
-    assert "不会发往任何外部服务器" in about
+    assert "删词记录都在本机处理，不会发往任何外部服务器" not in about
+    assert "打字" in about and "不会发往任何外部服务器" in about
     assert "Google" in about and "苹果听写" in about
+    assert "多设备同步" in about and "自定义短语" in about and "语音热词" in about
+    assert "AI 润色" in about and "不会随 Google" in about
     assert "发给发包人" not in about
+
+    readme_en = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "BUILD_NUMBER" in readme_en and "RELEASE_DATE" in readme_en
+    assert "never with Google voice recognition" in readme_en
+    assert "always available from the long-press menu" not in readme_en
+    assert "actually inserted" in readme_en
+
+    readme_zh = (REPO_ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
+    assert "BUILD_NUMBER" in readme_zh and "RELEASE_DATE" in readme_zh
+    assert "不会随 Google 语音识别发送" in readme_zh
+    assert "长按「中／英」键随时可切简／繁" not in readme_zh
+    assert "真正插进输入框" in readme_zh
 
     home = (REPO_ROOT / "src/TinyPYHomeView.swift").read_text(encoding="utf-8")
     assert 'NavigationLink("同步配置"' not in home
