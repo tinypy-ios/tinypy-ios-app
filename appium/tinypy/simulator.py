@@ -761,6 +761,10 @@ def boot_simulator(
         wait_for_boot(udid)
         announce(f"Simulator {udid} booted in {time.monotonic() - started:.1f}s")
         simctl("install", udid, str(app), timeout=600)
+        # Grant the microphone up front: a voice hold otherwise leaves the system
+        # prompt over the app's recorder sheet, and no scenario tests the prompt.
+        with suppress(RuntimeError, subprocess.SubprocessError):
+            simctl("privacy", udid, "grant", "microphone", bundle_id, timeout=60)
         installed = Path(
             simctl("get_app_container", udid, bundle_id, "app", timeout=300)
         )

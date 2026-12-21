@@ -364,8 +364,15 @@ class ScreenRun:
         """Close what a voice hold leaves over the app: the microphone prompt and the
         app's recorder sheet (the keyboard hands recording to the app after 3 s)."""
         driver = self.driver
+        # The microphone prompt belongs to the system, not the app: switch_to.alert
+        # does not reach it on iOS 27, mobile: alert does.
         with wda_recovery.suppress_non_wda(WebDriverException):
-            driver.switch_to.alert.accept()
+            driver.execute_script(
+                "mobile: alert", {"action": "accept", "buttonLabel": "Allow"}
+            )
+        with wda_recovery.suppress_non_wda(WebDriverException):
+            if typing.by_id(driver, "Allow"):
+                typing.element(driver, "Allow").click()
         if typing.by_id(driver, "完成并插入"):
             typing.element(driver, "取消").click()
             self.until(
