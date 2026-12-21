@@ -180,7 +180,7 @@ def test_swift_actual_undo_with_a_fake_document(tmp_path):
         "voice_undo",
         destination
         + """
-@MainActor var fakeProxyReadFailures: UInt = 0
+var fakeProxyReadFailures: UInt = 0
 @MainActor func TinyPYProxyReadFailures() -> UInt { fakeProxyReadFailures }
 
 @MainActor
