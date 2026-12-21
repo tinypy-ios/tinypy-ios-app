@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -13,8 +16,10 @@ namespace fs = std::filesystem;
 constexpr char snapshot[] = "rime_ice.userdb.txt";
 constexpr char attemptsFile[] = "attempts";
 constexpr char resultFile[] = "merge_result";
+constexpr char peerResultsFile[] = "peer_results";
+constexpr char quarantineDir[] = "quarantine";
 constexpr int kMaxAttempts = 2;
-constexpr std::uintmax_t kMaxSnapshotBytes = 8 * 1024 * 1024;
+constexpr std::uintmax_t kMaxSnapshotBytes = 4 * 1024 * 1024;
 constexpr std::uintmax_t kMaxMergeBytesPerStart = 4 * 1024 * 1024;
 constexpr std::size_t kMaxPeersPerStart = 4;
 
@@ -22,6 +27,12 @@ struct Finish {
     rime_api_t *api;
     ~Finish() { api->finalize(); }
 };
+
+bool validDeviceId(const std::string &id) {
+    return !id.empty() && id.size() <= 64 && id != "unknown" && id[0] != '.' &&
+           id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS"
+                                "TUVWXYZ0123456789._-") == std::string::npos;
+}
 
 bool writeTextAtomic(const fs::path &path, const std::string &text) {
     std::error_code ec;
@@ -54,6 +65,132 @@ int readAttempts(const fs::path &path) {
         return 0;
     }
     return value;
+}
+
+std::string fileFingerprint(const fs::path &path) {
+    std::error_code ec;
+    if (fs::is_symlink(path, ec) || ec || !fs::is_regular_file(path, ec) ||
+        ec) {
+        return {};
+    }
+    const auto size = fs::file_size(path, ec);
+    if (ec || size > kMaxSnapshotBytes) {
+        return {};
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return {};
+    }
+    std::uint64_t hash = 14695981039346656037ULL;
+    char buf[16384];
+    while (in.read(buf, sizeof(buf)) || in.gcount() > 0) {
+        const auto count = in.gcount();
+        for (std::streamsize i = 0; i < count; ++i) {
+            hash ^= static_cast<unsigned char>(buf[i]);
+            hash *= 1099511628211ULL;
+        }
+    }
+    if (in.bad()) {
+        return {};
+    }
+    std::ostringstream out;
+    out << size << ':' << std::hex << hash;
+    return out.str();
+}
+
+int readPeerAttempts(const fs::path &path, const std::string &fingerprint) {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec) || fs::is_symlink(path, ec)) {
+        return 0;
+    }
+    std::ifstream in(path);
+    int value = 0;
+    if (!(in >> value) || value < 0) {
+        return 0;
+    }
+    std::string saved;
+    if (in >> saved) {
+        if (!fingerprint.empty() && saved != fingerprint) {
+            return 0;
+        }
+    }
+    return value;
+}
+
+bool writePeerAttempts(const fs::path &path, int value,
+                       const std::string &fingerprint) {
+    std::string text = std::to_string(value);
+    if (!fingerprint.empty()) {
+        text += ' ';
+        text += fingerprint;
+    }
+    text += '\n';
+    return writeTextAtomic(path, text);
+}
+
+std::map<std::string, std::string> readPeerResults(const fs::path &path) {
+    std::map<std::string, std::string> results;
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec) || fs::is_symlink(path, ec)) {
+        return results;
+    }
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto tab = line.find('\t');
+        if (tab == std::string::npos || tab == 0 || tab + 1 >= line.size()) {
+            continue;
+        }
+        const auto peer = line.substr(0, tab);
+        const auto status = line.substr(tab + 1);
+        if (validDeviceId(peer)) {
+            results[peer] = status;
+        }
+    }
+    return results;
+}
+
+bool writePeerResults(const fs::path &path,
+                      const std::map<std::string, std::string> &results) {
+    std::string text;
+    for (const auto &entry : results) {
+        text += entry.first;
+        text += '\t';
+        text += entry.second;
+        text += '\n';
+    }
+    return writeTextAtomic(path, text);
+}
+
+bool quarantinePeer(const fs::path &queue, const fs::path &peerPath,
+                    const fs::path &file, std::error_code &ec) {
+    const auto qRoot = queue / quarantineDir;
+    const auto destDir = qRoot / peerPath.filename();
+    const auto dest = destDir / snapshot;
+    if (fs::is_symlink(qRoot, ec) || fs::is_symlink(destDir, ec)) {
+        return false;
+    }
+    ec.clear();
+    fs::create_directories(destDir, ec);
+    if (ec) {
+        return false;
+    }
+    fs::remove(dest, ec);
+    ec.clear();
+    fs::rename(file, dest, ec);
+    if (ec) {
+        std::error_code symEc;
+        if (!fs::is_symlink(file, symEc) && !symEc) {
+            ec.clear();
+            fs::copy_file(file, dest, fs::copy_options::overwrite_existing, ec);
+            if (!ec) {
+                fs::remove(file, ec);
+            }
+        }
+    }
+    std::error_code cleanEc;
+    fs::remove(peerPath / attemptsFile, cleanEc);
+    return !ec;
 }
 
 bool validSnapshot(const fs::path &path) {
@@ -93,6 +230,7 @@ extern "C" bool tinypy_sync_snapshots(const char *shared, const char *root) {
     const auto requested = queue / "requested";
     const auto attemptsPath = queue / attemptsFile;
     const auto resultPath = queue / resultFile;
+    const auto peerResultsPath = queue / peerResultsFile;
     std::error_code ec;
     int attempt = 0;
 
@@ -148,15 +286,24 @@ extern "C" bool tinypy_sync_snapshots(const char *shared, const char *root) {
         char directory[4096] = {};
         api->get_user_data_sync_dir(directory, sizeof(directory));
         const auto expected = base / "sync" / id;
-        if (id.empty() || id.size() > 64 || id == "unknown" || id[0] == '.' ||
-            id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS"
-                                 "TUVWXYZ0123456789._-") != std::string::npos ||
-            fs::path(directory) != expected || fs::is_symlink(base / "sync") ||
-            fs::is_symlink(expected) || fs::is_symlink(expected / snapshot)) {
+        if (!validDeviceId(id) || fs::path(directory) != expected ||
+            fs::is_symlink(base / "sync") || fs::is_symlink(expected) ||
+            fs::is_symlink(expected / snapshot)) {
             return failAttempt("failed");
         }
 
+        // Engine init succeeded; per-peer attempt files now isolate peer
+        // crashes.
+        fs::remove(attemptsPath, ec);
+
+        auto peerResults = readPeerResults(peerResultsPath);
         bool deferred = false;
+        bool peerRetryPending = false;
+        bool hadOversized = false;
+        bool hadQuarantinedFailed = false;
+        std::uintmax_t mergedBytes = 0;
+        std::size_t mergedPeers = 0;
+
         const auto pending = queue / "pending";
         if (fs::exists(pending)) {
             std::vector<fs::path> peers;
@@ -170,49 +317,98 @@ extern "C" bool tinypy_sync_snapshots(const char *shared, const char *root) {
             }
             std::sort(peers.begin(), peers.end());
 
-            std::uintmax_t mergedBytes = 0;
-            std::size_t mergedPeers = 0;
             for (const auto &peerPath : peers) {
                 const auto file = peerPath / snapshot;
-                if (peerPath.filename() == id) {
+                const std::string peerId = peerPath.filename().string();
+                const auto peerAttemptsPath = peerPath / attemptsFile;
+                if (peerId == id) {
                     fs::remove(file, ec);
+                    fs::remove(peerAttemptsPath, ec);
                     continue;
                 }
+                if (!validDeviceId(peerId)) {
+                    continue;
+                }
+
                 std::error_code sizeEc;
                 const bool symlink = fs::is_symlink(file, sizeEc);
                 const bool regular =
                     !sizeEc && !symlink && fs::is_regular_file(file, sizeEc);
                 const std::uintmax_t fileSize =
                     regular ? fs::file_size(file, sizeEc) : 0;
-                if (!regular || sizeEc || fileSize > kMaxSnapshotBytes) {
-                    return failAttempt("failed");
+                if (!regular || sizeEc) {
+                    if (symlink) {
+                        fs::remove(file, ec);
+                        fs::remove(peerAttemptsPath, ec);
+                    } else {
+                        quarantinePeer(queue, peerPath, file, ec);
+                    }
+                    peerResults[peerId] = "failed";
+                    hadQuarantinedFailed = true;
+                    continue;
                 }
                 if (fileSize > kMaxMergeBytesPerStart) {
-                    if (mergedPeers > 0) {
-                        deferred = true;
-                        break;
-                    }
-                    if (!validSnapshot(file)) {
-                        return failAttempt("failed");
-                    }
-                    writeTextAtomic(resultPath, "oversized\n");
-                    fs::remove(requested, ec);
-                    fs::remove(attemptsPath, ec);
-                    return false;
+                    quarantinePeer(queue, peerPath, file, ec);
+                    peerResults[peerId] = "oversized";
+                    hadOversized = true;
+                    continue;
                 }
+
+                const std::string fingerprint = fileFingerprint(file);
+                const int priorPeerAttempts =
+                    readPeerAttempts(peerAttemptsPath, fingerprint);
+                if (priorPeerAttempts >= kMaxAttempts) {
+                    quarantinePeer(queue, peerPath, file, ec);
+                    peerResults[peerId] = "failed";
+                    hadQuarantinedFailed = true;
+                    continue;
+                }
+
                 if (mergedPeers >= kMaxPeersPerStart ||
                     mergedBytes + fileSize > kMaxMergeBytesPerStart) {
                     deferred = true;
                     break;
                 }
+
+                const int peerAttempt = priorPeerAttempts + 1;
+                if (!writePeerAttempts(peerAttemptsPath, peerAttempt,
+                                       fingerprint)) {
+                    peerResults[peerId] = "retry";
+                    peerRetryPending = true;
+                    continue;
+                }
+
                 if (!validSnapshot(file) ||
                     !levers->restore_user_dict(file.string().c_str())) {
-                    return failAttempt("failed");
+                    if (peerAttempt >= kMaxAttempts) {
+                        quarantinePeer(queue, peerPath, file, ec);
+                        peerResults[peerId] = "failed";
+                        hadQuarantinedFailed = true;
+                    } else {
+                        peerResults[peerId] = "retry";
+                        peerRetryPending = true;
+                    }
+                    continue;
                 }
+
                 fs::remove(file, ec);
+                fs::remove(peerAttemptsPath, ec);
+                {
+                    std::error_code cleanEc;
+                    const auto oldQuarantine = queue / quarantineDir / peerId;
+                    fs::remove(oldQuarantine / snapshot, cleanEc);
+                    if (fs::is_empty(oldQuarantine, cleanEc) && !cleanEc) {
+                        fs::remove(oldQuarantine, cleanEc);
+                    }
+                }
+                peerResults[peerId] = "ok";
                 mergedBytes += fileSize;
                 mergedPeers += 1;
             }
+        }
+
+        if (!peerResults.empty()) {
+            writePeerResults(peerResultsPath, peerResults);
         }
 
         if (deferred) {
@@ -222,20 +418,46 @@ extern "C" bool tinypy_sync_snapshots(const char *shared, const char *root) {
         }
 
         // The app only reads a completed backup when the device marker exists.
-        fs::remove(queue / "device", ec);
-        if (fs::exists(base / "rime_ice.userdb")) {
-            if (!levers->backup_user_dict("rime_ice") ||
-                !validSnapshot(expected / snapshot)) {
+        if (mergedPeers > 0 || !peerRetryPending) {
+            if (!writeTextAtomic(attemptsPath,
+                                 std::to_string(attempt) + "\n")) {
+                return false;
+            }
+            fs::remove(queue / "device", ec);
+            if (fs::exists(base / "rime_ice.userdb")) {
+                if (!levers->backup_user_dict("rime_ice") ||
+                    !validSnapshot(expected / snapshot)) {
+                    return failAttempt("failed");
+                }
+            }
+            if (!writeTextAtomic(queue / "device", id)) {
                 return failAttempt("failed");
             }
+            fs::remove(attemptsPath, ec);
         }
-        if (!writeTextAtomic(queue / "device", id)) {
-            return failAttempt("failed");
+
+        if (peerRetryPending) {
+            writeTextAtomic(resultPath,
+                            mergedPeers > 0 ? "partial\n" : "failed\n");
+            return false;
         }
+
         fs::remove(requested, ec);
         fs::remove(attemptsPath, ec);
-        writeTextAtomic(resultPath, "ok\n");
-        return true;
+        if (!hadOversized && !hadQuarantinedFailed) {
+            writeTextAtomic(resultPath, "ok\n");
+            return true;
+        }
+        if (hadOversized && !hadQuarantinedFailed && mergedPeers == 0) {
+            writeTextAtomic(resultPath, "oversized\n");
+            return false;
+        }
+        if (hadQuarantinedFailed && !hadOversized && mergedPeers == 0) {
+            writeTextAtomic(resultPath, "aborted\n");
+            return false;
+        }
+        writeTextAtomic(resultPath, "quarantined\n");
+        return false;
     } catch (...) {
         return failAttempt("failed");
     }
