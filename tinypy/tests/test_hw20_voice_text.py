@@ -216,14 +216,17 @@ import Foundation
     let dupRules = Array(repeating: "甲=甲甲", count: 25).joined(separator: "\n")
     let dupHW = HW(dupRules, table: table)
     precondition(dupHW.rules.directed.count == 1)
-    precondition(try dupHW.apply("甲") == "甲甲")
+    let deduplicated = try dupHW.apply("甲")
+    precondition(deduplicated == "甲甲")
     let chain = [
       "甲=乙乙", "乙=丙丙", "丙=丁丁", "丁=戊戊", "戊=己己",
       "己=庚庚", "庚=辛辛", "辛=壬壬", "壬=癸癸", "癸=子子",
     ].joined(separator: "\n")
-    precondition(try HW(chain, table: table).apply("甲") == "甲")
+    let chained = try HW(chain, table: table).apply("甲")
+    precondition(chained == "甲")
     let giantRule = "甲=" + String(repeating: "乙", count: 400)
-    precondition(try HW(giantRule, table: table).apply("甲") == "甲")
+    let giant = try HW(giantRule, table: table).apply("甲")
+    precondition(giant == "甲")
     let manyRules = (0..<600).map { "w\($0)=r\($0)" }.joined(separator: "\n")
     precondition(HW(manyRules, table: table).rules.directed.count <= HW.maxRuleCount)
     // Major 4: runWithOutcome reports failure reason while returning local text.
