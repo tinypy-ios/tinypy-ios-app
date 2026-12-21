@@ -503,3 +503,17 @@ def test_drag_gesture_and_disappearance_cancel_outstanding_shift_presses() -> No
             assert not re.search(r";\s*$", line.split("//", 1)[0]), (
                 f"{rel}:{lineno} ends with semicolon"
             )
+
+
+def test_a_late_view_repeats_no_delete_and_ends_no_recording() -> None:
+    key = (ROOT / "uipanel/Key.swift").read_text(encoding="utf-8")
+    start = key[key.index("func startDelete()") : key.index("func stopDelete()")]
+    assert "let touchSession = vm.touchSession" in start
+    assert start.index("touchSession == vm.touchSession else { return }") < start.index(
+        'client.keyPressed("", "Backspace")'
+    )
+    voice = (ROOT / "keyboard/Voice/VoiceCapture.swift").read_text(encoding="utf-8")
+    press = voice[voice.index("onPress: {") : voice.index("onSwipe:")]
+    assert "pressSession = vm.touchSession" in press
+    release = voice[voice.index("onRelease: {") :][:160]
+    assert "pressSession == vm.touchSession { voice.finish() }" in release

@@ -912,7 +912,13 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   // then the engine keeps the earlier field focused and keys pressed there keep waiting for its
   // identifier, so a composition and fast typing survive a short gap in the same field.
   private func holdKeysForUnidentifiedField() {
-    if unidentifiedFieldReady, focusedDocumentIdentifier == nil { return }
+    // Direct typing goes on only while no earlier key waits: it must not overtake one that was
+    // pressed when the field was known.
+    if unidentifiedFieldReady, focusedDocumentIdentifier == nil, !inputQueue.hasPendingEvents,
+      !inputQueue.hasInFlightReplay
+    {
+      return
+    }
     guard keysFallbackTimer == nil else { return }
     unidentifiedFieldReady = false
     setKeysReady(false)

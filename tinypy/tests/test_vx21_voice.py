@@ -172,6 +172,9 @@ def test_pipeline_memory_timeout_and_local_fallback_contract() -> None:
     after_polish = outcome_fn.split("let terms = hotwords.rules.vocabularyTerms", 1)[1]
     assert "return VoicePolishOutcome(text: local" in after_polish
     assert "return VoicePolishOutcome(text: text" not in after_polish
+    sane, failed = after_polish.split("isSanePolish", 1)[1].split("} catch {", 1)
+    assert re.findall(r"text: (\w+)", sane.split("return", 1)[1]) == ["local", "result"]
+    assert re.findall(r"text: (\w+)", failed) == ["local", "local"]
 
 
 # ---------------------------------------------------------------------------

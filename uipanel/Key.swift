@@ -376,12 +376,14 @@ struct BackspaceView: View {
   func startDelete() {
     stopDelete()
     let session = UUID()
+    let touchSession = vm.touchSession
     deleteSession = session
     didRepeatDelete = false
     deleteTimer = Timer.scheduledTimer(withTimeInterval: keyRepeatInterval, repeats: true) { _ in
       Task { @MainActor in
         // Ignore repeats queued before sliding, release, or a new press stopped this session.
-        guard deleteSession == session else { return }
+        // A keyboard that is going away must not delete in the field of the next one.
+        guard deleteSession == session, touchSession == vm.touchSession else { return }
         didRepeatDelete = true
         client.keyPressed("", "Backspace")
         vm.resetLayerIfNotLocked()

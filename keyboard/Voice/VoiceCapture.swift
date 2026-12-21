@@ -999,6 +999,9 @@ private struct VoiceWebViewHost: UIViewRepresentable {
 struct VoiceKeyView: View {
   @Environment(\.colorScheme) private var colorScheme
   @ObservedObject private var voice = VoiceRuntime.shared
+  // The keyboard appearance the finger went down in: a late release must not end a recording
+  // the next keyboard has begun.
+  @State private var pressSession = -1
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -1020,9 +1023,14 @@ struct VoiceKeyView: View {
         pressedBackground: colors.pressedBackground,
         foreground: colors.foreground, shadow: getShadow(colorScheme),
         action: GestureAction(
-          onPress: { voice.start() },
+          onPress: {
+            pressSession = vm.touchSession
+            voice.start()
+          },
           onSwipe: { direction in if direction == .up { voice.cancel() } },
-          onRelease: { if TinyPYVoice.useRelay { voice.finish() } }
+          onRelease: {
+            if TinyPYVoice.useRelay, pressSession == vm.touchSession { voice.finish() }
+          }
         ),
         pressedForeground: colors.pressedForeground)
   }

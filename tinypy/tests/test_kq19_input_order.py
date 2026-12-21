@@ -469,6 +469,36 @@ def test_known_presses_never_disappear_in_a_gap_between_callbacks(
     assert m.drops == []
 
 
+@pytest.mark.parametrize("first, expected", [("Backspace", ""), ("a", "Qa")])
+def test_direct_typing_never_overtakes_a_waiting_key(first, expected):
+    """Direct typing was on, A became known, its key still waits for the confirming read, and the
+    identifier goes missing again: nothing may be typed ahead of the waiting key."""
+    m, a, _ = ready()
+    a.text = "Q"
+    m.hide_uuid = True
+    m.poll()
+    m.fire_fallback_ready()
+    assert m.unidentified_field_ready
+    m.hide_uuid = False
+    m.confirm_override = lambda: a.snapshot(hide_uuid=True)
+    m.key_pressed("" if first == "Backspace" else first, first if len(first) > 1 else "")
+    assert m.gate.has_pending_events
+    m.hide_uuid = True
+    m.key_pressed("x")  # refused: the waiting key comes first
+    assert a.text == "Q"
+    m.confirm_override = None
+    m.hide_uuid = False
+    m.poll()
+    m.drain_all()
+    assert a.text == expected
+    # When the identifier stays away the waiting key is dropped, then direct typing resumes.
+    m.hide_uuid = True
+    m.poll()
+    m.fire_fallback_ready()
+    m.key_pressed("z")
+    assert a.text == expected + "z"
+
+
 def test_refused_suggestion_leaves_a_waiting_one_alone():
     m, a, _ = ready()
     m.key_pressed("a")

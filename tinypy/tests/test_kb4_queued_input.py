@@ -560,7 +560,12 @@ class UnidentifiedFieldFlow:
                 self._set_keys_ready(True)
 
     def _hold_keys_for_unidentified_field(self) -> None:
-        if self.unidentified_field_ready and self.focused_document_identifier is None:
+        if (
+            self.unidentified_field_ready
+            and self.focused_document_identifier is None
+            and not self.gate.has_pending_events
+            and not self.gate.has_in_flight_replay
+        ):
             return
         if self.fallback_scheduled:
             return
