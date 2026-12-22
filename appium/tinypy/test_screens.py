@@ -399,12 +399,36 @@ class ScreenRun:
                 seconds=8,
             )
 
+    def scroll_home_to_top(self) -> None:
+        """Bring the trial field back after set_switch scrolled the page down (iPhone 17,
+        e2e 50994026879). typing.reveal already does this on the Duo cover screen."""
+        if typing.FRAME_VISIBILITY:
+            return
+        driver = self.driver
+        with suppress(TimeoutException):
+            self.until(lambda _: self.main_visible(), "Home page not in front")
+        height = driver.get_window_size()["height"]
+        for _ in range(4):
+            if not self.main_visible() or typing.by_id(driver, "TinyPYHome-TrialField"):
+                return
+            driver.execute_script(
+                "mobile: dragFromToForDuration",
+                {
+                    "duration": 0.5,
+                    "fromX": 6,
+                    "fromY": height * 0.35,
+                    "toX": 6,
+                    "toY": height * 0.70,
+                },
+            )
+
     def home(self) -> None:
         driver = self.driver
         self.close_voice_handoff()
         if typing.by_id(driver, typing.HOST_FIELD):
             typing.element(driver, "Cancel").click()
         typing.bring_to_front(driver, self.simulator.bundle_id)
+        self.scroll_home_to_top()
         typing.element(driver, "TinyPYHome-TrialField", seconds=60)
         self.until(
             lambda _: self.main_visible(),
