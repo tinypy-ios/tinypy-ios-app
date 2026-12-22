@@ -1206,7 +1206,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   override func viewWillAppear(_ animated: Bool) {
     viewWillAppearUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
     appearanceGeneration &+= 1
-    engineRelease.finish()
+    engineRelease.cancel()
     engineRelease = EngineRelease()
     isAwaitingAppearance = true
     hasAppearedForCurrentAppearance = false

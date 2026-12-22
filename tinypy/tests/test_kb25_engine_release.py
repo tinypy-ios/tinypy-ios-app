@@ -67,6 +67,9 @@ nonisolated(unsafe) var pending: [() -> Void] = []
     usleep(100_000)
     check(system.held == 2, "asking for the teardown is not the end of it")
     check(pending.count == 1, "one engine job")
+    watched!.cancel()
+    usleep(100_000)
+    check(system.held == 2, "a keyboard that comes back does not cut a running teardown short")
     pending.removeFirst()()
     check(system.waitUntilFree(2), "every hold ends when the engine is done")
     system.forget()
@@ -74,7 +77,11 @@ nonisolated(unsafe) var pending: [() -> Void] = []
     check(watched == nil, "nothing keeps the object after the last hold")
 
     let late = EngineRelease(request: system.request)
-    late.finish()
+    late.hold(atMost: 30)
+    usleep(100_000)
+    check(system.held == 1, "a hidden keyboard is held")
+    late.cancel()
+    check(system.waitUntilFree(2), "the hold ends when the keyboard comes back")
     late.hold(atMost: 30)
     check(system.waitUntilFree(2), "a hold after the end returns at once")
 
@@ -148,13 +155,14 @@ def test_a_hidden_keyboard_lets_go_of_the_store_unless_it_comes_back() -> None:
     controller = read("keyboard/KeyboardViewController.swift")
     disappear = body(controller, "override func viewWillDisappear(", "\n  }\n")
     hold = disappear.index("engineRelease.hold(atMost: 5)")
-    assert hold < disappear.index("self.appearanceGeneration == hiddenGeneration")
+    guard = disappear.index("self.appearanceGeneration == hiddenGeneration")
+    assert hold < guard < disappear.index("self.releaseEngine()")
     assert disappear.index("appearanceGeneration &+= 1") < disappear.index(
         "let hiddenGeneration = appearanceGeneration"
     )
     assert "hiddenSessionDelay: TimeInterval = 1\n" in controller
     appear = body(controller, "override func viewWillAppear(", "\n  }\n")
-    assert appear.index("engineRelease.finish()") < appear.index("engineRelease = EngineRelease()")
+    assert appear.index("engineRelease.cancel()") < appear.index("engineRelease = EngineRelease()")
 
 
 def test_the_file_is_part_of_the_keyboard_and_of_ci() -> None:

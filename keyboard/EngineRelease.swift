@@ -22,6 +22,7 @@ final class EngineRelease: @unchecked Sendable {
   private let condition = NSCondition()
   // Guarded by `condition`.
   private var over = false
+  private var tearingDown = false
   private let request: (@escaping Activity) -> Void
 
   /// `request` runs its block in the background with `false`, and once more with `true` when the
@@ -56,8 +57,17 @@ final class EngineRelease: @unchecked Sendable {
     }
   }
 
-  /// The engine has let go, or the keyboard is needed again: every hold ends.
-  func finish() {
+  /// The keyboard is back: every hold ends, unless the engine is already letting go. A teardown
+  /// that has been handed over cannot be called off, and it needs the time until its end.
+  func cancel() {
+    condition.lock()
+    defer { condition.unlock() }
+    guard !tearingDown else { return }
+    over = true
+    condition.broadcast()
+  }
+
+  private func finish() {
     condition.lock()
     over = true
     condition.broadcast()
@@ -70,6 +80,9 @@ final class EngineRelease: @unchecked Sendable {
       guard let context else { return }
       Unmanaged<EngineRelease>.fromOpaque(context).takeRetainedValue().finish()
     }
+    condition.lock()
+    tearingDown = true
+    condition.unlock()
     destroy(done, Unmanaged.passRetained(self).toOpaque())
   }
 }
