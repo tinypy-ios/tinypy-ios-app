@@ -59,9 +59,7 @@ nonisolated(unsafe) var pending: [() -> Void] = []
     check(Date().timeIntervalSince(start) < 1, "hold never blocks the caller")
     usleep(100_000)
     check(system.held == 2, "both holds last while the engine works")
-    release!.destroyInputContext { done, context in
-      pending.append { done(context) }
-    }
+    release!.destroyInputContext(using: { done, context in pending.append { done(context) } })
     weak var watched = release
     release = nil
     usleep(100_000)
@@ -101,6 +99,18 @@ nonisolated(unsafe) var pending: [() -> Void] = []
     let engineStuck = EngineRelease(request: stuck.request)
     engineStuck.hold(atMost: 0.3)
     check(stuck.waitUntilFree(3), "a stuck engine is not waited for beyond the limit")
+
+    let closing = FakeSystem()
+    let closed = EngineRelease(request: closing.request)
+    closed.hold(atMost: 30)
+    nonisolated(unsafe) var heldAtTheEnd = -1
+    closed.destroyInputContext(
+      using: { done, context in done(context) }, then: { heldAtTheEnd = closing.held })
+    usleep(100_000)
+    check(closing.held == 1, "the last step still has its time")
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+    check(heldAtTheEnd == 1, "the last step runs on the main thread before the hold ends")
+    check(closing.waitUntilFree(2), "and then the hold ends")
     print("EngineRelease: all checks passed")
   }
 }
@@ -144,7 +154,10 @@ def test_engine_release_runs(tmp_path: Path) -> None:
 def test_teardown_asks_for_time_before_it_starts() -> None:
     controller = read("keyboard/KeyboardViewController.swift")
     teardown = body(controller, "\n  deinit {", "\n  }\n")
-    assert teardown.index("engineRelease.hold(atMost: 5)") < teardown.index("releaseEngine()")
+    # A teardown of its own: the one of the hidden keyboard may have ended already.
+    fresh = teardown.index("engineRelease = EngineRelease()")
+    hold = teardown.index("engineRelease.hold(atMost: 5)")
+    assert fresh < hold < teardown.index("releaseEngine {")
     assert controller.count("Fcitx.destroyInputContext(uuid, done, context)") == 1
     runtime = read("common/runtime_keyboard.cpp")
     job = body(runtime, "void destroyInputContext(", "\n}\n")
@@ -163,6 +176,23 @@ def test_a_hidden_keyboard_lets_go_of_the_store_unless_it_comes_back() -> None:
     assert "hiddenSessionDelay: TimeInterval = 1\n" in controller
     appear = body(controller, "override func viewWillAppear(", "\n  }\n")
     assert appear.index("engineRelease.cancel()") < appear.index("engineRelease = EngineRelease()")
+
+
+def test_a_heavy_process_ends_only_when_no_keyboard_exists_and_the_store_is_closed() -> None:
+    controller = read("keyboard/KeyboardViewController.swift")
+    assert controller.count("restartIfHeavy(closed: closed)") == 1
+    assert "releaseEngine { Self.restartIfHeavy(closed: closed) }" in body(
+        controller, "\n  deinit {", "\n  }\n"
+    )
+    restart = body(controller, "private static func restartIfHeavy(", "\n  }\n")
+    leave = restart.index("_exit(EXIT_SUCCESS)")
+    for condition in (
+        "liveControllerCount == 0",
+        "ContinuousClock.now - closed < .seconds(1)",
+        "footprint > restartFootprint",
+    ):
+        assert restart.index(condition) < restart.index("else { return }") < leave
+    assert "restartFootprint: UInt64 = 80 << 20" in controller
 
 
 def test_the_file_is_part_of_the_keyboard_and_of_ci() -> None:

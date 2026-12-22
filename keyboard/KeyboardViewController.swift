@@ -68,6 +68,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private static let keysFallbackReadyDelay: TimeInterval = 0.6
   // How long a hidden keyboard keeps its engine session, so that a quick return finds it warm.
   private static let hiddenSessionDelay: TimeInterval = 1
+  // The process keeps 2 to 3 MiB for every host app process it has served, although each
+  // controller and engine session is gone (iPhone Duo, iOS 27.2.1, 2026-12-23). After about 50
+  // it reached 163 MiB, and iOS killed the keyboard in the middle of a word. A keyboard in use
+  // stays below 60 MiB. Above this limit it starts afresh while nobody is looking.
+  nonisolated private static let restartFootprint: UInt64 = 80 << 20
   private static var lastPasteboardChangeCount: Int?
   nonisolated(unsafe) private static var liveControllerCount = 0
 
@@ -1374,17 +1379,30 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   deinit {
     if countedAsLive {
+      engineRelease.cancel()
+      engineRelease = EngineRelease()
       engineRelease.hold(atMost: 5)
-      releaseEngine()
+      let closed = ContinuousClock.now
+      releaseEngine { Self.restartIfHeavy(closed: closed) }
       Self.liveControllerCount -= 1
       FCITX_INFO("deinit \(self.uuid) liveControllers=\(Self.liveControllerCount)")
     }
   }
 
-  nonisolated private func releaseEngine() {
-    engineRelease.destroyInputContext { done, context in
-      Fcitx.destroyInputContext(uuid, done, context)
-    }
+  nonisolated private func releaseEngine(then last: (@MainActor @Sendable () -> Void)? = nil) {
+    engineRelease.destroyInputContext(
+      using: { done, context in Fcitx.destroyInputContext(uuid, done, context) }, then: last)
+  }
+
+  /// Ends the process when no keyboard exists, its word store is closed and it has grown too large.
+  private static func restartIfHeavy(closed: ContinuousClock.Instant) {
+    // Late means iOS suspended the process in between: a new keyboard may be about to appear.
+    guard liveControllerCount == 0, ContinuousClock.now - closed < .seconds(1),
+      let footprint = currentMemoryFootprint(), footprint > restartFootprint
+    else { return }
+    FCITX_INFO("restart while hidden: footprint=\(footprint >> 20) MiB")
+    fflush(nil)
+    _exit(EXIT_SUCCESS)
   }
 
   override func viewWillLayoutSubviews() {
@@ -1716,7 +1734,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       processStartTime: currentProcessStartTime(),
       capturedAt: Date(),
       processIdentifier: ProcessInfo.processInfo.processIdentifier,
-      memoryFootprint: currentMemoryFootprint(),
+      memoryFootprint: Self.currentMemoryFootprint(),
       availableMemory: UInt64(os_proc_available_memory()),
       currentDocumentIdentifier: documentIdentifier.isEmpty ? nil : documentIdentifier,
       keyboardType: keyboardTypeDescription(knownKeyboardType(readInputTraits())),
@@ -1725,7 +1743,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
       documentContextAfterInput: hostTextAfter())
   }
 
-  private func currentMemoryFootprint() -> UInt64? {
+  private static func currentMemoryFootprint() -> UInt64? {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(
       MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)

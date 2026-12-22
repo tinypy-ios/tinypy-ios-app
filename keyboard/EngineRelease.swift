@@ -23,6 +23,7 @@ final class EngineRelease: @unchecked Sendable {
   // Guarded by `condition`.
   private var over = false
   private var tearingDown = false
+  private var last: (@MainActor @Sendable () -> Void)?
   private let request: (@escaping Activity) -> Void
 
   /// `request` runs its block in the background with `false`, and once more with `true` when the
@@ -67,6 +68,18 @@ final class EngineRelease: @unchecked Sendable {
     condition.broadcast()
   }
 
+  private func engineDone() {
+    condition.lock()
+    let last = self.last
+    self.last = nil
+    condition.unlock()
+    guard let last else { return finish() }
+    DispatchQueue.main.async {
+      last()
+      self.finish()
+    }
+  }
+
   private func finish() {
     condition.lock()
     over = true
@@ -74,14 +87,19 @@ final class EngineRelease: @unchecked Sendable {
     condition.unlock()
   }
 
-  /// Destroys the program's input context and finishes when the engine has done it.
-  func destroyInputContext(using destroy: (@escaping Done, UnsafeMutableRawPointer) -> Void) {
+  /// Destroys the program's input context and finishes when the engine has done it, after `last`
+  /// has run on the main thread.
+  func destroyInputContext(
+    using destroy: (@escaping Done, UnsafeMutableRawPointer) -> Void,
+    then last: (@MainActor @Sendable () -> Void)? = nil
+  ) {
     let done: Done = { context in
       guard let context else { return }
-      Unmanaged<EngineRelease>.fromOpaque(context).takeRetainedValue().finish()
+      Unmanaged<EngineRelease>.fromOpaque(context).takeRetainedValue().engineDone()
     }
     condition.lock()
     tearingDown = true
+    self.last = last
     condition.unlock()
     destroy(done, Unmanaged.passRetained(self).toOpaque())
   }
