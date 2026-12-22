@@ -221,6 +221,24 @@ class ScreenRun:
                     "mobile: scroll", {"elementId": toggle.id, "toVisible": True}
                 )
             rect = typing.element(self.driver, identifier).rect
+            # A row cut off by the bottom edge counts as visible, so nothing scrolled and
+            # the tap landed below the screen (iPhone 17, e2e 50962366063). Drag it clear,
+            # in the list's left margin so that no row takes the drag for a tap.
+            height = self.driver.get_window_size()["height"]
+            for _ in range(3):
+                if rect["y"] + rect["height"] / 2 <= height - 50:
+                    break
+                self.driver.execute_script(
+                    "mobile: dragFromToForDuration",
+                    {
+                        "duration": 0.5,
+                        "fromX": 6,
+                        "fromY": height * 0.75,
+                        "toX": 6,
+                        "toY": height * 0.45,
+                    },
+                )
+                rect = typing.element(self.driver, identifier).rect
             point = (
                 int(rect["x"] + rect["width"] - 40),
                 int(rect["y"] + rect["height"] / 2),
