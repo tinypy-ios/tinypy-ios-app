@@ -33,6 +33,9 @@
 
 5. **先上真机，再公开**（2026-12-22）。`device-ipa` 只装到登记过的测试 iPhone，只要求 CI 通过，不等模拟器测试；在真机上打过字、查过新功能，再发 TestFlight 公开版。TestFlight 和正式包的检查不变，仍要 1 遍打字测试。
 
+6. **模拟器用 iOS 27.2（Xcode 27.2），Duo 用 iOS 27.1**（2026-12-22）。GitHub 的 Mac 系统镜像 20261216.0451 里，iOS 27.0 模拟器一开机就把免费 Mac 占满（负载 400 以上），测试全部超时，和 TinyPY 无关（[runner-images 15553](https://github.com/actions/runner-images/issues/15553)）。27.2 和 27.1 开机后 10–20 分钟会降下来，所以每次开机后先等负载降下来再开始（`wait_until_calm`）。以后再遇到大批超时，先看日志里的 `Mac load`，再查代码。
+7. **只改测试时不用重跑全套。** 测试本身有错、app 没变时，只提交 `appium/` 和 `e2e.yml` 的修改，用 `screens_roles` 或 `typing_attempts` 单独重跑没过的那一项，发版时把两个运行号一起填进 `e2e_run_ids`。检查要求每个运行里任务齐全，所以还要用 `waive_reason` 写清哪一项在哪个运行里通过；没有任何运行通过的任务不能这样写。
+
 ## 怎么跑
 
 发版（CI 通过后）：
