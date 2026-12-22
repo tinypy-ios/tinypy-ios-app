@@ -11,7 +11,9 @@ void setLocale(const char *locale);
 
 void focusIn(const char *program, const char *documentIdentifier);
 void focusOut(const char *program, const char *documentIdentifier);
-void destroyInputContext(const char *program);
+// Calls done(context) on the engine's thread once the input context is gone.
+void destroyInputContext(const char *program, void (*done)(void *),
+                         void *context);
 void processKey(const char *program, const char *documentIdentifier,
                 const char *key, const char *code, unsigned int modifiers,
                 const char *surroundingText, unsigned int cursor,

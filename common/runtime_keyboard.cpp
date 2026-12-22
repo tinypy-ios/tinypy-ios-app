@@ -36,9 +36,12 @@ void focusOut(const char *p, const char *d) {
         [=] { frontend->focusOut(program, documentIdentifier); });
 }
 
-void destroyInputContext(const char *p) {
+void destroyInputContext(const char *p, void (*done)(void *), void *context) {
     std::string program = p;
-    dispatcher->schedule([=] { frontend->destroyInputContext(program); });
+    dispatcher->schedule([=] {
+        frontend->destroyInputContext(program);
+        done(context);
+    });
 }
 
 void processKey(const char *p, const char *d, const char *k, const char *c,

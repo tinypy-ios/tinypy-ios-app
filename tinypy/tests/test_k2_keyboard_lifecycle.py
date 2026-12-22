@@ -24,7 +24,9 @@ def test_dismissal_uses_the_focused_uuid_and_has_no_proxy_read() -> None:
     unfocused = teardown.index("Fcitx.focusOut(program, focusedDocumentIdentifier)")
     assert stopped < unfocused < teardown.index("self.focusedDocumentIdentifier = nil")
     assert "if let focusedDocumentIdentifier {" in teardown
-    assert "Fcitx.destroyInputContext(uuid)" in deinit
+    assert "releaseEngine()" in deinit
+    release = swift_function(source, "  nonisolated private func releaseEngine(")
+    assert "Fcitx.destroyInputContext(uuid, done, context)" in release
 
     focus = swift_function(source, "  private func focusInputContext(")
     assert focus.index("focusedDocumentIdentifier = documentIdentifier") < focus.index(

@@ -21,10 +21,11 @@ def test_data_version():
     assert prebuilt_data_version("2.1.4") == NEW_VERSION != OLD_VERSION
     build_script = (ROOT / "tinypy/ci/build-rime-data.sh").read_text(encoding="utf-8")
     assert 'cd "$output/TinyPY-iOS-2.1.4"' in build_script
+    # The app has its own version; an app-only release must not make phones rebuild the data.
     for path in ("cmake/MacOSXBundleInfo.plist.in", "keyboard/Info.plist.in"):
         source = (ROOT / path).read_text(encoding="utf-8")
         for key in ("CFBundleVersion", "CFBundleShortVersionString"):
-            assert re.search(rf"<key>{key}</key>\s*<string>2\.1\.4</string>", source)
+            assert re.search(rf"<key>{key}</key>\s*<string>2\.1\.5</string>", source)
 
 
 def test_upgrade_invalidates_only_stale_build(tmp_path):

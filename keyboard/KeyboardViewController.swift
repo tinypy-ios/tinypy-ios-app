@@ -66,11 +66,15 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   private static let clipboardPollingInterval: TimeInterval = 0.5
   private static let keysDimDelay: TimeInterval = 0.3
   private static let keysFallbackReadyDelay: TimeInterval = 0.6
+  // How long a hidden keyboard keeps its engine session, so that a quick return finds it warm.
+  private static let hiddenSessionDelay: TimeInterval = 1
   private static var lastPasteboardChangeCount: Int?
   nonisolated(unsafe) private static var liveControllerCount = 0
 
   nonisolated let uuid = UUID().uuidString
   nonisolated(unsafe) private var countedAsLive = false
+  // Replaced each time the keyboard appears.
+  nonisolated(unsafe) private var engineRelease = EngineRelease()
   private var hostingController: UIHostingController<VirtualKeyboardView>?
   private var hostingConstraints = [NSLayoutConstraint]()
   var removedBySlide = ""
@@ -1202,6 +1206,8 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
   override func viewWillAppear(_ animated: Bool) {
     viewWillAppearUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
     appearanceGeneration &+= 1
+    engineRelease.finish()
+    engineRelease = EngineRelease()
     isAwaitingAppearance = true
     hasAppearedForCurrentAppearance = false
     acceptsFcitxCommands = false
@@ -1329,7 +1335,17 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   override func viewWillDisappear(_ animated: Bool) {
     FCITX_INFO("viewWillDisappear \(self.uuid)")
+    // The host app may be closing. Stay awake until the engine has closed the word store: in
+    // deinit, or below when UIKit keeps this controller.
+    engineRelease.hold(atMost: 5)
     appearanceGeneration &+= 1
+    let hiddenGeneration = appearanceGeneration
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.hiddenSessionDelay) { [weak self] in
+      guard let self, self.countedAsLive, self.appearanceGeneration == hiddenGeneration
+      else { return }
+      // The next focus makes a new input context, as it does for a new document.
+      self.releaseEngine()
+    }
     isAwaitingAppearance = false
     hasAppearedForCurrentAppearance = false
     acceptsFcitxCommands = false
@@ -1358,9 +1374,16 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
 
   deinit {
     if countedAsLive {
-      Fcitx.destroyInputContext(uuid)
+      engineRelease.hold(atMost: 5)
+      releaseEngine()
       Self.liveControllerCount -= 1
       FCITX_INFO("deinit \(self.uuid) liveControllers=\(Self.liveControllerCount)")
+    }
+  }
+
+  nonisolated private func releaseEngine() {
+    engineRelease.destroyInputContext { done, context in
+      Fcitx.destroyInputContext(uuid, done, context)
     }
   }
 

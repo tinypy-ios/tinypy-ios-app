@@ -42,6 +42,7 @@ jobs:
             tinypy/tests/test_hw20_voice_text.py tinypy/tests/test_vd20_dictation.py \
             tinypy/tests/test_sy20_sync.py tinypy/tests/test_sy20_http.py \
             tinypy/tests/test_ip20_ipad.py tinypy/tests/test_kb20_keyboard_feel.py \
+            tinypy/tests/test_kb25_engine_release.py \
             --deselect=tinypy/tests/test_sy20_sync.py::test_real_rime_snapshot_exchange \
             >"$RUNNER_TEMP/tinypy-swift-tests.txt" 2>&1
           status=$?

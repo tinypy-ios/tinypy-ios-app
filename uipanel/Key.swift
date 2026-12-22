@@ -534,7 +534,7 @@ struct NextKeyboardView: View {
       Image(systemName: "globe")
         .resizable()
         .aspectRatio(contentMode: .fit)
-        .frame(height: height * 0.45)
+        .frame(height: height * (modernPhoneKeycaps ? 0.36 : 0.45))
         .keyProperties(
           x: x, y: y, width: width, height: height,
           background: getKeyBackground(colorScheme),

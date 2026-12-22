@@ -31,6 +31,7 @@ function(add_keyboard_extension keyboard language targets)
     add_executable(${extension} MACOSX_BUNDLE
         "${PROJECT_SOURCE_DIR}/keyboard/KeyboardViewController.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/QueuedInputGate.swift"
+        "${PROJECT_SOURCE_DIR}/keyboard/EngineRelease.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/RimeDataMigration.swift"
         "${PROJECT_SOURCE_DIR}/src/Sync/KeyboardSnapshots.swift"
         "${PROJECT_SOURCE_DIR}/keyboard/UndoRedo.swift"

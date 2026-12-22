@@ -27,9 +27,9 @@
   <key>NSMicrophoneUsageDescription</key>
   <string>TinyPY 语音输入需要使用麦克风录音；选择 Google 云端识别时，录音会发往服务器进行识别。</string>
   <key>CFBundleVersion</key>
-  <string>2.1.4</string>
+  <string>2.1.5</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.1.4</string>
+  <string>2.1.5</string>
   <key>CFBundleExecutable</key>
   <string>@BUNDLE_NAME@</string>
   <key>CFBundleIcons</key>

@@ -26,9 +26,9 @@
   <key>CFBundleDisplayName</key>
   <string>@keyboard_display_name@</string>
   <key>CFBundleVersion</key>
-  <string>2.1.4</string>
+  <string>2.1.5</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.1.4</string>
+  <string>2.1.5</string>
   <key>CFBundleExecutable</key>
   <string>@keyboard@</string>
   <key>NSExtension</key>
