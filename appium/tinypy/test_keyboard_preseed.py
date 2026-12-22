@@ -957,6 +957,7 @@ def test_boot_simulator_cleanup_skips_delete_after_shutdown_timeout(
         raise AssertionError(f"Unexpected subprocess command: {cmd}")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
 
     with simulator.boot_simulator(app_dir, folder, preseed_keyboard=False) as sim:
         assert sim.udid == "FRESH-UDID"
@@ -966,3 +967,27 @@ def test_boot_simulator_cleanup_skips_delete_after_shutdown_timeout(
     assert "Skipped simctl delete FRESH-UDID" in cleanup
     assert ("shutdown", "FRESH-UDID") in simctl_subcommands
     assert ("delete", "FRESH-UDID") not in simctl_subcommands
+
+
+@pytest.mark.parametrize(
+    ("loads", "settled", "reads"),
+    [([400, 90, 30, 60, 35, 20], True, 6), ([400] * 9, False, 5)],
+)
+def test_wait_until_calm_needs_two_quiet_reads(
+    loads: list[int], settled: bool, reads: int
+) -> None:
+    now = [0.0]
+    taken: list[int] = []
+
+    def load() -> float:
+        taken.append(loads[len(taken)])
+        return taken[-1]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    calm = simulator.wait_until_calm(
+        200 if settled else 120, 30, load=load, sleep=sleep, clock=lambda: now[0]
+    )
+    assert calm is settled
+    assert len(taken) == reads

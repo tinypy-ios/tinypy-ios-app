@@ -128,6 +128,41 @@ def wait_for_boot(
     )
 
 
+CALM_LOAD = 40.0
+
+
+def wait_until_calm(
+    limit: float = 1500,
+    pause: float = 30,
+    *,
+    load: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> bool:
+    """Wait until the Mac's one-minute load stays under CALM_LOAD, two reads in a row.
+
+    A fresh simulator starts hundreds of background processes. On a free 3-core runner
+    they push the load past 400 for about 13 minutes after `bootstatus` reports the boot
+    finished (measured 2026-12-22), and simctl and WebDriverAgent time out meanwhile.
+    Returns False when `limit` seconds pass first; the scenario then starts anyway.
+    """
+    read = load or (lambda: os.getloadavg()[0])
+    started = clock()
+    calm = 0
+    while True:
+        value = read()
+        calm = calm + 1 if value < CALM_LOAD else 0
+        waited = clock() - started
+        if calm >= 2 or waited >= limit:
+            settled = calm >= 2
+            announce(
+                f"Mac load {value:.0f} after waiting {waited:.0f}s"
+                f"{'' if settled else ' (never settled)'}"
+            )
+            return settled
+        sleep(pause)
+
+
 def set_appearance(udid: str, wanted: str, reads: int = 5, pause: float = 2) -> str:
     """Switch the simulator to `wanted` (light or dark) and confirm it by reading it back.
 
@@ -706,6 +741,7 @@ def boot_simulator(
     preseed_keyboard: bool | None = None,
 ) -> Generator[Simulator, None, None]:
     clear_simctl_wedged()
+    on_ci = os.environ.get("GITHUB_ACTIONS") == "true"
     should_preseed = (
         keyboard_preseed.is_preseed_enabled()
         if preseed_keyboard is None
@@ -760,6 +796,8 @@ def boot_simulator(
         announce(f"Waiting for simctl bootstatus {udid} -b")
         wait_for_boot(udid)
         announce(f"Simulator {udid} booted in {time.monotonic() - started:.1f}s")
+        if on_ci:
+            wait_until_calm()
         simctl("install", udid, str(app), timeout=600)
         # Grant the microphone up front: a voice hold otherwise leaves the system
         # prompt over the app's recorder sheet, and no scenario tests the prompt.
@@ -772,6 +810,8 @@ def boot_simulator(
             apply_keyboard_preseed(
                 udid, extension["CFBundleIdentifier"], artifacts=artifacts
             )
+            if on_ci:
+                wait_until_calm()
         yield Simulator(
             udid,
             runtime,
