@@ -55,9 +55,16 @@ BETA_REVIEW_NOTES = (
     "Then switch to it with the globe key in any text field.\n\n"
     "To try it: type pingguo to see candidates with an English gloss under each one, long-press a candidate to "
     "delete it, then type the deleted word character by character twice to bring it back.\n\n"
-    "Full Access is optional. It only lets the keyboard and its app share the user's deleted-word list and "
-    "settings through the App Group. The keyboard works without it.\n\n"
-    "The app and the keyboard make no network requests. There is no account and no sign-in."
+    "Full Access is optional: typing, glosses, deleting and restoring words all work without it. With it on, the "
+    "keyboard and its app share the user's word lists and settings through the App Group, and the voice key, "
+    "key vibration, the toolbar and multi-device sync can be used.\n\n"
+    "Typing is handled on the device and what is typed is not sent anywhere. Optional features use the network. "
+    "Voice input: the voice key is hidden until the user turns it on in the app; with Google recognition, the "
+    "recording and an anonymous per-install credential go through our relay server to Google for transcription. "
+    "With Apple dictation, speech is recognized on the device when offline Mandarin is available and may "
+    "otherwise use Apple's servers. Multi-device sync and AI clean-up of dictated text are off by default and "
+    "connect only to a server the user enters, on their local network or Tailscale.\n\n"
+    "There is no account and no sign-in."
 )
 # External states in which the build is already past submission, so nothing is posted again.
 BETA_SUBMITTED_STATES = {"WAITING_FOR_BETA_REVIEW": "WAITING_FOR_REVIEW", "IN_BETA_REVIEW": "IN_REVIEW",

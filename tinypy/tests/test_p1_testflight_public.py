@@ -204,7 +204,8 @@ def test_clean_app_gets_test_information_group_link_and_review_submission(contac
     assert (review["contactPhone"], review["contactEmail"]) == (CONTACT["BETA_CONTACT_PHONE"], CONTACT["BETA_CONTACT_EMAIL"])
     assert review["demoAccountRequired"] is False
     for phrase in ("custom keyboard extension", "Settings → General → Keyboard → Keyboards → Add New Keyboard → TinyPY 拼音",
-                   "Full Access is optional", "App Group", "no network requests", "no account"):
+                   "Full Access is optional", "App Group", "Optional features use the network",
+                   "relay server to Google", "no account"):
         assert phrase in review["notes"]
 
     what_to_test = {entry["attributes"]["locale"]: entry for entry in api.build_localizations}

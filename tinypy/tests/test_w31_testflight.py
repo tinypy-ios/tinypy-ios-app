@@ -524,13 +524,15 @@ def test_privacy_copy_permission_texts_and_ui_labels():
     assert "发给发包人" not in about
 
     readme_en = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert "BUILD_NUMBER" in readme_en and "RELEASE_DATE" in readme_en
+    # Placeholders before a release, the real build number after it; never a mix.
+    assert ("BUILD_NUMBER" in readme_en) == ("RELEASE_DATE" in readme_en)
     assert "never with Google voice recognition" in readme_en
     assert "always available from the long-press menu" not in readme_en
     assert "actually inserted" in readme_en
 
     readme_zh = (REPO_ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
-    assert "BUILD_NUMBER" in readme_zh and "RELEASE_DATE" in readme_zh
+    # Placeholders before a release, the real build number after it; never a mix.
+    assert ("BUILD_NUMBER" in readme_zh) == ("RELEASE_DATE" in readme_zh)
     assert "不会随 Google 语音识别发送" in readme_zh
     assert "长按「中／英」键随时可切简／繁" not in readme_zh
     assert "真正插进输入框" in readme_zh
