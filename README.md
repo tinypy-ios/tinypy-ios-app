@@ -10,7 +10,15 @@ TinyPY is a standalone Simplified Chinese Pinyin keyboard. It brings TinyPY’s 
 
 On iPhones without a Home button, iOS draws a globe key at the lower left and a microphone (Apple dictation) at the lower right below every third-party keyboard. No third-party keyboard can remove or move them. Tap the globe to switch to the next keyboard; long-press it to pick from the list.
 
-**This build (2.1.4 (6503), 22 December 2026, commit `7fc6e4e`), changed since 2.1.4 (5601):**
+**This build (2.1.5 (7101), 24 December 2026, commit `129d2e1`), changed since 2.1.4 (6503):**
+
+- Fixed: force-closing the app in use while the keyboard is open made iOS end the keyboard about one time in three. It now closes its word store before it is suspended. On an iPhone Duo: 9 crashes in about 29 closings before, none in about 35 now.
+- Fixed: the keyboard kept 2 to 3 MiB for every newly started app it was used in. Past a limit it now restarts itself while it is hidden.
+- The globe on the iPhone Duo's switch key is as large as Apple's.
+- Tested on the owner's iPhone Duo (cover screen): 32 everyday sentences, first candidate right in 29, all 689 key presses answered, keyboard memory peak 30.3 MiB. Voice, sync, vibration, 简/繁 and iPad have not been tried on a real device.
+- Tested on simulators: typing, stress, the Full Access switch, and the standard iPhone and iPhone Duo screen checks all passed; the Duo check needed one rerun because the test let go of the voice key too early.
+
+**2.1.4 (6503), 22 December 2026, commit `7fc6e4e`, changed since 2.1.4 (5601):**
 
 - New: Apple dictation route alongside Google recognition (runs on-device when offline Mandarin is available, otherwise may use Apple’s servers; tap the voice key, speak, tap 完成并插入; 撤销语音 appears only when the text was actually inserted; hold-to-talk exists only with Google); voice hotwords, filler-word cleanup and optional AI polish (all apply to both Google and Apple dictation); sync with TinyPY on Windows and Android; key vibration; 简/繁 switching (available in normal text fields from the long-press menu on 中／英, plus an extra one-tap button if you turn on the keyboard toolbar); iPad support. Settings are on the home screen under 语音输入, 多设备同步 and 更多 → 键盘手感. Voice, sync, key vibration, the toolbar and editing glosses in the app need Full Access; voice also needs the microphone (and Apple dictation also needs speech recognition).
 - Privacy: typing and English glosses are handled on the phone and never sent to any external server. With multi-device sync on, your user dictionary, deletion and recovery records, custom phrases, and voice hotwords are sent to your own LAN or Tailscale server (otherwise they stay on the phone). With Google recognition, the recording and anonymous per-device install credentials go through the relay server to Google for transcription. Voice hotwords leave the phone only with AI polish or multi-device sync (to your own server), never with Google voice recognition.
@@ -18,9 +26,9 @@ On iPhones without a Home button, iOS draws a globe key at the lower left and a 
 - Fixed: the globe key stopped working after switching to another keyboard and back (5601 has this too); typed or pasted text could land in the previous field after a field change; a quick Space tap was lost while the phone was busy; a slow Backspace tap deleted nothing; swiping the recorder away left it recording.
 - Tested on the owner's iPhone Duo (cover screen): 32 everyday sentences in one go, first candidate right in 29; the globe key 13 times out of 13; keyboard memory peak 55.0 MiB. The new features have not been tried on a real iPhone.
 - Tested on simulators: typing, the expand/collapse stress check, the Full Access lifecycle, the iPhone 17 and iPhone Duo screens, and the three upgrade parts all passed on this build (e2e 50962366063; the iPhone 17 screens in 51005180232, after two faults in the test itself were corrected).
-- Known problem: force-closing the app in use while the keyboard is open can make iOS end the keyboard; its next opening is a little slower.
+- Known problem (fixed in 2.1.5): force-closing the app in use while the keyboard is open can make iOS end the keyboard; its next opening is a little slower.
 
-Previous beta: 2.1.4 (5601). **关于 TinyPY** shows commit `6b05d41`. Changed since 5201:
+Before that: 2.1.4 (5601). **关于 TinyPY** shows commit `6b05d41`. Changed since 5201:
 
 - **iPhone Duo candidate taps:** on the Duo the top ~20 pt of a keyboard takes no touches, so the upper half of a candidate (where the characters are) could not be tapped. On the Duo only, the keyboard is now 18 pt taller and the candidates sit below that band. On a real Duo every height of a candidate now takes a tap (18 of 18; before, 0 of 12 in the top 16 pt). Other iPhones are unchanged.
 - Candidates, symbols and the expanded-grid actions take their touches through the same recognizer as the keys.
